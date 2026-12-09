@@ -121,8 +121,10 @@ static WARN_UNUSED err_t alloc_mint(struct object *parent, u64 tier,
   }
   // Never widens: a child can only name what its parent still has.
   if (!alloc_fits(virtual_limit, parent->as.allocator.virtual_limit,
-                  parent->as.allocator.virtual_spent) ||
-      !alloc_fits(resident_limit, parent->as.allocator.resident_limit,
+                  parent->as.allocator.virtual_spent)) {
+    return ERROR_NO_MEMORY;
+  }
+  if (!alloc_fits(resident_limit, parent->as.allocator.resident_limit,
                   parent->as.allocator.resident_spent)) {
     return ERROR_NO_MEMORY;
   }
@@ -146,10 +148,11 @@ static WARN_UNUSED err_t alloc_mint(struct object *parent, u64 tier,
   alloc_tree_link(parent, child);
 
   // After the spend and the link, so object_release() unwinds both.
-  if (ALLOC_TIER_RESERVED == tier &&
-      !frame_reserve_acquire(child, parent, resident_limit)) {
-    object_release(child);
-    return ERROR_NO_MEMORY;
+  if (ALLOC_TIER_RESERVED == tier) {
+    if (!frame_reserve_acquire(child, parent, resident_limit)) {
+      object_release(child);
+      return ERROR_NO_MEMORY;
+    }
   }
   *out = child;
   return ERROR_SUCCESS;
