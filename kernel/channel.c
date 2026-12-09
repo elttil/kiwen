@@ -190,8 +190,7 @@ struct object *channel_allocator(struct object *obj) {
       OBJECT_TYPE_CHANNEL_WRITER != obj->type) {
     return NULL;
   }
-  struct channel *c = obj->as.channel.c;
-  return c ? c->allocator : NULL;
+  return obj->as.channel.c->allocator;
 }
 
 static void channel_free(struct channel *c) {
@@ -254,9 +253,7 @@ void channel_close(struct object *obj) {
 }
 
 void channel_release(struct object *obj) {
-  struct channel *c = obj->as.channel.c;
-  obj->as.channel.c = NULL;
-  channel_free(c);
+  channel_free(obj->as.channel.c);
 }
 
 // Called after appending a message to the queue (i.e. from the writer
