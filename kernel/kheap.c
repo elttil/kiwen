@@ -317,7 +317,8 @@ size_t kheap_object_size(void *p) {
   lock_acquire(&kheap_lock);
   u64 idx;
   struct kheap_extent *e = extent_of(p, &idx);
-  size_t size = e ? e->slabs[idx].object_size : 0;
+  sa_assert_check(e);
+  size_t size = e->slabs[idx].object_size;
   lock_release(&kheap_lock);
   return size;
 }
@@ -341,14 +342,11 @@ void *kheap_alloc(struct object *alloc, size_t size) {
   return heap_alloc(alloc, c);
 }
 
-bool kheap_free(void *p) {
+void kheap_free(void *p) {
   lock_acquire(&kheap_lock);
   u64 idx;
   struct kheap_extent *e = extent_of(p, &idx);
-  if (!e) {
-    lock_release(&kheap_lock);
-    return false;
-  }
+  sa_assert_check(e);
   struct kslab *s = &e->slabs[idx];
   sa_assert_check(0 != s->object_size);
 
@@ -385,13 +383,12 @@ bool kheap_free(void *p) {
       void *page = slab_forget(e, idx, s);
       lock_release(&kheap_lock);
       UNUSED(mmu_unmap_frames(page, PAGE_SIZE, true));
-      return true;
+      return;
     }
     list_push(&h->empty[c], s);
     h->empty_count[c]++;
   }
   lock_release(&kheap_lock);
-  return true;
 }
 
 // kheap_lock held. Unlists and gives up one page of `d` holding no objects,

@@ -86,7 +86,8 @@ void kfree(const void *ptr) {
     return;
   }
 
-  if (kheap_free(p)) {
+  if (kheap_owns(p)) {
+    kheap_free(p);
     return;
   }
   size_t off = (vaddr_t)p % PAGE_SIZE;
@@ -107,9 +108,8 @@ static size_t get_mem_size(void *ptr) {
   if (!ptr) {
     return 0;
   }
-  size_t kh = kheap_object_size(ptr);
-  if (kh) {
-    return kh;
+  if (kheap_owns(ptr)) {
+    return kheap_object_size(ptr);
   }
   return mmu_get_kernel_guardpage_allocation_size(ptr) -
          ((vaddr_t)ptr % PAGE_SIZE);

@@ -16,11 +16,10 @@
 #define KHEAP_MAX_OBJECT 1024
 
 void *kheap_alloc(struct object *alloc, size_t size);
-// False when `p` did not come from kheap, so a caller can fall through to
-// whatever else it uses.
-bool kheap_free(void *p);
 bool kheap_owns(void *p);
-// The object size `p` was allocated out of, or 0 if it is not kheap's.
+// `p` must be kheap's (kheap_owns()).
+void kheap_free(void *p);
+// The size of the class `p` was allocated from. `p` must be kheap's.
 size_t kheap_object_size(void *p);
 
 // Hands a dying allocator's pages to `parent`, which is the only correct
