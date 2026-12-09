@@ -6,8 +6,6 @@
 #include <task.h>
 #include <timer.h>
 
-#include <kprintf.h>
-
 DEFINE_LIST_FUNCTIONS(list_listener, struct listener *)
 
 // Removes kpoll->updates[index] only if it still holds `listener`. Every
@@ -32,13 +30,6 @@ static void listener_free(struct listener *listener) {
 // See include/sys/kpoll.h. Body is KEVENT_DEL_OD's per-listener teardown,
 // extracted so object_release()'s OBJECT_TYPE_KPOLL case can reuse it.
 void kpoll_teardown_listener(struct kpoll *kpoll, struct listener *listener) {
-  if (LISTENER_MAGIC_LIVE != listener->magic) {
-    kprintf("[kpoll_teardown_listener] DOUBLE TEARDOWN: kpoll=%p "
-            "listener=%p magic=%p (expected %p)\n",
-            (void *)kpoll, (void *)listener, (void *)listener->magic,
-            (void *)LISTENER_MAGIC_LIVE);
-    return;
-  }
   // Every caller reaches this while the task that owns the listener still
   // holds its own open od-table reference to listener->obj - either this is
   // an explicit DEL_OD while the od is open, or it is that od's own close
@@ -92,7 +83,6 @@ void kpoll_teardown_listener(struct kpoll *kpoll, struct listener *listener) {
   }
   lock_release(&kpoll->updates_lock);
 
-  listener->magic = LISTENER_MAGIC_DEAD;
   lock_release(&listener->lock);
   if (f) {
     lock_release(&f->listeners_lock);
@@ -171,7 +161,6 @@ void kpoll_close_listeners_for_od(struct process *p, int od,
     }
     match->poll = NULL;
     match->obj = NULL;
-    match->magic = LISTENER_MAGIC_DEAD;
     lock_release(&match->lock);
     lock_release(&obj->listeners_lock);
 
@@ -476,7 +465,6 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
       listener->has_sent_update = false;
       listener->oneshot = (KEVENT_ADD_ONESHOT_OD == ev->mod);
       listener->owner = task_anchor_hold(get_current_task());
-      listener->magic = LISTENER_MAGIC_LIVE;
       listener->registrant = get_current_task()->process;
 
       if (!list_listener_add(&kpoll->list, kpoll->payer, listener, NULL)) {

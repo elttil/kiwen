@@ -110,20 +110,6 @@ struct task;
 struct task_anchor;
 struct process;
 
-// Cheap double-teardown guard, kept permanently (not just for this
-// investigation): kpoll_teardown_listener() (kpoll.c) is the single
-// place a struct listener is ever kfree()'d, and every call site
-// reaches it by first pulling a raw pointer out of some list
-// (kpoll->list, kpoll->updates, obj->listeners) - a bug anywhere that
-// causes the same listener to reach teardown twice would otherwise be
-// a silent double-free/use-after-free with no useful signal at the
-// fault site. Set LISTENER_MAGIC_LIVE at KEVENT_ADD_OD time,
-// LISTENER_MAGIC_DEAD right before the kfree() - a mismatch there logs
-// a readable diagnostic and safely no-ops instead of corrupting
-// whatever reused the freed allocation.
-#define LISTENER_MAGIC_LIVE 0x1115745e4154a11eULL
-#define LISTENER_MAGIC_DEAD 0xdeaddeaddeaddeadULL
-
 struct listener {
   lock_t lock;
   int od;
@@ -157,8 +143,6 @@ struct listener {
   // there instead of leaving it LIVE in kpoll->list for a future od
   // reuse to re-trigger - see KEVENT_ADD_ONESHOT_OD's own comment.
   bool oneshot;
-
-  u64 magic;
 };
 
 DEFINE_LIST_STRUCT(list_listener, struct listener *)
