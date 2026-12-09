@@ -118,7 +118,6 @@ WARN_UNUSED bool mmu_kernel_virtual_to_physical(void *address, paddr_t *out);
 void *mmu_map_frames(paddr_t src, size_t length, u64 flags);
 // One page per entry of `frames`, which need not be contiguous. NULL when a
 // page table could not be allocated; the frames stay the caller's.
-void *mmu_map_frame_array(const paddr_t *frames, u64 count, u64 flags);
 void *mmu_map_frame_array_to_region(const paddr_t *frames, u64 count,
                                     void *virtual, u64 flags);
 void mmu_zero_frames(const paddr_t *frames, u64 count);
@@ -127,10 +126,6 @@ void mmu_update_stack(void (*function)(void));
 // has no equivalent: it stays on the ap_stacks[] entry (smp.c) its
 // trampoline gave it until its first task_switch().
 vaddr_t mmu_bsp_boot_stack_top(void);
-// Forces `batches` worth of the page-table-metadata pool's growth now,
-// which has to happen in isolation - see mmu.c's pt_meta_grow(). Called
-// once from mmu_init(), not for general use.
-void mmu_pt_meta_prewarm(int batches);
 // An address space with the kernel half and an empty user half.
 struct mmu_directory *mmu_directory_create(struct object *alloc);
 // Between these the active directory's user half holds still, and `child`

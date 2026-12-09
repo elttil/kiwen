@@ -303,7 +303,7 @@ WARN_UNUSED err_t mmu_commit_user_range(const void *ptr, u64 length) {
   return ERROR_SUCCESS;
 }
 
-struct mmu_directory orig_active_directory;
+static struct mmu_directory orig_active_directory;
 
 // The one lock for every path that walks or mutates the shared kernel
 // page tables, plus the heap_end/pt_meta bookkeeping that decides where
@@ -471,9 +471,7 @@ static void allocate_next_pt(const struct mmu_heap_held *heap, void *address);
 static bool virtual_to_physical(const struct mmu_heap_held *heap, void *address,
                                 paddr_t *out);
 
-void *heap_end;
-
-void dump_backtrace(u32 max_frames);
+static void *heap_end;
 
 // Address space handed out wholesale to a subsystem that subdivides it
 // itself - kheap's region and pt_meta's. The pages inside one are unmapped
@@ -773,8 +771,6 @@ static void *mmu_find_free_virtual_region(const struct mmu_heap_held *heap,
       return r;
     }
   }
-  sa_assert_check(0);
-  return NULL;
 }
 
 // Maps `count` pages at `virtual`: frames[i], or the run from `run` when
@@ -830,7 +826,7 @@ void *mmu_map_frames(paddr_t src, size_t length, u64 flags) {
 // anything, dropping the parent PDT's reference to it first.
 // Defined with the pool it belongs to, below. Returns a table's frames to
 // the frame bitmap and its address range to the pool's free list.
-void pt_meta_release(void *table, size_t size);
+static void pt_meta_release(void *table, size_t size);
 
 // `heap` is NULL for the user half, which no hold, guard window or temp slot
 // lies in.
@@ -1428,14 +1424,6 @@ void *mmu_map_frame_array_to_region(const paddr_t *frames, u64 count,
   return map_frames(virtual, count, frames, 0, flags) ? virtual : NULL;
 }
 
-void *mmu_map_frame_array(const paddr_t *frames, u64 count, u64 flags) {
-  struct mmu_heap_held heap = mmu_heap_lock_acquire();
-  void *virtual = mmu_find_free_virtual_region(&heap, count * PAGE_SIZE);
-  void *r = mmu_map_frame_array_to_region(frames, count, virtual, flags);
-  mmu_heap_lock_release(&heap);
-  return r;
-}
-
 void mmu_zero_frames(const paddr_t *frames, u64 count) {
   zero_frames(frames, 0, count);
 }
@@ -1800,7 +1788,7 @@ static void *pt_meta_reback(const struct mmu_heap_held *heap, size_t pages) {
 // A full ring gives up its oldest entry's frames to make room and keeps its
 // address in pt_meta_unbacked. pt_meta_seed slots never reach the frame
 // bitmap: their frames belong to the kernel image.
-void pt_meta_release(void *table, size_t size) {
+static void pt_meta_release(void *table, size_t size) {
   size_t pages = align_up_int(size, PAGE_SIZE) / PAGE_SIZE;
   struct pt_meta_free_ring *ring = pt_meta_free_list(pages);
   sa_assert_check(ring);
@@ -1901,11 +1889,12 @@ static bool pt_meta_grow(const struct mmu_heap_held *heap) {
 // machine, and a kernel that cannot build its first page tables has nothing
 // to return an error to. Every later growth is propagated - see
 // safe_allocation().
-void mmu_pt_meta_prewarm(int batches) {
+static void mmu_pt_meta_prewarm(int batches) {
   struct mmu_heap_held heap = mmu_heap_lock_acquire();
   for (int i = 0; i < batches; i++) {
     pt_meta_growing = true;
-    sa_assert_check(pt_meta_grow(&heap));
+    bool grew = pt_meta_grow(&heap);
+    sa_assert_check(grew);
     pt_meta_growing = false;
   }
   mmu_heap_lock_release(&heap);
@@ -2087,15 +2076,7 @@ static void allocate_next_pt(const struct mmu_heap_held *heap, void *address) {
   }
 }
 
-void *get_current_sp(void);
-void *get_current_sbp(void);
-
-void set_sp(void *);
-void set_sbp(void *);
-
 void goto_function_with_stack(void (*)(void), vaddr_t);
-
-size_t total_region_allocation = 0;
 
 // Takes the user write lock, which every change to a user-half table holds:
 // pt_ensure() publishes a table with two separate non-atomic writes.
@@ -2424,7 +2405,6 @@ static bool allocate_region(const struct mmu_heap_held *heap,
       return false;
     }
   }
-  total_region_allocation += length;
   return true;
 }
 
