@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include <io.h>
 #include <io_port.h>
+#include <panic.h>
 
 // No separate kmalloc'd internal struct anymore - port/width live
 // inline in the object's own union (see object.h) - and with nothing
@@ -74,7 +75,7 @@ WARN_UNUSED err_t io_port_read_at(struct object *obj, u16 off, u8 width,
     *out_value = inl(port);
     break;
   default:
-    return ERROR_INVALID_ARGUMENT;
+    panic("io_port: read of width %u passed check_at()", width);
   }
   return ERROR_SUCCESS;
 }
@@ -94,7 +95,7 @@ WARN_UNUSED err_t io_port_write_at(struct object *obj, u16 off, u8 width,
     outl(port, (u32)value);
     break;
   default:
-    return ERROR_INVALID_ARGUMENT;
+    panic("io_port: write of width %u passed check_at()", width);
   }
   return ERROR_SUCCESS;
 }
