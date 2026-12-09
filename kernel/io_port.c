@@ -4,10 +4,6 @@
 #include <io_port.h>
 #include <panic.h>
 
-// No separate kmalloc'd internal struct anymore - port/width live
-// inline in the object's own union (see object.h) - and with nothing
-// left to free, this type needs no close callback at all (see
-// object_release()'s exhaustive switch in object.c).
 struct object *io_port_object_create(u16 port, u8 width, struct object *alloc) {
   if (1 != width && 2 != width && 4 != width) {
     return NULL;
@@ -28,8 +24,7 @@ struct object *io_port_range_object_create(u16 base, u16 count,
   if (0 == count) {
     return NULL;
   }
-  // The range has to fit in the 16-bit I/O space without wrapping, or
-  // a bounds-checked offset could still address a port outside it.
+  // Wrapping would let a bounds-checked offset reach a port outside it.
   if ((u32)base + (u32)count > 0x10000u) {
     return NULL;
   }
@@ -44,9 +39,6 @@ struct object *io_port_range_object_create(u16 base, u16 count,
   return obj;
 }
 
-// The bounds check both _at accessors share: the whole access has to
-// lie inside the minted range, which is what keeps this od scoped to
-// exactly the ports it was granted.
 static WARN_UNUSED err_t check_at(struct object *obj, u16 off, u8 width) {
   if (OBJECT_TYPE_IO_PORT != obj->type) {
     return ERROR_INVALID_ARGUMENT;
@@ -100,8 +92,7 @@ WARN_UNUSED err_t io_port_write_at(struct object *obj, u16 off, u8 width,
   return ERROR_SUCCESS;
 }
 
-// A range mint carries no fixed width, so it has no meaningful "the"
-// port to read - such a caller has to use io_port_read_at/write_at.
+// A range has no width of its own: it takes the _at accessors only.
 WARN_UNUSED err_t io_port_read(struct object *obj, u64 *out_value) {
   if (OBJECT_TYPE_IO_PORT != obj->type || 0 == obj->as.io_port.width) {
     return ERROR_INVALID_ARGUMENT;

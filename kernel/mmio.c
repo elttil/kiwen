@@ -39,7 +39,6 @@ WARN_UNUSED err_t mmio_mmap(struct object *obj, void *addr, size_t length,
 
   void *r;
   TRY(mmu_setup_user_random_region(addr, length, false, 0, NULL, &r));
-  // MMU_FLAG_PCD: this is MMIO, not RAM - it must never be cached.
   r = mmu_map_frames_to_region(physical, length, r,
                                mmu_prot_flags(prot) | MMU_FLAG_USER |
                                    MMU_FLAG_PCD | MMU_FLAG_SHARED);

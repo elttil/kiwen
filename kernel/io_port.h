@@ -5,20 +5,14 @@
 #include <object.h>
 #include <typedefs.h>
 
-// Legacy x86 port I/O, capability-scoped the same way BAR mapping is: the
-// kernel mints these only at boot ("/hw/") or from a PCI function
-// (SYS_PCI_OPEN_BAR), and the object is the whole capability from then on,
-// with no further check on read/write.
+// Legacy x86 port I/O. The object is the whole capability: reads and writes
+// check nothing beyond its range.
 WARN_UNUSED struct object *io_port_object_create(u16 port, u8 width,
                                                  struct object *alloc);
 WARN_UNUSED err_t io_port_read(struct object *obj, u64 *out_value);
 WARN_UNUSED err_t io_port_write(struct object *obj, u64 value);
 
-// The same capability over a contiguous range rather than a single port: a
-// device with registers in I/O space needs dozens at assorted widths, and
-// one od each would mean one mount-table entry each. `base`/`count` bound
-// every access, and an offset reaching outside the range is rejected.
-// Width moves to the call because one range holds registers of several.
+// A contiguous range of ports; each access names its own width.
 WARN_UNUSED struct object *io_port_range_object_create(u16 base, u16 count,
                                                        struct object *alloc);
 WARN_UNUSED err_t io_port_read_at(struct object *obj, u16 off, u8 width,
