@@ -95,7 +95,9 @@ static WARN_UNUSED bool order_reserve(struct process *p, struct object *alloc,
 // made room.
 static void order_insert(struct process *p, u32 slot) {
   struct memory_mapping *map = NULL;
-  sa_assert_check(list_memory_get(&p->mappings, slot, &map) && map);
+  bool found = list_memory_get(&p->mappings, slot, &map);
+  sa_assert_check(found);
+  sa_assert_check(map);
   sa_assert_check(p->mapping_order_length < p->mapping_order_capacity);
   u64 at = order_search(p, (vaddr_t)map->address);
   for (u64 i = p->mapping_order_length; i > at; i--) {
@@ -202,7 +204,10 @@ WARN_UNUSED bool task_fork_mapped_pages(struct process *p,
 WARN_UNUSED err_t task_copy_mappings(struct process *p, struct object *alloc) {
   for (u32 i = 0; i < p->mappings.length; i++) {
     struct memory_mapping *map;
-    if (!list_memory_get(&p->mappings, i, &map) || !map) {
+    if (!list_memory_get(&p->mappings, i, &map)) {
+      continue;
+    }
+    if (!map) {
       continue;
     }
     struct memory_mapping *copy = kmalloc_from(alloc, sizeof(*copy));
@@ -221,7 +226,10 @@ WARN_UNUSED err_t task_copy_mappings(struct process *p, struct object *alloc) {
 void task_free_mapping_copies(struct process *p, struct process *parent) {
   for (u32 i = 0; i < p->mappings.length; i++) {
     struct memory_mapping *mine;
-    if (!list_memory_get(&p->mappings, i, &mine) || !mine) {
+    if (!list_memory_get(&p->mappings, i, &mine)) {
+      continue;
+    }
+    if (!mine) {
       continue;
     }
     struct memory_mapping *theirs = NULL;
@@ -330,19 +338,22 @@ WARN_UNUSED err_t task_add_image_mapping(void *address, size_t length,
   struct process *p = get_current_task()->process;
   u32 index;
   task_mappings_lock(p);
-  bool added = order_reserve(p, alloc, 1) &&
-               list_memory_add(&p->mappings, alloc, map, &index);
-  if (added) {
-    order_insert(p, index);
+  if (!order_reserve(p, alloc, 1)) {
+    task_mappings_unlock(p);
+    goto err_add_image_mapping;
   }
+  if (!list_memory_add(&p->mappings, alloc, map, &index)) {
+    task_mappings_unlock(p);
+    goto err_add_image_mapping;
+  }
+  order_insert(p, index);
   task_mappings_unlock(p);
-  if (!added) {
-    alloc_credit_virtual(alloc, align_up_int(length, PAGE_SIZE));
-    object_release(alloc);
-    kfree(map);
-    return ERROR_NO_MEMORY;
-  }
   return ERROR_SUCCESS;
+err_add_image_mapping:
+  alloc_credit_virtual(alloc, align_up_int(length, PAGE_SIZE));
+  object_release(alloc);
+  kfree(map);
+  return ERROR_NO_MEMORY;
 }
 
 // An object owns its frames and frees them on its last reference.
@@ -391,8 +402,11 @@ WARN_UNUSED static err_t split_out(struct process *p,
   tail->address = (void *)end;
   tail->length = map_end - end;
   u32 index;
-  if (!order_reserve(p, map->allocator, 1) ||
-      !list_memory_add(&p->mappings, map->allocator, tail, &index)) {
+  if (!order_reserve(p, map->allocator, 1)) {
+    kfree(tail);
+    return ERROR_NO_MEMORY;
+  }
+  if (!list_memory_add(&p->mappings, map->allocator, tail, &index)) {
     kfree(tail);
     return ERROR_NO_MEMORY;
   }
@@ -503,10 +517,18 @@ WARN_UNUSED err_t task_mprotect(void *addr, size_t length, int prot) {
                (map_start > start ? map_start : start);
     for (int cut = (map_start < start) + (end < map_end); cut > 0; cut--) {
       sa_assert_check(needed < 2);
-      pieces[needed] = kmalloc_from(map->allocator, sizeof(**pieces));
-      if (!pieces[needed++] ||
-          !list_memory_reserve(maps, map->allocator, maps->length + 2) ||
-          !order_reserve(p, map->allocator, 2)) {
+      struct memory_mapping *piece =
+          kmalloc_from(map->allocator, sizeof(*piece));
+      pieces[needed++] = piece;
+      if (!piece) {
+        short_of_memory = true;
+        continue;
+      }
+      if (!list_memory_reserve(maps, map->allocator, maps->length + 2)) {
+        short_of_memory = true;
+        continue;
+      }
+      if (!order_reserve(p, map->allocator, 2)) {
         short_of_memory = true;
       }
     }
@@ -557,8 +579,11 @@ static WARN_UNUSED err_t task_mmap_locked(struct process *p,
   map->next_removed = NULL;
 
   u32 index;
-  if (!order_reserve(p, alloc, 1) ||
-      !list_memory_add(&p->mappings, alloc, map, &index)) {
+  if (!order_reserve(p, alloc, 1)) {
+    kfree(map);
+    return ERROR_NO_MEMORY;
+  }
+  if (!list_memory_add(&p->mappings, alloc, map, &index)) {
     kfree(map);
     return ERROR_NO_MEMORY;
   }
@@ -622,12 +647,16 @@ WARN_UNUSED err_t task_mmap_from(struct object *alloc, void *addr,
                               &mapped, &index);
   // Under the same lock, so no sibling can touch a mapping the caller was
   // never told about before it goes again.
-  if (ERROR_SUCCESS == rc && ERROR_SUCCESS != (rc = UBUF_PUT(out, mapped))) {
-    struct memory_mapping *map = NULL;
-    sa_assert_check(list_memory_get(&p->mappings, index, &map) && map);
-    order_delete(p, map);
-    list_memory_remove(&p->mappings, index);
-    remove_mapping(map, &removed, NULL);
+  if (ERROR_SUCCESS == rc) {
+    if (ERROR_SUCCESS != (rc = UBUF_PUT(out, mapped))) {
+      struct memory_mapping *map = NULL;
+      bool found = list_memory_get(&p->mappings, index, &map);
+      sa_assert_check(found);
+      sa_assert_check(map);
+      order_delete(p, map);
+      list_memory_remove(&p->mappings, index);
+      remove_mapping(map, &removed, NULL);
+    }
   }
   task_mappings_unlock(p);
   release_removed(removed);
