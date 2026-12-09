@@ -30,33 +30,33 @@ struct sv sv_split_delim(const struct sv input, struct sv *rest, char delim) {
   return input;
 }
 
-int sv_isempty(struct sv s) {
+bool sv_isempty(struct sv s) {
   return (0 == s.length);
 }
 
-int sv_eq(struct sv a, struct sv b) {
+bool sv_eq(struct sv a, struct sv b) {
   if (a.length != b.length) {
-    return 0;
+    return false;
   }
   for (size_t i = 0; i < a.length; i++) {
     if (a.s[i] != b.s[i]) {
-      return 0;
+      return false;
     }
   }
-  return 1;
+  return true;
 }
 
-int sv_clone_from_err(struct object *alloc, struct sv s, struct sv *out) {
+bool sv_clone_from(struct object *alloc, struct sv s, struct sv *out) {
   struct sv new_sv;
   new_sv.length = s.length;
   char *new_string = kmalloc_from(alloc, s.length);
   if (!new_string) {
-    return 0;
+    return false;
   }
   memcpy(new_string, s.s, s.length);
   new_sv.s = new_string;
   ASSIGN_PTR(out, new_sv);
-  return 1;
+  return true;
 }
 
 void sv_array_free(struct sv *a, size_t count) {

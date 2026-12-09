@@ -167,12 +167,12 @@ static void init_task(void *arg) {
   struct sv *args = kcalloc_from(root, max_args, sizeof(struct sv));
   sa_assert_check(args);
   u32 num_args = 0;
-  sa_assert_check(sv_clone_from_err(root, C_TO_SV("init"), &args[num_args++]));
+  sa_assert_check(sv_clone_from(root, C_TO_SV("init"), &args[num_args++]));
   struct sv rest = initblob_cmdline;
   while (!sv_isempty(rest)) {
     struct sv word = sv_split_delim(rest, &rest, ' ');
     if (!sv_isempty(word)) {
-      sa_assert_check(sv_clone_from_err(root, word, &args[num_args++]));
+      sa_assert_check(sv_clone_from(root, word, &args[num_args++]));
     }
   }
 
@@ -262,7 +262,7 @@ static void kmain2(void) {
         initblob_length = length;
         if (!sv_isempty(rest)) {
           sa_assert_check(
-              sv_clone_from_err(&kernel_allocator, rest, &initblob_cmdline));
+              sv_clone_from(&kernel_allocator, rest, &initblob_cmdline));
         }
         klog(LOG_NOTE, "Init blob found");
       }

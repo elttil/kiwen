@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Anton Kling <anton@kling.gg>
 #ifndef SV_H
 #define SV_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 #include <typedefs.h>
@@ -22,11 +23,10 @@ struct sv {
 
 struct sv sv_init(const char *s, size_t length);
 struct sv sv_split_delim(const struct sv input, struct sv *rest, char delim);
-int sv_isempty(struct sv s);
-int sv_eq(struct sv a, struct sv b);
+bool sv_isempty(struct sv s);
+bool sv_eq(struct sv a, struct sv b);
 struct object;
-int sv_clone_from_err(struct object *alloc, struct sv s, struct sv *out);
-// Every sv in `a` must be an owned sv_clone_from_err() result; frees `a`
-// too.
+bool sv_clone_from(struct object *alloc, struct sv s, struct sv *out);
+// Every sv in `a` must be an owned sv_clone_from() result; frees `a` too.
 void sv_array_free(struct sv *a, size_t count);
 #endif

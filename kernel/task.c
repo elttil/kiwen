@@ -219,8 +219,7 @@ bool task_init(void) {
     ticket_lock_release(&task_list_lock);
     return false;
   }
-  if (!sv_clone_from_err(&kernel_allocator, C_TO_SV("KERNEL"),
-                         &p->program_name)) {
+  if (!sv_clone_from(&kernel_allocator, C_TO_SV("KERNEL"), &p->program_name)) {
     kfree(p);
     kfree(task_head);
     task_head = NULL;
@@ -1156,7 +1155,7 @@ WARN_UNUSED err_t task_od_close(int od) {
 
 WARN_UNUSED err_t task_set_name(struct sv name, struct object *alloc) {
   struct sv new_name;
-  if (!sv_clone_from_err(alloc, name, &new_name)) {
+  if (!sv_clone_from(alloc, name, &new_name)) {
     return ERROR_NO_MEMORY;
   }
   struct process *p = get_current_task()->process;
@@ -1302,7 +1301,7 @@ static WARN_UNUSED err_t process_fork(struct object *alloc, struct task *task,
   if (!p) {
     return ERROR_NO_MEMORY;
   }
-  if (!sv_clone_from_err(alloc, parent->program_name, &p->program_name)) {
+  if (!sv_clone_from(alloc, parent->program_name, &p->program_name)) {
     err = ERROR_NO_MEMORY;
     goto fail_process;
   }
