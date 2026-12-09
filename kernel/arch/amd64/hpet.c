@@ -40,16 +40,19 @@ hpet_get_tsc_mhz(struct multiboot_tag *tags) {
   if (!acpi_find_table(tags, "HPET", (void **)&hpet)) {
     return 0;
   }
-  if (1 == hpet->address.address_space_id) {
+  struct address_structure address = hpet->address;
+  u16 minimum_tick = hpet->minimum_tick;
+  acpi_unmap_table(hpet);
+  if (1 == address.address_space_id) {
     klog(LOG_WARN, "TODO: HPET in system I/O space is not supported");
     return 0;
   }
 
-  volatile void *virtual = mmu_map_frames(
-      hpet->address.address, PAGE_SIZE,
-      MMU_FLAG_PCD | MMU_FLAG_RW | MMU_FLAG_PRESENT);
+  volatile void *virtual =
+      mmu_map_frames(address.address, PAGE_SIZE,
+                     MMU_FLAG_PCD | MMU_FLAG_RW | MMU_FLAG_PRESENT);
   if (!virtual) {
-    klog(LOG_WARN, "HPET: cannot map registers at %lx", hpet->address.address);
+    klog(LOG_WARN, "HPET: cannot map registers at %lx", address.address);
     return 0;
   }
 
@@ -61,7 +64,7 @@ hpet_get_tsc_mhz(struct multiboot_tag *tags) {
 
   *cfg &= ~((u64)(1 << 0));
 
-  *main_counter = hpet->minimum_tick;
+  *main_counter = minimum_tick;
   volatile u64 start = *main_counter;
 
   *cfg |= ((u64)(1 << 0));

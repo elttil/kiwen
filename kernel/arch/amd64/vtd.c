@@ -340,8 +340,7 @@ static u32 table_index(u64 address, u8 level) {
 }
 
 // The last-level table covering `address`, false if it is absent.
-static bool leaf_find(struct iommu_domain *d, u64 address,
-                      struct table **out) {
+static bool leaf_find(struct iommu_domain *d, u64 address, struct table **out) {
   struct table *t = &d->top;
   for (u8 level = d->unit->levels; level > 1; level--) {
     t = t->children[table_index(address, level)];
@@ -646,8 +645,7 @@ static void parse_rmrr(const struct dmar_rmrr *e) {
   }
   if (0 != e->base % PAGE_SIZE || 0 != (e->limit + 1) % PAGE_SIZE ||
       e->limit < e->base) {
-    panic("IOMMU: RMRR %lx-%lx is not a page-aligned range", e->base,
-          e->limit);
+    panic("IOMMU: RMRR %lx-%lx is not a page-aligned range", e->base, e->limit);
   }
   struct rmrr *r = &rmrrs[num_rmrrs++];
   r->base = e->base;
@@ -856,6 +854,7 @@ void iommu_init(struct multiboot_tag *tags) {
     return;
   }
   parse_dmar(dmar);
+  acpi_unmap_table(dmar);
   bool graphics = cmdline_has(tags, "iommu=igfx");
   for (u8 i = 0; i < num_units; i++) {
     struct unit *u = &units[i];

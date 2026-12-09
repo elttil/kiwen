@@ -68,6 +68,7 @@ struct RSDP_t {
 
 // Maps the whole table, its length read from its own header.
 void *acpi_map_table(paddr_t physical);
+void acpi_unmap_table(void *table);
 bool rsdt_find_signature(struct RSDT *rsdt, const char *signature, void **out);
 bool acpi_checksum(u8 *src, size_t size);
 struct multiboot_tag;

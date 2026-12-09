@@ -38,6 +38,11 @@ void *acpi_map_table(paddr_t physical) {
   return mmu_map_frames(physical, acpi_span(physical, length), ACPI_MAP_FLAGS);
 }
 
+void acpi_unmap_table(void *table) {
+  struct ACPISDTHeader *h = table;
+  mmu_unmap_frames(table, h->length, false);
+}
+
 bool rsdt_find_signature(struct RSDT *rsdt, const char *signature, void **out) {
   int entries = (int)((rsdt->h.length - sizeof(rsdt->h)) / 4);
 

@@ -219,6 +219,7 @@ void smp_init(struct multiboot_tag *tags) {
         enable_core(p->local_apic.apic_id);
       }
     }
+    acpi_unmap_table(madt);
   }
   lock_acquire(&ap_startup_lock);
 }

@@ -210,4 +210,5 @@ void ioapic_init(struct multiboot_tag *tags, struct object *alloc) {
       isa_overrides[p->override.source].flags = p->override.flags;
     }
   }
+  acpi_unmap_table(madt);
 }
