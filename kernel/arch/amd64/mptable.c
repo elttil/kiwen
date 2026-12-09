@@ -72,9 +72,13 @@ static struct mp_floating_pointer *mp_scan(paddr_t start, size_t length) {
   for (size_t i = 0; i + sizeof(struct mp_floating_pointer) <= length;
        i += 16) {
     struct mp_floating_pointer *p = (struct mp_floating_pointer *)(area + i);
-    if (0 == memcmp(p->signature, "_MP_", 4) && 0 != p->length &&
-        i + p->length * 16 <= length &&
-        acpi_checksum((u8 *)p, p->length * 16)) {
+    if (0 != memcmp(p->signature, "_MP_", 4)) {
+      continue;
+    }
+    if (0 == p->length || i + p->length * 16 > length) {
+      continue;
+    }
+    if (acpi_checksum((u8 *)p, p->length * 16)) {
       return p;
     }
   }
