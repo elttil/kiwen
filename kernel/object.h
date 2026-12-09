@@ -23,12 +23,7 @@ struct pci_function;
 #define SEEK_CUR 1
 #define SEEK_END 2
 
-// What kind of kernel resource a struct object is.
-//
-// Every dispatcher below (object_ipc_send/recv/mmap, object_release's
-// cleanup switch) matches this exhaustively with no `default:` on purpose:
-// adding a kind without updating one of them is a compile error
-// (-Werror=switch), not a silently-wrong runtime fallback.
+// A switch on this names every value (-Wswitch-enum) and panics in default:.
 enum __attribute__((packed)) object_type {
   OBJECT_TYPE_NONE = 0, // not yet populated - never a real object's
                         // final type, just what a freshly kcalloc'd

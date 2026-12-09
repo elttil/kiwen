@@ -8,9 +8,9 @@
 #include <error.h>
 #include <irq.h>
 #include <kmalloc.h>
-#include <log.h>
 #include <mmio.h>
 #include <object.h>
+#include <panic.h>
 #include <pci.h>
 #include <shm.h>
 #include <string.h>
@@ -71,10 +71,8 @@ static size_t object_size(enum object_type type) {
   case OBJECT_TYPE_ADJTIME:
     return offsetof(struct object, as);
   default:
-    break;
+    panic("object_size: invalid object type %u", type);
   }
-  klog(LOG_ERROR, "Invalid object type: %u", type);
-  sa_assert_check(0);
 }
 
 struct object *object_allocate(struct object *alloc, enum object_type type) {
@@ -465,9 +463,7 @@ WARN_UNUSED err_t object_mmap(struct object *obj, void *addr, size_t length,
   case OBJECT_TYPE_ADJTIME:
     return ERROR_OD_HAS_NO_MMAP;
   default:
-    klog(LOG_ERROR, "Invalid object type: %u", obj->type);
-    sa_assert_check(0);
-    return ERROR_OD_HAS_NO_MMAP;
+    panic("object_mmap: invalid object type %u", obj->type);
   }
   if (ERROR_SUCCESS == err) {
     atomic_fetch_add_u32(&obj->references, 1);
@@ -558,11 +554,8 @@ static struct object *derived_device(struct object *obj) {
   case OBJECT_TYPE_ADJTIME:
     return NULL;
   default:
-    break;
+    panic("derived_device: invalid object type %u", obj->type);
   }
-  klog(LOG_ERROR, "Invalid object type: %u", obj->type);
-  sa_assert_check(0);
-  return NULL;
 }
 
 void object_release(struct object *obj) {
@@ -654,9 +647,7 @@ void object_release(struct object *obj) {
     // outlives every object referencing it.
     break;
   default:
-    klog(LOG_ERROR, "Invalid object type: %u", obj->type);
-    sa_assert_check(0);
-    return;
+    panic("object_release: invalid object type %u", obj->type);
   }
 
   if (obj->listeners) {
