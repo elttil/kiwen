@@ -8,53 +8,18 @@ struct object;
 #include <string.h>
 #include <typedefs.h>
 
-// An index-addressed table of `type`. An index is stable for as long as
-// its entry lives, a freed index is reused by the next add, and whether
-// a slot is live is an occupancy bitmap's answer - never the value's.
-//
-// That last part is what makes `entries` trustworthy: prefix##_mark and
-// prefix##_unmark are the only places it moves, and each derives it from
-// the bit it just changed. Nothing can write a slot without the count
-// following, and removing an index that was never set is a no-op rather
-// than a decrement.
-//
-// `length` is the high-water mark and the bound to iterate to, not the
-// number of live entries - num_entries() is that. `remove` lowers it
-// over trailing empty slots, but never past a live entry, so every index
-// below it stays gettable.
-//
-// `get` returns false only for an index past `length`; a hole inside
-// `length` reads back as a zeroed value, which is what the
-// `get(i); if (!v) continue;` callers rely on. `is_used` answers the
-// question `get` cannot.
-//
-// Values and bitmap are two allocations, made on first use rather than
-// at init: a list that is never added to owns nothing. `init` therefore
-// cannot fail.
-//
-// A list never knows an allocator. Every call that can grow it takes the
-// one the caller is spending, and with NULL it does not grow.
-//
-// Only the bitmap's new words need zeroing when they grow - a stray set
-// bit there is a phantom entry, while a garbage value past the old
-// capacity is unreachable, because an index only drops below `length` by
-// being written first.
+// An index-addressed table of `type`; a slot is live by its occupancy bit,
+// never by its value. `length` is the bound to iterate to, not the live count
+// (num_entries()); `get` fails only past it, and a hole below it reads back
+// zeroed. Every call that can grow takes an allocator; NULL never grows.
 
 // Bounds the size arithmetic below, nothing else. A maximum index is
 // policy and belongs to whoever owns the table - for the od table that
 // is TASK_OD_LIMIT.
 #define LIST_MAX_INDEX ((u32)1 << 31)
 
-// Capacity is always a multiple of this, so growth is amortised instead
-// of per-add. Set it to 1 to make every add allocate, which is what the
-// allocation-failure sweep wants: an _add failure is otherwise reachable
-// only after a _grow failure, and one refusal cannot produce both. See
-// kmalloc.c's kmalloc_fault_at.
-//
-// The default is also what keeps a list's first allocation inside the
-// largest slab class: 128 entries of 8 bytes is exactly 1024, and one
-// more would go to mmu_alloc_kernel_with_guardpage() for a page plus two guard
-// pages.
+// Capacity is a multiple of this; 1 makes every add allocate, for the
+// allocation-failure sweep. 128 8-byte entries are exactly KHEAP_MAX_OBJECT.
 #ifndef LIST_GROW_STEP
 #define LIST_GROW_STEP 128
 #endif
@@ -83,9 +48,7 @@ struct object;
   bool prefix##_set(struct prefix##_ctx *ctx, struct object *alloc, u32 index, \
                     type value);                                               \
   void prefix##_remove(struct prefix##_ctx *ctx, u32 index);                   \
-  /* Grows the backing arrays to hold `capacity` entries now, so a later */    \
-  /* _add below that count cannot allocate and so cannot fail. For a      */   \
-  /* caller whose _add happens somewhere a refusal has nowhere to go.     */   \
+  /* Grows to `capacity` now, so a later _add below that cannot fail. */       \
   WARN_UNUSED bool prefix##_reserve(struct prefix##_ctx *ctx,                  \
                                     struct object *alloc, u32 capacity);       \
   bool prefix##_clone(struct prefix##_ctx *ctx,                                \
@@ -99,8 +62,7 @@ struct object;
     return (capacity + 63) / 64;                                               \
   }                                                                            \
                                                                                \
-  /* The only two places `entries` moves, and both derive it from the bit */   \
-  /* they just changed, so it cannot drift from the bitmap. */                 \
+  /* The only two places `entries` moves. */                                   \
   static void prefix##_mark(struct prefix##_ctx *ctx, u32 index) {             \
     u64 bit = (u64)1 << (index % 64);                                          \
     if (!(ctx->used[index / 64] & bit)) {                                      \
@@ -297,8 +259,6 @@ struct object;
     u32 words = prefix##_bitmap_words(source->length);                         \
     memcpy(ctx->used, source->used, words * sizeof(u64));                      \
     ctx->length = source->length;                                              \
-    /* Recomputed from the bits just copied rather than carried over from */   \
-    /* the source, so the count and the bitmap cannot disagree. */             \
     ctx->entries = 0;                                                          \
     for (u32 w = 0; w < words; w++) {                                          \
       for (u32 b = 0; b < 64; b++) {                                           \
