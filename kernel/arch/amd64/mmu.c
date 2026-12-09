@@ -1491,10 +1491,21 @@ WARN_UNUSED err_t mmu_setup_user_fixed_region(void *address, size_t length,
                                               bool allocate, u64 flags,
                                               struct object *alloc) {
   vaddr_t start = (vaddr_t)address;
+  if (0 == length) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  if (0 != start % PAGE_SIZE) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  if (start < MMU_USER_SPACE_FLOOR) {
+    return ERROR_INVALID_ARGUMENT;
+  }
   vaddr_t end;
+  if (__builtin_add_overflow(start, length, &end)) {
+    return ERROR_INVALID_ARGUMENT;
+  }
   // MMU_USER_MAP_LIMIT is page-aligned, so aligning `end` cannot cross it.
-  if (0 == length || 0 != start % PAGE_SIZE || start < MMU_USER_SPACE_FLOOR ||
-      __builtin_add_overflow(start, length, &end) || end > MMU_USER_MAP_LIMIT) {
+  if (end > MMU_USER_MAP_LIMIT) {
     return ERROR_INVALID_ARGUMENT;
   }
   end = align_up_int(end, PAGE_SIZE);
@@ -1747,7 +1758,10 @@ static void pt_meta_unbacked_add(const struct mmu_heap_held *heap, void *slot,
 // An unbacked slot of `pages` with fresh frames, or NULL.
 static void *pt_meta_reback(const struct mmu_heap_held *heap, size_t pages) {
   sa_assert_check(heap->live);
-  if (!pt_meta_free_list(pages) || 0 == pt_meta_unbacked_count[pages - 1]) {
+  if (!pt_meta_free_list(pages)) {
+    return NULL;
+  }
+  if (0 == pt_meta_unbacked_count[pages - 1]) {
     return NULL;
   }
   u64 *bits = pt_meta_unbacked[pages - 1];
@@ -1765,14 +1779,14 @@ static void *pt_meta_reback(const struct mmu_heap_held *heap, size_t pages) {
     void *slot = (void *)((vaddr_t)PT_META_REGION_BASE + page * PAGE_SIZE);
     for (size_t i = 0; i < pages; i++) {
       paddr_t frame;
-      bool got = frame_alloc(&frame, 1, &kernel_allocator);
-      u64 *pte =
-          got ? get_page(heap, (void *)((vaddr_t)slot + i * PAGE_SIZE), NULL)
-              : NULL;
+      if (!frame_alloc(&frame, 1, &kernel_allocator)) {
+        pt_meta_slot_unmap(heap, slot, i);
+        flush_tlb();
+        return NULL;
+      }
+      u64 *pte = get_page(heap, (void *)((vaddr_t)slot + i * PAGE_SIZE), NULL);
       if (!pte) {
-        if (got) {
-          frame_free(frame);
-        }
+        frame_free(frame);
         pt_meta_slot_unmap(heap, slot, i);
         flush_tlb();
         return NULL;
@@ -2106,15 +2120,20 @@ static bool user_write_resolvable_now(void *address) {
 }
 
 bool mmu_check_fake_allocation(void *address) {
-  // Before user_lock: the mapping list's lock is taken first, never after
-  // it.
   struct task *task = get_current_task();
-  bool user = task && mmu_is_user_range(address, 1);
+  if (!task) {
+    return false;
+  }
+  if (!mmu_is_user_range(address, 1)) {
+    return false;
+  }
   for (;;) {
     struct object *user_alloc = NULL;
     bool unlock = false;
-    bool resolvable = user && user_write_resolvable_now(address);
+    bool resolvable = user_write_resolvable_now(address);
     if (resolvable) {
+      // Before user_lock: the mapping list's lock is taken first, never after
+      // it.
       unlock = task_mappings_lock_for_fault(task->process);
       user_alloc = task_alloc_for_fault(task->process, address);
     }
@@ -2125,10 +2144,13 @@ bool mmu_check_fake_allocation(void *address) {
     if (user_alloc) {
       object_release(user_alloc);
     }
+    if (r || resolvable) {
+      return r;
+    }
     // A fork can write-protect the page between the first look and the
     // second.
-    if (r || resolvable || !user || !user_write_resolvable_now(address)) {
-      return r;
+    if (!user_write_resolvable_now(address)) {
+      return false;
     }
   }
 }
@@ -2139,17 +2161,19 @@ static bool break_shared_frame(const struct mmu_user_held *user, void *address,
   sa_assert_check(user->dir && user->write);
   u64 entry = *pte;
   paddr_t frame = entry & ~(u64)0xFFF;
-  if (!frame_is_shared(frame) && frame_owner_move(frame, alloc)) {
-    // An invlpg isn't needed here as the frame stays the same and only
-    // gains write permission: a stale read-only entry can at most cause a
-    // spurious fault, which the re-walk resolves.
-    // This case is explicitly mentioned at Chapter 5, Section 5.5:
-    // "Use of Cached Entries When Reporting a Page Fault Exception"
-    // AMD64 Architecture Programmer's Manual
-    // Volume 2: System Programming
-    assert_not_writable_fake(entry | MMU_FLAG_RW);
-    *pte = entry | MMU_FLAG_RW;
-    return true;
+  if (!frame_is_shared(frame)) {
+    if (frame_owner_move(frame, alloc)) {
+      // An invlpg isn't needed here as the frame stays the same and only
+      // gains write permission: a stale read-only entry can at most cause a
+      // spurious fault, which the re-walk resolves.
+      // This case is explicitly mentioned at Chapter 5, Section 5.5:
+      // "Use of Cached Entries When Reporting a Page Fault Exception"
+      // AMD64 Architecture Programmer's Manual
+      // Volume 2: System Programming
+      assert_not_writable_fake(entry | MMU_FLAG_RW);
+      *pte = entry | MMU_FLAG_RW;
+      return true;
+    }
   }
   paddr_t copy;
   if (!frame_alloc(&copy, 1, alloc)) {
@@ -2192,8 +2216,15 @@ static bool check_fake_allocation(void *address, struct object *user_alloc) {
   }
 
   if (!is_fake_allocation_frame(frame)) {
-    bool broken = user_alloc && user_write_resolvable(a) &&
-                  break_shared_frame(&user, address, ptr, user_alloc);
+    if (!user_alloc) {
+      user_write_unlock(&user);
+      return false;
+    }
+    if (!user_write_resolvable(a)) {
+      user_write_unlock(&user);
+      return false;
+    }
+    bool broken = break_shared_frame(&user, address, ptr, user_alloc);
     user_write_unlock(&user);
     return broken;
   }
@@ -2276,12 +2307,18 @@ void mmu_set_user_writable(void *start, u64 length, bool writable) {
       continue;
     }
     u64 pte = *page;
-    // A shared frame is copied by the first write instead.
     paddr_t frame = pte & ~(u64)0xFFF;
-    if (!(pte & MMU_FLAG_PRESENT) || !(pte & MMU_FLAG_USER) ||
-        is_fake_allocation_frame(frame) ||
-        (writable && !(pte & MMU_FLAG_SHARED) && frame_is_shared(frame))) {
+    if (!(pte & MMU_FLAG_PRESENT) || !(pte & MMU_FLAG_USER)) {
       continue;
+    }
+    if (is_fake_allocation_frame(frame)) {
+      continue;
+    }
+    // A shared frame is copied by the first write instead.
+    if (writable && !(pte & MMU_FLAG_SHARED)) {
+      if (frame_is_shared(frame)) {
+        continue;
+      }
     }
     u64 now = writable ? (pte | MMU_FLAG_RW) : (pte & ~MMU_FLAG_RW);
     if (now != pte) {
