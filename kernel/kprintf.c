@@ -70,18 +70,18 @@ static int print_num(struct print_context *ctx, long long n, int base,
   int i = 0;
 
   int is_signed = 0;
-
+  unsigned long long magnitude = (unsigned long long)n;
   if (n < 0) {
     is_signed = 1;
-    n *= -1;
+    magnitude = -magnitude;
   }
 
-  if (0 == n) {
+  if (0 == magnitude) {
     str[i] = char_set[0];
     i++;
   } else {
-    for (; n != 0 && i < 32; i++, n /= base) {
-      str[i] = char_set[(n % base)];
+    for (; magnitude != 0 && i < 32; i++, magnitude /= (unsigned)base) {
+      str[i] = char_set[(magnitude % (unsigned)base)];
     }
   }
 
