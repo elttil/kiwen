@@ -11,10 +11,6 @@
 // microsecond scale WAKE_HINT_WEIGHT_US is expressed in.
 #define APIC_TIMER_TICK_MS 10
 
-// Temporary diagnostic, see apic.c's own comment on the definition.
-#define APIC_TIMER_TICK_COUNT_MAX_CORES 64
-extern volatile u64 apic_timer_tick_count[APIC_TIMER_TICK_COUNT_MAX_CORES];
-
 // Race-free, single-writer (core 0 only) monotonic tick count - see
 // apic.c's own doc comment on the definition for why this exists
 // instead of rdtsc()-based timer_get_us() for cross-core comparisons.

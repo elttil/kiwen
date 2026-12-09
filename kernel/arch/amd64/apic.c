@@ -173,57 +173,30 @@ void apic_eoi(void) {
   apic_register_write(APIC_REGISTER_EOI, 0);
 }
 
-// Temporary diagnostic: every periodic-timer interrupt this core has
-// taken, regardless of is_kernel. Each core writes only its own index, so
-// no lock is needed.
-volatile u64 apic_timer_tick_count[MAX_CORES];
-
-// A race-free monotonic clock for cross-core comparisons. rdtsc()-based
-// timer_get_us() is per-core, so comparing one core's reading against a
-// timestamp another core stamped can underflow a u64 subtraction when the
-// two TSCs are out of step - not guaranteed under virtualization,
-// especially coming out of a hlt. Only core 0 increments this, so there is
-// no write-write race and a plain aligned 64-bit access is already atomic
-// on this target. Resolution is one APIC_TIMER_TICK_MS, coarser than
-// timer_get_us() but immune to that skew.
+// Only core 0 writes it, so a plain aligned 64-bit access is atomic enough.
 volatile u64 apic_global_tick = 0;
 
-// See apic_take_need_resched()'s own doc comment in apic.h for why
-// this exists instead of just calling task_legacy_switch() directly
-// below for the is_kernel case too.
 static volatile bool apic_need_resched[MAX_CORES];
-
-// Temporary diagnostic: set and consumed counted separately, since a core
-// can take several more kernel-mode ticks before its next syscall return
-// checks.
-volatile u64 apic_resched_deferred_count[MAX_CORES];
-volatile u64 apic_resched_taken_count[MAX_CORES];
 
 bool apic_take_need_resched(void) {
   u8 core = core_id_get();
   bool pending = apic_need_resched[core];
   apic_need_resched[core] = false;
-  if (pending) {
-    apic_resched_taken_count[core]++;
-  }
   return pending;
 }
 
 static void int_apic_clock(struct cpu_status *r) {
   apic_eoi();
-  //  kmalloc_scan();
   u8 this_core = core_id_get();
-  apic_timer_tick_count[this_core]++;
   // A shortened idle period is not a tick: apic_global_tick counts
   // APIC_TIMER_TICK_MS.
   if (0 == this_core && !idle_deadline_armed[this_core]) {
     apic_global_tick++;
   }
   csprng_core_tick();
-  bool is_kernel = (0x08 == r->iret_cs);
+  bool is_kernel = (GDT_KERNEL_CODE_SELECTOR == r->iret_cs);
   if (is_kernel) {
     apic_need_resched[core_id_get()] = true;
-    apic_resched_deferred_count[core_id_get()]++;
     return;
   }
   __asm__("cli");
