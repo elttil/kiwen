@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
+#ifndef SERIAL_H
+#define SERIAL_H
 #include <error.h>
 #include <object.h>
 #include <stdbool.h>
@@ -28,3 +30,4 @@ void serial_history_read(u64 position, char *buf, u64 capacity,
 // fs_request/fs_reply FS_OP_WRITE for serial output - the IPC
 // replacement for opening the classic /dev/serial vfs node.
 WARN_UNUSED err_t serial_channel_object_create(struct object **out);
+#endif // SERIAL_H
