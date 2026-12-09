@@ -30,15 +30,9 @@ WARN_UNUSED err_t alloc_charge_virtual(struct object *alloc, u64 bytes) {
   if (bytes > ALLOC_MAX_RESERVATION) {
     return ERROR_NO_MEMORY;
   }
-  u64 limit = alloc->as.allocator.virtual_limit;
-  if (ALLOC_NO_LIMIT != limit) {
-    // Subtraction rather than spent + bytes, which can wrap.
-    u64 left = (limit > alloc->as.allocator.virtual_spent)
-                   ? limit - alloc->as.allocator.virtual_spent
-                   : 0;
-    if (bytes > left) {
-      return ERROR_NO_MEMORY;
-    }
+  if (bytes > alloc_remaining(alloc->as.allocator.virtual_limit,
+                              alloc->as.allocator.virtual_spent)) {
+    return ERROR_NO_MEMORY;
   }
   alloc->as.allocator.virtual_spent += bytes;
   return ERROR_SUCCESS;
@@ -54,14 +48,9 @@ void alloc_credit_virtual(struct object *alloc, u64 bytes) {
 static WARN_UNUSED err_t alloc_charge_resident(struct object *alloc,
                                                u64 frames) {
   sa_assert_check(alloc);
-  u64 limit = alloc->as.allocator.resident_limit;
-  if (ALLOC_NO_LIMIT != limit) {
-    u64 left = (limit > alloc->as.allocator.resident_spent)
-                   ? limit - alloc->as.allocator.resident_spent
-                   : 0;
-    if (frames > left) {
-      return ERROR_NO_MEMORY;
-    }
+  if (frames > alloc_remaining(alloc->as.allocator.resident_limit,
+                               alloc->as.allocator.resident_spent)) {
+    return ERROR_NO_MEMORY;
   }
   alloc->as.allocator.resident_spent += frames;
   return ERROR_SUCCESS;
