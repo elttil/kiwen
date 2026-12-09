@@ -140,24 +140,38 @@ bool signal_frame_push(struct signal_regs *in, u64 dispatch, u32 blocked,
 
   // The user stack, which a sibling thread can unmap at any moment.
   struct ubuf stack, fpu, regs, tail, slot;
-  if (ERROR_SUCCESS != ubuf_user(sp, sizeof(struct signal_frame) + 8, &stack) ||
-      ERROR_SUCCESS != ubuf_slice(stack, 8 + offsetof(struct signal_frame, fpu),
-                                  FPU_STATE_SIZE, &fpu) ||
-      ERROR_SUCCESS != ubuf_slice(stack,
+  if (ERROR_SUCCESS != ubuf_user(sp, sizeof(struct signal_frame) + 8, &stack)) {
+    return false;
+  }
+  if (ERROR_SUCCESS != ubuf_slice(stack, 8 + offsetof(struct signal_frame, fpu),
+                                  FPU_STATE_SIZE, &fpu)) {
+    return false;
+  }
+  if (ERROR_SUCCESS != ubuf_slice(stack,
                                   8 + offsetof(struct signal_frame, regs),
-                                  sizeof(*in), &regs) ||
-      ERROR_SUCCESS != ubuf_slice(stack,
+                                  sizeof(*in), &regs)) {
+    return false;
+  }
+  if (ERROR_SUCCESS != ubuf_slice(stack,
                                   8 + offsetof(struct signal_frame, blocked),
-                                  2 * sizeof(u32), &tail) ||
-      ERROR_SUCCESS != ubuf_slice(stack, 0, sizeof(u64), &slot)) {
+                                  2 * sizeof(u32), &tail)) {
+    return false;
+  }
+  if (ERROR_SUCCESS != ubuf_slice(stack, 0, sizeof(u64), &slot)) {
     return false;
   }
   u32 tail_words[2] = {blocked, 0};
   u64 poison = 0;
-  if (ERROR_SUCCESS != copyout(fpu, fpu_state, FPU_STATE_SIZE) ||
-      ERROR_SUCCESS != copyout(regs, in, sizeof(*in)) ||
-      ERROR_SUCCESS != copyout(tail, tail_words, sizeof(tail_words)) ||
-      ERROR_SUCCESS != UBUF_PUT(slot, poison)) {
+  if (ERROR_SUCCESS != copyout(fpu, fpu_state, FPU_STATE_SIZE)) {
+    return false;
+  }
+  if (ERROR_SUCCESS != copyout(regs, in, sizeof(*in))) {
+    return false;
+  }
+  if (ERROR_SUCCESS != copyout(tail, tail_words, sizeof(tail_words))) {
+    return false;
+  }
+  if (ERROR_SUCCESS != UBUF_PUT(slot, poison)) {
     return false;
   }
 
@@ -175,19 +189,27 @@ bool signal_frame_pop(struct signal_regs *out, u64 frame, u32 *blocked,
     return false;
   }
   struct ubuf f, fpu, regs_buf, blocked_buf;
-  if (ERROR_SUCCESS != ubuf_user(frame, sizeof(struct signal_frame), &f) ||
-      ERROR_SUCCESS != ubuf_slice(f, offsetof(struct signal_frame, fpu),
-                                  FPU_STATE_SIZE, &fpu) ||
-      ERROR_SUCCESS != ubuf_slice(f, offsetof(struct signal_frame, regs),
-                                  sizeof(struct signal_regs), &regs_buf) ||
-      ERROR_SUCCESS != ubuf_slice(f, offsetof(struct signal_frame, blocked),
+  if (ERROR_SUCCESS != ubuf_user(frame, sizeof(struct signal_frame), &f)) {
+    return false;
+  }
+  if (ERROR_SUCCESS != ubuf_slice(f, offsetof(struct signal_frame, fpu),
+                                  FPU_STATE_SIZE, &fpu)) {
+    return false;
+  }
+  if (ERROR_SUCCESS != ubuf_slice(f, offsetof(struct signal_frame, regs),
+                                  sizeof(struct signal_regs), &regs_buf)) {
+    return false;
+  }
+  if (ERROR_SUCCESS != ubuf_slice(f, offsetof(struct signal_frame, blocked),
                                   sizeof(u32), &blocked_buf)) {
     return false;
   }
   struct signal_regs regs;
   u32 frame_blocked;
-  if (ERROR_SUCCESS != UBUF_GET(regs_buf, regs) ||
-      ERROR_SUCCESS != UBUF_GET(blocked_buf, frame_blocked)) {
+  if (ERROR_SUCCESS != UBUF_GET(regs_buf, regs)) {
+    return false;
+  }
+  if (ERROR_SUCCESS != UBUF_GET(blocked_buf, frame_blocked)) {
     return false;
   }
   // Userland can rewrite its own frame, so neither the resume address
