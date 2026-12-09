@@ -245,6 +245,9 @@ static void kmain2(void) {
       size_t length = module->mod_end - module->mod_start;
       void *address = mmu_map_frames(module->mod_start, length,
                                      MMU_FLAG_RW | MMU_FLAG_PRESENT);
+      if (!address) {
+        panic("could not map multiboot module at %x", module->mod_start);
+      }
       struct sv rest = C_TO_SV(module->cmdline);
       struct sv name = sv_split_delim(rest, &rest, ' ');
       // kexec puts the module's own path before its arguments
