@@ -29,7 +29,7 @@
 // ERROR_OD_HAS_NO_IPC_RECV), `*out_reader` an OBJECT_TYPE_CHANNEL_READER
 // (symmetric ipc_send failure). There is no bidirectional primitive: a
 // caller needing a two-way conversation mints two.
-WARN_UNUSED err_t channel(struct object *alloc, struct object **out_reader,
+WARN_UNUSED err_t channel_object_create(struct object *alloc, struct object **out_reader,
                           struct object **out_writer);
 
 // Which allocator pays for `obj`, an OBJECT_TYPE_CHANNEL_READER or
@@ -46,7 +46,7 @@ typedef err_t (*channel_service_fn)(void *ctx, const void *request,
                                     size_t request_length, void *reply,
                                     size_t *reply_length);
 
-WARN_UNUSED err_t channel_create_serviced(struct object **out,
+WARN_UNUSED err_t channel_serviced_object_create(struct object **out,
                                           channel_service_fn service,
                                           void *ctx);
 

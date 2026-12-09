@@ -204,7 +204,7 @@ struct kpoll {
 // lives inline in the object's union, with nothing to allocate.
 // `alloc` pays for this kpoll's watch lists and for every struct
 // listener added to them.
-void kpoll_open(struct object *obj, struct object *alloc);
+void kpoll_init(struct object *obj, struct object *alloc);
 
 // Fully unregisters `listener` from whatever external object it's
 // watching and frees it - the same teardown kpoll()'s own KEVENT_DEL_OD

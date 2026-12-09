@@ -210,7 +210,7 @@ static void append(const char *s, size_t length) {
 
 // Speaks the same fs_request/fs_reply wire protocol userspace fs servers
 // do; serial is write-only over it. Served synchronously by
-// channel_create_serviced, so there is no dispatch loop and the write
+// channel_serviced_object_create, so there is no dispatch loop and the write
 // happens inline before the reply goes back.
 static WARN_UNUSED err_t serial_service(void *ctx, const void *request,
                                         size_t request_length, void *reply,
@@ -263,8 +263,8 @@ static WARN_UNUSED err_t serial_service(void *ctx, const void *request,
   return ERROR_SUCCESS;
 }
 
-WARN_UNUSED err_t serial_create_channel(struct object **out) {
-  return channel_create_serviced(out, serial_service, NULL);
+WARN_UNUSED err_t serial_channel_object_create(struct object **out) {
+  return channel_serviced_object_create(out, serial_service, NULL);
 }
 
 void serial_print(const char *s, size_t length) {

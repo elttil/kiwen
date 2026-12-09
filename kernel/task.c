@@ -403,7 +403,7 @@ WARN_UNUSED err_t task_shm_create(u64 length, int alloc_od,
   TRY(task_alloc_resolve(alloc_od, &alloc));
 
   struct object *obj;
-  TRY(shm_create(length, alloc, &obj));
+  TRY(shm_object_create(length, alloc, &obj));
   return task_od_publish(alloc, obj, out_od);
 }
 
@@ -425,7 +425,7 @@ WARN_UNUSED err_t task_kpoll_create(int alloc_od, struct ubuf out_od) {
   if (!obj) {
     return ERROR_NO_MEMORY;
   }
-  kpoll_open(obj, alloc);
+  kpoll_init(obj, alloc);
   return task_od_publish(alloc, obj, out_od);
 }
 
@@ -480,7 +480,7 @@ WARN_UNUSED err_t task_channel(int alloc_od, struct ubuf out_reader,
   TRY(task_alloc_resolve(alloc_od, &alloc));
 
   struct object *reader, *writer;
-  TRY(channel(alloc, &reader, &writer));
+  TRY(channel_object_create(alloc, &reader, &writer));
 
   int reader_od, writer_od;
   err_t e;
@@ -505,7 +505,7 @@ WARN_UNUSED err_t task_channel(int alloc_od, struct ubuf out_reader,
 
 WARN_UNUSED err_t task_serial_console(int *out_od) {
   struct object *obj;
-  TRY(serial_create_channel(&obj));
+  TRY(serial_channel_object_create(&obj));
 
   err_t e;
   if (ERROR_SUCCESS != (e = task_od_install(&kernel_allocator, obj, out_od))) {
@@ -556,7 +556,7 @@ WARN_UNUSED err_t task_ipc_call(int od, struct ubuf buffer, struct ubuf ods,
   TRY(task_alloc_resolve(alloc_od, &alloc));
 
   struct object *reader;
-  TRY(channel(alloc, &reader, &objects[0]));
+  TRY(channel_object_create(alloc, &reader, &objects[0]));
   int reader_od;
   err_t e;
   if (ERROR_SUCCESS != (e = task_od_install(alloc, reader, &reader_od))) {
@@ -1565,7 +1565,7 @@ WARN_UNUSED err_t task_fork(struct syscall_arguments *regs, int alloc_od,
   return err;
 }
 
-static struct object *thread_object_new(struct object *alloc,
+static struct object *task_thread_object_create(struct object *alloc,
                                         struct task *task) {
   struct object *obj = object_allocate(alloc, OBJECT_TYPE_THREAD);
   if (!obj) {
@@ -1605,7 +1605,7 @@ WARN_UNUSED err_t task_thread_create(const struct thread_start *start,
   task->fsbase = start->fsbase;
   task->tcb.cr3 = p->directory->physical;
 
-  struct object *obj = thread_object_new(handle_alloc, task);
+  struct object *obj = task_thread_object_create(handle_alloc, task);
   if (!obj) {
     task_new_undo(task);
     return ERROR_NO_MEMORY;
@@ -1673,7 +1673,7 @@ WARN_UNUSED err_t task_thread_self(int alloc_od, struct ubuf out_od,
   struct object *alloc;
   TRY(task_alloc_resolve(alloc_od, &alloc));
   if (!me->thread_obj) {
-    me->thread_obj = thread_object_new(alloc, me);
+    me->thread_obj = task_thread_object_create(alloc, me);
     if (!me->thread_obj) {
       return ERROR_NO_MEMORY;
     }

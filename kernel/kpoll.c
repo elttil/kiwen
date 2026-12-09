@@ -705,7 +705,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
 
 // struct kpoll lives inline in the object's union, so this can no longer
 // fail and has nothing to report back.
-void kpoll_open(struct object *obj, struct object *alloc) {
+void kpoll_init(struct object *obj, struct object *alloc) {
   list_listener_init(&obj->as.kpoll.list);
   list_listener_init(&obj->as.kpoll.updates);
   obj->as.kpoll.updates_cursor = 0;

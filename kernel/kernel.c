@@ -92,7 +92,7 @@ static void init_mount(struct object *alloc, struct sb *mounts,
   }
 }
 
-static struct object *isa_irq_open(u8 isa_irq, struct object *alloc) {
+static struct object *isa_irq_object_create(u8 isa_irq, struct object *alloc) {
   struct object *obj;
   err_t e;
   if (ERROR_SUCCESS != (e = irq_subscribe_isa(isa_irq, alloc, &obj))) {
@@ -114,8 +114,8 @@ static void install_hardware(struct object *alloc, struct sb *mounts) {
       {"/hw/cmos_value", io_port_object_create(0x71, 1, alloc)},
       {"/hw/ps2_data", io_port_object_create(PS2_DATA_PORT, 1, alloc)},
       {"/hw/ps2_status", io_port_object_create(PS2_STATUS_PORT, 1, alloc)},
-      {"/hw/ps2_keyboard_irq", isa_irq_open(PS2_KEYBOARD_IRQ, alloc)},
-      {"/hw/ps2_mouse_irq", isa_irq_open(PS2_MOUSE_IRQ, alloc)},
+      {"/hw/ps2_keyboard_irq", isa_irq_object_create(PS2_KEYBOARD_IRQ, alloc)},
+      {"/hw/ps2_mouse_irq", isa_irq_object_create(PS2_MOUSE_IRQ, alloc)},
       {"/hw/framebuffer", framebuffer_object_create(alloc, NULL, NULL, NULL)},
   };
   for (size_t i = 0; i < sizeof(hardware) / sizeof(hardware[0]); i++) {

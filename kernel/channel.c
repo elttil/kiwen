@@ -146,7 +146,7 @@ struct channel {
   lock_t lock;
   int references;
 
-  // Kernel-serviced channels only (channel_create_serviced): there is no
+  // Kernel-serviced channels only (channel_serviced_object_create): there is no
   // reader endpoint, so a send on the writer is answered synchronously by
   // calling this instead of queueing.
   channel_service_fn service;
@@ -524,7 +524,7 @@ static struct object *channel_end(struct channel *c, struct object *obj,
   return obj;
 }
 
-WARN_UNUSED err_t channel(struct object *alloc, struct object **out_reader,
+WARN_UNUSED err_t channel_object_create(struct object *alloc, struct object **out_reader,
                           struct object **out_writer) {
   sa_assert_check(alloc);
 
@@ -560,7 +560,7 @@ WARN_UNUSED err_t channel(struct object *alloc, struct object **out_reader,
   return ERROR_SUCCESS;
 }
 
-WARN_UNUSED err_t channel_create_serviced(struct object **out,
+WARN_UNUSED err_t channel_serviced_object_create(struct object **out,
                                           channel_service_fn service,
                                           void *ctx) {
   struct channel *c = kmalloc_from(&kernel_allocator, sizeof(*c));
@@ -584,7 +584,7 @@ WARN_UNUSED err_t channel_create_serviced(struct object **out,
   reader_end(c)->type = OBJECT_TYPE_NONE;
   struct object *writer =
       channel_end(c, writer_end(c), OBJECT_TYPE_CHANNEL_WRITER);
-  // See channel()'s own identical fix just above - same reasoning.
+  // See channel_object_create()'s own identical fix just above - same reasoning.
   writer->ready.can_write = true;
   atomic_store_i32(&c->references, 1);
 

@@ -270,7 +270,7 @@ WARN_UNUSED static err_t allocate(struct memory_mapping *map, void *addr,
   }
   struct object *obj;
   if (flags & MAP_ANONYMOUS) {
-    TRY(shm_create(length, alloc, &obj));
+    TRY(shm_object_create(length, alloc, &obj));
     offset = 0;
   } else {
     if (flags & MAP_FIXED) {

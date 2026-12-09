@@ -26,4 +26,4 @@ void serial_history_read(u64 position, char *buf, u64 capacity,
 // Mints a kernel-serviced IPC channel (see channel.h) that speaks
 // fs_request/fs_reply FS_OP_WRITE for serial output - the IPC
 // replacement for opening the classic /dev/serial vfs node.
-WARN_UNUSED err_t serial_create_channel(struct object **out);
+WARN_UNUSED err_t serial_channel_object_create(struct object **out);

@@ -7,7 +7,7 @@
 #include <shm.h>
 #include <sys/mman.h>
 
-WARN_UNUSED err_t shm_create(u64 length, struct object *alloc,
+WARN_UNUSED err_t shm_object_create(u64 length, struct object *alloc,
                              struct object **out) {
   u64 pages;
   if (0 == length || !mmu_frames_for_bytes(length, &pages)) {

@@ -5,7 +5,7 @@
 #include <object.h>
 #include <typedefs.h>
 
-WARN_UNUSED err_t shm_create(u64 length, struct object *alloc,
+WARN_UNUSED err_t shm_object_create(u64 length, struct object *alloc,
                              struct object **out);
 // Backs every page of the range before mapping it, so a refusal is this
 // call's error and never a fault in whoever touches the mapping.
