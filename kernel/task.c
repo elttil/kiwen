@@ -1069,7 +1069,7 @@ WARN_UNUSED err_t task_od_get(int od, struct object **out) {
   struct process *p = task->process;
   bool hold = p->ever_multithreaded;
   if (hold && TASK_HELD_MAX == task->held_count) {
-    return ERROR_INVALID_ARGUMENT;
+    return ERROR_EXHAUSTED;
   }
   lock_acquire(&p->ods_lock);
   struct object *obj = NULL;
