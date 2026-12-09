@@ -133,7 +133,7 @@ WARN_UNUSED err_t elf_parse_memory(const void *blob, size_t length,
     return ERROR_INVALID_ELF_HEADER;
   }
 
-  if (0 != memcmp(blob, "\x7F\x45\x4C\x46" /* "\x7FELF" */, 4)) {
+  if (0 != memcmp(blob, "\x7F\x45\x4C\x46", 4)) {
     return ERROR_INVALID_ELF_HEADER;
   }
 
@@ -231,24 +231,15 @@ WARN_UNUSED err_t elf_load_memory(const void *blob, size_t length, void **ds,
     pages_to_allocate -= p_vaddr_aligned;
     pages_to_allocate /= 0x1000;
 
-    // Split at p_filesz. The prefix is what the memcpy below writes, and it
-    // is written from ring 0, inside the kernel, past exec's point of no
-    // return - so it is allocated eagerly here, where a refusal is an error
-    // return, rather than left to fault where a refusal would have nothing
-    // to unwind to. The remainder is .bss, touched only by the program
-    // itself, so it stays lazy and its faults are refusable.
-    //
-    // Pass the already-page-aligned start, not the raw p_vaddr:
-    // mmu_allocate_region() has its own fixup for an unaligned address,
-    // but it rounds the *length* up by a flat PAGE_SIZE rather than by the
-    // actual remainder. Composing both over-allocates by up to a page and
-    // clobbers the next segment's first page whenever a PT_LOAD vaddr does
-    // not land on a boundary.
+    // Ring 0 writes the file-backed prefix, where a refused fault is a panic,
+    // so it is backed eagerly; the .bss remainder stays lazy.
     u64 file_end = (u64)align_up_ptr(
         (void *)(p_vaddr + program_header->p_filesz), PAGE_SIZE);
     u64 eager_bytes = file_end - p_vaddr_aligned;
     u64 lazy_bytes = (p_vaddr_aligned + pages_to_allocate * 0x1000) - file_end;
 
+    // The aligned start: mmu_allocate_region() rounds an unaligned one's
+    // length up by a whole page, into the next segment.
     if (eager_bytes > 0) {
       if (!mmu_allocate_region((void *)p_vaddr_aligned, eager_bytes,
                                MMU_FLAG_RW | MMU_FLAG_USER, alloc)) {
@@ -266,11 +257,7 @@ WARN_UNUSED err_t elf_load_memory(const void *blob, size_t length, void **ds,
     TRY(task_add_image_mapping((void *)p_vaddr_aligned,
                                pages_to_allocate * 0x1000, alloc));
 
-    // mmu_allocate_region() hands back whatever was in the frames, so a
-    // page reaching userland unzeroed leaks another process's memory - and
-    // the slack past p_filesz is .bss, which must read as zero. The lazy
-    // half needs none of this: mmu_check_fake_allocation() zeroes each page
-    // as it faults.
+    // mmu_allocate_region() leaves the frames' old contents.
     if (eager_bytes > 0) {
       memset((void *)p_vaddr_aligned, 0, eager_bytes);
     }
