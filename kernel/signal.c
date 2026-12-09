@@ -227,7 +227,7 @@ void task_take_signal(struct syscall_arguments *regs, u64 *result) {
   struct signal_regs in;
   signal_regs_from_syscall(regs, *result, &in);
   if (!signal_enter(task, &in, signo, 0)) {
-    task_exit(TASK_SIGNAL_STACK_EXIT_CODE); // does not return
+    task_exit(TASK_SIGNAL_STACK_EXIT_CODE);
   }
   signal_regs_to_syscall(regs, result, &in);
 }
@@ -242,7 +242,7 @@ void task_take_signal_interrupt(struct cpu_status *r) {
   struct signal_regs in;
   signal_regs_from_interrupt(r, &in);
   if (!signal_enter(task, &in, signo, 0)) {
-    task_exit(TASK_SIGNAL_STACK_EXIT_CODE); // does not return
+    task_exit(TASK_SIGNAL_STACK_EXIT_CODE);
   }
   signal_regs_to_interrupt(r, &in);
 }
@@ -274,7 +274,7 @@ void task_signal_return(struct cpu_status *r, u64 frame) {
   struct signal_regs out;
   u32 blocked;
   if (!signal_frame_pop(&out, frame, &blocked, task->fpu_state)) {
-    task_exit(TASK_SIGNAL_STACK_EXIT_CODE); // does not return
+    task_exit(TASK_SIGNAL_STACK_EXIT_CODE);
   }
   fpu_sanitize(task->fpu_state);
   fpu_restore(task->fpu_state);
