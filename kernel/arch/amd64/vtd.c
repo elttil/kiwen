@@ -451,8 +451,10 @@ static struct iommu_domain *domain_create(struct unit *u, struct requester at,
   }
   for (u8 i = 0; i < num_rmrrs; i++) {
     const struct rmrr *r = &rmrrs[i];
-    if (rmrr_names(r, at) &&
-        !map_range(d, r->base, r->base, r->end - r->base, alloc)) {
+    if (!rmrr_names(r, at)) {
+      continue;
+    }
+    if (!map_range(d, r->base, r->base, r->end - r->base, alloc)) {
       domain_free(d);
       return NULL;
     }
