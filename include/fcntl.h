@@ -48,22 +48,16 @@ struct flock {
 
 int open(const char *file, int flags, ...);
 // F_GETFL/F_SETFL, O_NONBLOCK only. SETFL sets the object, as
-// ipc_control() does, and also tells the fd's server, so a raw channel
+// ipc_control() does, and also tells the od's server, so a raw channel
 // writer must not be passed: it receives the request as a message.
 // F_GETFD/F_SETFD: libc, not the kernel, keeps FD_CLOEXEC, so only a close
 // through libc clears it.
 // There are no record locks: F_GETLK/F_SETLK/F_SETLKW fail with ENOLCK.
-int fcntl(int fd, int cmd, ...);
+int fcntl(int od, int cmd, ...);
 
-// Retries open() every retry_ms until it succeeds or timeout_ms has
-// passed - for a path that may not be openable yet. Returns the fd, or -1
-// (errno set, ETIMEDOUT) after giving up. timeout_ms is a wall-clock
-// budget, not an attempt count.
-//
-// Blocking by nature, so it is the wrong tool for anything that owes
-// someone else a response while it waits - a program that already owns
-// a window cannot service close or resize requests from inside this
-// loop. Use open_async() with open_result_poll() there instead.
+// Retries open() every retry_ms for up to timeout_ms of wall-clock time, then
+// fails with ETIMEDOUT. It blocks: a program that must answer requests while
+// it waits uses open_async() and open_result_poll().
 int open_retry(const char *path, int flags, int timeout_ms, int retry_ms);
 #endif
 #ifdef __cplusplus
