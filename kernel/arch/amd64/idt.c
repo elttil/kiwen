@@ -252,11 +252,12 @@ void dump_backtrace(u32 max_frames) {
   }
 }
 
-static u64 exception_signal(u64 vector) {
+static bool exception_signal(u64 vector, u64 *out) {
   switch (vector) {
   case 1: // #DB, single-step or a debug register
   case 3: // #BP, int3
-    return SIGNAL_TRAP;
+    *out = SIGNAL_TRAP;
+    return true;
   case 4:  // #OF
   case 5:  // #BR
   case 10: // #TS
@@ -265,16 +266,19 @@ static u64 exception_signal(u64 vector) {
   case 13: // #GP
   case 14: // #PF
   case 17: // #AC
-    return SIGNAL_SEGV;
+    *out = SIGNAL_SEGV;
+    return true;
   case 0:  // #DE
   case 7:  // #NM
   case 16: // #MF
   case 19: // #XM
-    return SIGNAL_FPE;
+    *out = SIGNAL_FPE;
+    return true;
   case 6: // #UD
-    return SIGNAL_ILL;
+    *out = SIGNAL_ILL;
+    return true;
   default:
-    return 0;
+    return false;
   }
 }
 
@@ -293,8 +297,11 @@ static void fault_finish(struct cpu_status *r) {
     panic("exception %lx in kernel mode at ip %lx, error code %lx",
           r->vector_number, r->iret_rip, r->error_code);
   }
-  u64 signo = exception_signal(r->vector_number);
-  u8 code = (0 != signo) ? (u8)(128 + signo) : 1;
+  u64 signo;
+  u8 code = 1;
+  if (exception_signal(r->vector_number, &signo)) {
+    code = (u8)(128 + signo);
+  }
 
   // task_exit() assumes interrupts are already masked
   __asm__("cli");
@@ -534,17 +541,14 @@ static void nmi_fault(struct cpu_status *r) {
   panic_halt_forever();
 }
 
-// Every exception vector without a handler of its own. Without one,
-// interrupt_dispatch()'s no-handler branch iretqs straight back into the
-// faulting instruction and the core is gone.
-//
-// Deliberately not installed for #NMI, #DF or #MC: none is the running
-// task's fault, and none is recoverable by ending it.
 static void exception_fault(struct cpu_status *r) {
-  u64 signo = exception_signal(r->vector_number);
-  if (0 != signo && 0x08 != r->iret_cs &&
-      task_deliver_fault(r, signo, r->iret_rip)) {
-    return;
+  u64 signo;
+  if (exception_signal(r->vector_number, &signo)) {
+    if (GDT_KERNEL_CODE_SELECTOR != r->iret_cs) {
+      if (task_deliver_fault(r, signo, r->iret_rip)) {
+        return;
+      }
+    }
   }
 
   fault_begin(r);
