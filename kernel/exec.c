@@ -10,8 +10,7 @@
 #include <sys/mman.h>
 #include <task.h>
 
-// No guard page: an overflow lands on whatever is mapped below. Servers keep
-// their 32KB struct fs_request static for this reason.
+// No guard page: an overflow lands on whatever is mapped below.
 #define TASK_USER_STACK_SIZE 0x100000
 
 __attribute__((noreturn)) void jump_usermode(void *ring3_entry, void *stack,
@@ -136,7 +135,6 @@ static WARN_UNUSED err_t exec_load(const void *blob, size_t length,
   TRY(alloc_charge_virtual(alloc, image_bytes));
   alloc_credit_virtual(alloc, image_bytes);
 
-  // Not in setup_stack(): after task_delete_maps() an error cannot return.
   u64 stack_needed;
   TRY(stack_bytes_required(args, num_of_args, envs, num_of_envs, mounts_length,
                            &stack_needed));
