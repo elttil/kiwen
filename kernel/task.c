@@ -244,11 +244,11 @@ bool task_init(void) {
   p->threads = task_head;
   p->unretired = 1;
   p->child_gen = 0;
-  lock_release(&p->child_list_lock);
+  lock_init(&p->child_list_lock);
   p->children = NULL;
   p->sibling.process = p;
   p->sibling.next = NULL;
-  lock_release(&p->death_lock);
+  lock_init(&p->death_lock);
   p->live_threads = 1;
   p->exiting = false;
   p->is_dead = false;
@@ -263,8 +263,8 @@ bool task_init(void) {
   p->reaped_cpu_us = 0;
   p->directory_pins = 0;
   p->next = NULL;
-  lock_release(&p->ods_lock);
-  lock_release(&p->mappings_lock);
+  lock_init(&p->ods_lock);
+  lock_init(&p->mappings_lock);
   p->mappings_holder = NULL;
   p->ever_multithreaded = false;
   list_object_init(&p->ods);
@@ -1375,10 +1375,10 @@ static WARN_UNUSED err_t process_fork(struct object *alloc, struct task *task,
 
   // One for `task`, one until the parent reaps it.
   p->references = 2;
-  lock_release(&p->death_lock);
-  lock_release(&p->child_list_lock);
-  lock_release(&p->ods_lock);
-  lock_release(&p->mappings_lock);
+  lock_init(&p->death_lock);
+  lock_init(&p->child_list_lock);
+  lock_init(&p->ods_lock);
+  lock_init(&p->mappings_lock);
   p->mappings_holder = NULL;
   p->ever_multithreaded = false;
   p->signal_pending = 0;
