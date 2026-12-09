@@ -19,9 +19,6 @@ bool hwrng_init(void) {
 }
 
 bool hwrng_get(u64 *output) {
-  if (!output) {
-    return false;
-  }
   if (rdrand_is_available) {
     return rdrand(output);
   }
