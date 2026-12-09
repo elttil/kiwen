@@ -182,6 +182,7 @@ void interrupt_dispatch(struct cpu_status *r) {
 
   const interrupt_handler handler = list_of_handlers[r->vector_number];
   if (NULL == handler) {
+    // TODO: panic for an exception vector such as #MC; this iretqs past it
     kprintf("[NOTE] Interrupt(0x%lx) called but has no interrupt handler\n",
             r->vector_number);
     if (r->vector_number >= 0x20) {
@@ -505,13 +506,10 @@ static void gpt_fault(struct cpu_status *r) {
   kprintf("index: 0x%x\n", index);
 
   if (e) {
-    // External bit set: a *hardware* interrupt tried to use an IDT gate
-    // that was never installed, so this did not come through
-    // interrupt_dispatch() and its no-handler branch cannot be where this
-    // is acked. Without the ack the APIC never considers the original
-    // vector serviced, and a level-triggered line re-arrives forever.
+    // TODO: from kernel mode fault_begin() has already stopped every other
+    // core, so returning here leaves the machine wedged
     apic_eoi();
-    if (0x08 == r->iret_cs) {
+    if (GDT_KERNEL_CODE_SELECTOR == r->iret_cs) {
       log_disable_screen();
     }
     lock_release(&lock_fault);
