@@ -111,10 +111,9 @@ struct object;
                                                                                \
   static void prefix##_unmark(struct prefix##_ctx *ctx, u32 index) {           \
     u64 bit = (u64)1 << (index % 64);                                          \
-    if (ctx->used[index / 64] & bit) {                                         \
-      ctx->used[index / 64] &= ~bit;                                           \
-      ctx->entries--;                                                          \
-    }                                                                          \
+    sa_assert_check(ctx->used[index / 64] & bit);                              \
+    ctx->used[index / 64] &= ~bit;                                             \
+    ctx->entries--;                                                            \
   }                                                                            \
                                                                                \
   static bool prefix##_grow(struct prefix##_ctx *ctx, struct object *alloc,    \
@@ -265,17 +264,13 @@ struct object;
   }                                                                            \
                                                                                \
   void prefix##_remove(struct prefix##_ctx *ctx, u32 index) {                  \
-    if (index >= ctx->capacity) {                                              \
-      return;                                                                  \
-    }                                                                          \
+    sa_assert_check(index < ctx->length);                                      \
     prefix##_unmark(ctx, index);                                               \
     memset(ctx->items + index, 0, sizeof(type));                               \
     if (index < ctx->first_free) {                                             \
       ctx->first_free = index;                                                 \
     }                                                                          \
-    /* Give back the extent every scan walks, a whole empty word at a */       \
-    /* time. Stops at the topmost live entry, so no index below the new */     \
-    /* length becomes ungettable. */                                           \
+    /* Never past a live entry: every index below `length` stays gettable. */  \
     while (ctx->length > 0) {                                                  \
       u32 last = ctx->length - 1;                                              \
       u32 w = last / 64;                                                       \
