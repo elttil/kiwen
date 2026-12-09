@@ -10,15 +10,15 @@ extern "C" {
 typedef i64 time_t;
 typedef int pid_t;
 typedef u16 dev_t;
-typedef u16 uid_t;
-typedef u16 ino_t;
+typedef u32 uid_t;
+typedef u32 ino_t;
 typedef unsigned int mode_t;
 typedef u16 nlink_t;
-typedef i32 gid_t;
+typedef u32 gid_t;
 typedef i64 off_t;
 typedef i64 blksize_t;
 typedef i64 blkcnt_t;
-typedef u32 suseconds_t;
+typedef i64 suseconds_t;
 typedef i64 ssize_t;
 #ifdef __cplusplus
 }

@@ -46,13 +46,13 @@ extern "C" {
 
 struct stat {
   dev_t st_dev;
+  dev_t st_rdev;
   ino_t st_ino;
   mode_t st_mode;
   nlink_t st_nlink;
+  u16 st_reserved;
   uid_t st_uid;
   gid_t st_gid;
-  dev_t st_rdev;
-  u16 st_reserved[3];
   off_t st_size;
   time_t st_atime;
   time_t st_mtime;
@@ -61,6 +61,8 @@ struct stat {
   blkcnt_t st_blocks;
 };
 #ifndef __cplusplus
+_Static_assert(4 == offsetof(struct stat, st_ino), "struct stat is ABI");
+_Static_assert(16 == offsetof(struct stat, st_uid), "struct stat is ABI");
 _Static_assert(24 == offsetof(struct stat, st_size), "struct stat is ABI");
 _Static_assert(72 == sizeof(struct stat), "struct stat is ABI");
 #endif

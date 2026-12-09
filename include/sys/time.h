@@ -41,6 +41,9 @@ struct timeval {
   time_t tv_sec;
   suseconds_t tv_usec;
 };
+#ifndef __cplusplus
+_Static_assert(16 == sizeof(struct timeval), "struct timeval is ABI");
+#endif
 
 time_t time(time_t *tloc);
 int clock_gettime(clockid_t clock_id, struct timespec *tp);
