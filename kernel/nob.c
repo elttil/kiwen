@@ -64,7 +64,6 @@ char *c_files[] = {
     "usage.c",
     "panic.c",
     "sv.c",
-    "ctype.c",
     "arch/amd64/apic.c",
     "arch/amd64/smp.c",
     "arch/amd64/acpi.c",
