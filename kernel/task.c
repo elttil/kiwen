@@ -2128,40 +2128,24 @@ void task_legacy_switch(void) {
 }
 
 void task_new_core_init(void) {
-  struct task *new_task = task_head;
+  struct task *new_task;
   for (;;) {
-  redo:
     ticket_lock_acquire(&task_list_lock);
-    new_task = task_head;
-
-    for (;;) {
-      new_task = task_next(new_task);
-
-      if (new_task == task_head) {
-        ticket_lock_release(&task_list_lock);
-        // Interrupts are masked, so this is the only way a shootdown waiting
-        // on this core gets its flush.
-        tlb_quiesce();
-        __asm__ volatile("pause");
-        goto redo;
+    for (new_task = task_head; new_task; new_task = new_task->next) {
+      if (!new_task->is_dead && !new_task->in_use) {
+        break;
       }
-
-      if (new_task->is_dead) {
-        continue;
-      }
-
-      if (new_task->in_use) {
-        continue;
-      }
+    }
+    if (new_task) {
       break;
     }
-    sa_assert_check(!new_task->in_use && !new_task->is_dead);
-
-    task_claim(new_task);
-
     ticket_lock_release(&task_list_lock);
-    break;
+    // Interrupts are masked, so this is the only way a shootdown waiting
+    // on this core gets its flush.
+    tlb_quiesce();
+    __asm__ volatile("pause");
   }
-
+  task_claim(new_task);
+  ticket_lock_release(&task_list_lock);
   task_switch(new_task);
 }
