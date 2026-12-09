@@ -196,7 +196,7 @@ static void handle_keyboard_byte(u8 c) {
 static u8 mouse_cycle = 0;
 static u8 mouse_bytes[3];
 static int mouse_x = 0, mouse_y = 0;
-static struct mouse_event previous_mouse_event = {0, 0, 0};
+static struct mouse_event previous_mouse_event = {0};
 
 #define MOUSE_EVENT_MAX 32
 static struct mouse_event mouse_events[MOUSE_EVENT_MAX];

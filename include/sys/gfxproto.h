@@ -6,6 +6,7 @@
 extern "C" {
 #endif
 #include <stdbool.h>
+#include <stddef.h>
 #include <typedefs.h>
 
 // The window-system protocol. A client reaches its window at "/graphics/self/":
@@ -51,6 +52,10 @@ struct gfx_frame_header {
   u32 pitch;
   u32 flags; // GFX_FRAME_*
 };
+_Static_assert(16 == offsetof(struct gfx_frame_header, front_index),
+               "gfx_frame_header is ABI");
+_Static_assert(32 == sizeof(struct gfx_frame_header),
+               "gfx_frame_header is ABI");
 
 static inline u64 gfx_buffer_stride(u32 pitch, u32 height) {
   u64 bytes = (u64)pitch * height;
@@ -113,13 +118,17 @@ struct key_event {
   // KEY_* when the key has no character, else KEY_NONE and `c` is set.
   u8 key;
 };
+_Static_assert(4 == sizeof(struct key_event), "key_event is ABI");
 
 struct mouse_event {
   u8 buttons;
+  u8 reserved[3];
   // Window-local: the origin is the content area's top-left.
-  int x;
-  int y;
+  i32 x;
+  i32 y;
 };
+_Static_assert(4 == offsetof(struct mouse_event, x), "mouse_event is ABI");
+_Static_assert(12 == sizeof(struct mouse_event), "mouse_event is ABI");
 
 // --------------------------------------------------------- ctl: events
 
@@ -148,6 +157,7 @@ struct wm_event {
   u32 a;
   u32 b;
 };
+_Static_assert(12 == sizeof(struct wm_event), "wm_event is ABI");
 
 // ------------------------------------------------------- ctl: requests
 
@@ -177,12 +187,14 @@ struct gfx_cursor {
   u32 colour; // 0xAARRGGBB
   u32 size;   // a size x size square
 };
+_Static_assert(8 == sizeof(struct gfx_cursor), "gfx_cursor is ABI");
 
 // What changed since the previous publish, in pixels, x1/y1 exclusive.
 // x0 >= x1 means the whole frame.
 struct gfx_damage {
   i32 x0, y0, x1, y1;
 };
+_Static_assert(16 == sizeof(struct gfx_damage), "gfx_damage is ABI");
 
 // The window manager's palette, every field 0xAARRGGBB with alpha not
 // blended. Opening "theme" on "/graphics/wm/" gives a channel whose reads
@@ -216,6 +228,7 @@ struct wm_theme {
   // The outline dragged during a resize.
   u32 resize_outline;
 };
+_Static_assert(72 == sizeof(struct wm_theme), "wm_theme is ABI");
 
 // One message on the channel open("/graphics/wm/wallpaper") returns: this,
 // then the writer end of a reply channel, then the pixels' shm unless the
@@ -239,6 +252,7 @@ struct wm_wallpaper {
   u32 height;
   u32 stride;
 };
+_Static_assert(16 == sizeof(struct wm_wallpaper), "wm_wallpaper is ABI");
 
 #define WM_TITLE_MAX 64
 
@@ -250,6 +264,10 @@ struct wm_window_info {
   u32 visible;
   char title[WM_TITLE_MAX];
 };
+_Static_assert(24 == offsetof(struct wm_window_info, title),
+               "wm_window_info is ABI");
+_Static_assert(24 + WM_TITLE_MAX == sizeof(struct wm_window_info),
+               "wm_window_info is ABI");
 
 struct wm_request {
   u32 type;
@@ -257,6 +275,8 @@ struct wm_request {
   u32 b;
   char data[WM_TITLE_MAX];
 };
+_Static_assert(12 + WM_TITLE_MAX == sizeof(struct wm_request),
+               "wm_request is ABI");
 
 #ifdef __cplusplus
 }
