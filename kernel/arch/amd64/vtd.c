@@ -619,7 +619,7 @@ static void parse_rmrr(const struct dmar_rmrr *e) {
 }
 
 static void parse_dmar(const struct dmar *dmar) {
-  const u8 *end = (const u8 *)dmar + dmar->h.Length;
+  const u8 *end = (const u8 *)dmar + dmar->h.length;
   for (const u8 *p = (const u8 *)(dmar + 1);
        p + sizeof(struct dmar_entry) <= end;) {
     const struct dmar_entry *e = (const struct dmar_entry *)p;

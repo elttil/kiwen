@@ -5,15 +5,15 @@
 #include <typedefs.h>
 
 struct ACPISDTHeader {
-  char Signature[4];
-  u32 Length;
-  u8 Revision;
-  u8 Checksum;
-  char OEMID[6];
-  char OEMTableID[8];
-  u32 OEMRevision;
-  u32 CreatorID;
-  u32 CreatorRevision;
+  char signature[4];
+  u32 length;
+  u8 revision;
+  u8 checksum;
+  char oem_id[6];
+  char oem_table_id[8];
+  u32 oem_revision;
+  u32 creator_id;
+  u32 creator_revision;
 } __attribute__((packed));
 
 struct processor_local_apic {
@@ -55,15 +55,15 @@ struct MADT {
 
 struct RSDT {
   struct ACPISDTHeader h;
-  u32 PointerToOtherSDT[]; // (h.Length - sizeof(h)) / 4;
+  u32 tables[];
 } __attribute__((packed));
 
 struct RSDP_t {
-  char Signature[8];
-  u8 Checksum;
-  char OEMID[6];
-  u8 Revision;
-  u32 RsdtAddress;
+  char signature[8];
+  u8 checksum;
+  char oem_id[6];
+  u8 revision;
+  u32 rsdt_address;
 } __attribute__((packed));
 
 // Maps the whole table, its length read from its own header.

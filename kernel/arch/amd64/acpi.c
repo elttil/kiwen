@@ -19,7 +19,7 @@ void *acpi_map_table(paddr_t physical) {
   if (!h) {
     return NULL;
   }
-  u32 length = h->Length;
+  u32 length = h->length;
   mmu_unmap_frames(h, sizeof(*h), false);
   if (length < sizeof(*h)) {
     return NULL;
@@ -28,17 +28,17 @@ void *acpi_map_table(paddr_t physical) {
 }
 
 bool rsdt_find_signature(struct RSDT *rsdt, const char *signature, void **out) {
-  int entries = (int)((rsdt->h.Length - sizeof(rsdt->h)) / 4);
+  int entries = (int)((rsdt->h.length - sizeof(rsdt->h)) / 4);
 
   const size_t length = strlen(signature);
   for (int i = 0; i < entries; i++) {
-    paddr_t physical = rsdt->PointerToOtherSDT[i];
+    paddr_t physical = rsdt->tables[i];
     struct ACPISDTHeader *h = mmu_map_frames(
         physical, acpi_span(physical, sizeof(*h)), ACPI_MAP_FLAGS);
     if (!h) {
       return false;
     }
-    bool match = !strncmp(h->Signature, signature, length);
+    bool match = !strncmp(h->signature, signature, length);
     mmu_unmap_frames(h, sizeof(*h), false);
     if (match) {
       void *table = acpi_map_table(physical);
@@ -149,13 +149,13 @@ bool acpi_find_table(struct multiboot_tag *tags, const char *signature,
   if (!rsdp) {
     return false;
   }
-  paddr_t rsdt_physical = rsdp->RsdtAddress;
+  paddr_t rsdt_physical = rsdp->rsdt_address;
   mmu_unmap_frames(rsdp, sizeof(*rsdp), false);
   struct RSDT *rsdt = acpi_map_table(rsdt_physical);
   if (!rsdt) {
     return false;
   }
-  if (!acpi_checksum((u8 *)rsdt, rsdt->h.Length)) {
+  if (!acpi_checksum((u8 *)rsdt, rsdt->h.length)) {
     klog(LOG_WARN, "ACPI: RSDT at 0x%lx fails its checksum", rsdt_physical);
     return false;
   }

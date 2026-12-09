@@ -202,7 +202,7 @@ void ioapic_init(struct multiboot_tag *tags, struct object *alloc) {
   // record_length - and skips however many real entries the second
   // advance lands past.
   for (struct madt_entry *p = madt->entries;
-       ((vaddr_t)p - (vaddr_t)madt) < madt->h.Length && p->record_length >= 2;
+       ((vaddr_t)p - (vaddr_t)madt) < madt->h.length && p->record_length >= 2;
        p = (struct madt_entry *)((vaddr_t)p + p->record_length)) {
     // Flags bit 0 is "enabled": firmware lists absent sockets too, and an
     // INIT/SIPI to an APIC id nobody has leaves smp_lock2 held forever.
