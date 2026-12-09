@@ -196,9 +196,6 @@ static inline u64 frame_index(paddr_t address) {
 // own release, before it is freed, so no slot ever names freed memory.
 void frame_owner_retarget(struct object *dying, struct object *heir) {
   sa_assert_check(heir);
-  if (!frame_owner_id) {
-    return;
-  }
   lock_acquire(&frame_lock);
   u64 head = dying->as.allocator.owner_id;
   if (FRAME_OWNER_NOBODY != head) {
@@ -219,9 +216,6 @@ void frame_owner_retarget(struct object *dying, struct object *heir) {
 }
 
 u64 frame_owner_bytes(void) {
-  if (!frame_owner_id) {
-    return 0;
-  }
   return frame_owner_slots * (sizeof(u32) + sizeof(struct frame_owner));
 }
 
@@ -249,6 +243,7 @@ static void frame_owner_stamp(paddr_t start, u64 count, struct object *alloc) {
 // Takes one frame out of the table and reports who is owed it, or NULL.
 // frame_lock held, and the answer is only good while it is.
 static struct object *frame_owner_take(paddr_t address) {
+  // Frames taken before frame_owner_init() are nobody's.
   if (!frame_owner_id) {
     return NULL;
   }
@@ -411,7 +406,7 @@ bool frame_is_shared(paddr_t frame) {
 // A reserve's frame goes back to its run when freed, so it never moves.
 bool frame_owner_move(paddr_t frame, struct object *alloc) {
   u64 index = frame_index(frame);
-  if (!frame_owner_id || index >= frame_owner_slots) {
+  if (index >= frame_owner_slots) {
     return false;
   }
   lock_acquire(&frame_lock);
@@ -799,21 +794,17 @@ static void frame_owner_init(void) {
   }
   u32 *ids = ksbrk(frames * sizeof(u32), &kernel_allocator);
   if (!ids) {
-    kprintf("frame owner table: no room for %lu ids\n", (unsigned long)frames);
-    return;
+    panic("frame owner table: no room for %lu ids", (unsigned long)frames);
   }
   struct frame_owner *slots =
       ksbrk(frames * sizeof(struct frame_owner), &kernel_allocator);
   if (!slots) {
-    kprintf("frame owner table: no room for %lu slots\n",
-            (unsigned long)frames);
-    return;
+    panic("frame owner table: no room for %lu slots", (unsigned long)frames);
   }
   u32 *sharers = ksbrk(frames * sizeof(u32), &kernel_allocator);
   if (!sharers) {
-    kprintf("frame owner table: no room for %lu sharer counts\n",
-            (unsigned long)frames);
-    return;
+    panic("frame owner table: no room for %lu sharer counts",
+          (unsigned long)frames);
   }
   frame_owner_id = ids;
   frame_owners = slots;
