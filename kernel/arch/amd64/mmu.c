@@ -1537,42 +1537,22 @@ WARN_UNUSED err_t mmu_setup_user_fixed_region(void *address, size_t length,
   return rc;
 }
 
-// FIXME: WARNING: The allocation is not guaranteed to be linear in the
-// physical memory mapping.
-//
-void *ksbrk_physical(size_t length, paddr_t *physical, struct object *alloc) {
+void *ksbrk(size_t length, struct object *alloc) {
+  if (0 == length) {
+    return NULL;
+  }
   struct mmu_heap_held heap = mmu_heap_lock_acquire();
   heap_end = mmu_find_free_virtual_region(&heap, length);
-  void *rc = heap_end;
-
   allocate_next_pt(&heap, heap_end);
-  if (0 == length) {
-    mmu_heap_lock_release(&heap);
-    return NULL;
-  }
   heap_end = mmu_find_free_virtual_region(&heap, length);
-  rc = heap_end;
-
-  paddr_t r = 0;
-  if (!mmu_allocate_region(heap_end, length, MMU_FLAG_RW | MMU_FLAG_PRESENT,
-                           alloc)) {
+  void *rc = heap_end;
+  if (!mmu_allocate_region(rc, length, MMU_FLAG_RW | MMU_FLAG_PRESENT, alloc)) {
     mmu_heap_lock_release(&heap);
     return NULL;
   }
-
-  r = virtual_to_physical(&heap, rc, NULL);
-
-  if (physical) {
-    *physical = r;
-  }
-
   memset(rc, 0, align_up_int(length, PAGE_SIZE));
   mmu_heap_lock_release(&heap);
   return rc;
-}
-
-void *ksbrk(size_t length, struct object *alloc) {
-  return ksbrk_physical(length, NULL, alloc);
 }
 
 static paddr_t virtual_to_physical(const struct mmu_heap_held *heap,

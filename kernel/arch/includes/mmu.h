@@ -112,7 +112,6 @@ struct mmu_user_held {
 void mmu_reset_user_ranges(struct mmu_directory *dir);
 
 void *ksbrk(size_t length, struct object *alloc);
-void *ksbrk_physical(size_t length, paddr_t *physical, struct object *alloc);
 void mmu_init(paddr_t multiboot_header);
 paddr_t mmu_kernel_virtual_to_physical(void *address, bool *exists);
 void *mmu_map_frames(paddr_t src, size_t length, u64 flags);
