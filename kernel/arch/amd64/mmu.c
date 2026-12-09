@@ -2384,15 +2384,7 @@ static bool allocate_region(const struct mmu_heap_held *heap,
   if (0 == length) {
     return true;
   }
-  // NOTE: This is a simple fix for ELF files having strange alignment.
-  // This function is not intended to have it supplied non aligned
-  // addresses.
-  vaddr_t a = (vaddr_t)address;
-  if (0 != a % PAGE_SIZE) {
-    a &= ~(u64)0xFFF;
-    length += PAGE_SIZE;
-    address = (void *)a;
-  }
+  sa_assert_check(0 == (vaddr_t)address % PAGE_SIZE);
 
   if (flags & MMU_FLAG_FAKE_ALLOCATION) {
     // Only a ring-3 fault backs a page.
