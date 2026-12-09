@@ -167,6 +167,8 @@ extern struct PML4T PML4T;
 // extern void *_kernel_start;
 extern void *_kernel_end;
 
+#define KERNEL_VIRTUAL_BASE ((vaddr_t)0xFFFFFF8000000000ULL)
+
 // First address of the canonical hole. Everything below it is both
 // canonical and, being well below KERNEL_VMA, user space - so one bound
 // check rejects non-canonical garbage and kernel addresses at once.
@@ -514,12 +516,11 @@ static bool mmu_is_region_free(const struct mmu_heap_held *heap, void *address,
 // A free kernel-half range at random, or 0.
 static vaddr_t place_random_kernel_region(const struct mmu_heap_held *heap,
                                           size_t length) {
-  const u64 kernel_region_start = 0xffffff8000000000;
   for (int attempt = 0; 0 != length && attempt < 64; attempt++) {
     vaddr_t candidate =
-        csprng_core_get_uniform(0xffffffffffffffff - kernel_region_start) +
-        kernel_region_start;
-    sa_assert_check(candidate >= kernel_region_start);
+        csprng_core_get_uniform(0xffffffffffffffff - KERNEL_VIRTUAL_BASE) +
+        KERNEL_VIRTUAL_BASE;
+    sa_assert_check(candidate >= KERNEL_VIRTUAL_BASE);
     candidate &= ~(u64)0xFFF;
     if (mmu_is_region_free(heap, (void *)candidate, length)) {
       return candidate;
@@ -2644,7 +2645,7 @@ void mmu_init_new_core(void) {
 // Past the image, boot.s's map holds only modules, which kmain2() maps
 // afresh, and the multiboot information, which `tags` still reads.
 static void release_boot_map(paddr_t multiboot_header, paddr_t image_end) {
-  u32 info_bytes = *(u32 *)(multiboot_header + 0xFFFFFF8000000000);
+  u32 info_bytes = *(u32 *)(multiboot_header + KERNEL_VIRTUAL_BASE);
   paddr_t info = multiboot_header & ~(paddr_t)(PAGE_SIZE - 1);
   paddr_t info_end = align_up_int(multiboot_header + info_bytes, PAGE_SIZE);
   frame_mark_used(info, info_end);
@@ -2653,7 +2654,7 @@ static void release_boot_map(paddr_t multiboot_header, paddr_t image_end) {
     if (p >= info && p < info_end) {
       continue;
     }
-    u64 *pte = get_page(&heap, (void *)(p + 0xFFFFFF8000000000), NULL);
+    u64 *pte = get_page(&heap, (void *)(p + KERNEL_VIRTUAL_BASE), NULL);
     if (pte) {
       pte_write(pte, 0);
     }
@@ -2666,7 +2667,7 @@ int mmu_init(paddr_t multiboot_header) {
   kernel_threads[core_id_get()].active_directory = active_directory;
 
   active_directory->pml4t =
-      (struct PML4T *)(((vaddr_t)&PML4T) + 0xffffff8000000000);
+      (struct PML4T *)(((vaddr_t)&PML4T) + KERNEL_VIRTUAL_BASE);
   active_directory->physical = (paddr_t)&PML4T;
   rwlock_init(&active_directory->user_lock);
   active_directory->user_writer = NULL;
@@ -2684,13 +2685,13 @@ int mmu_init(paddr_t multiboot_header) {
   mmu_heap_lock_release(&heap);
   sa_assert_check(reserved);
 
-  vaddr_t addr = multiboot_header + 0xFFFFFF8000000000;
+  vaddr_t addr = multiboot_header + KERNEL_VIRTUAL_BASE;
   frame_init((struct multiboot_tag *)(addr + 8));
 
   paddr_t image_end =
-      align_up_int((vaddr_t)&_kernel_end - 0xFFFFFF8000000000, PAGE_SIZE);
+      align_up_int((vaddr_t)&_kernel_end - KERNEL_VIRTUAL_BASE, PAGE_SIZE);
   for (size_t i = 0; i < 512; i++) {
-    vaddr_t pdpt_va = active_directory->pml4t->physical[i] + 0xFFFFFF8000000000;
+    vaddr_t pdpt_va = active_directory->pml4t->physical[i] + KERNEL_VIRTUAL_BASE;
     if (!(pdpt_va & MMU_FLAG_PRESENT)) {
       continue;
     }
@@ -2702,7 +2703,7 @@ int mmu_init(paddr_t multiboot_header) {
       paddr_t pdt_frame = pdpt->physical[j] & ~(u64)0xFFF;
       frame_mark_used(pdt_frame, pdt_frame + PAGE_SIZE);
 
-      vaddr_t pdt_va = pdpt->physical[j] + 0xFFFFFF8000000000;
+      vaddr_t pdt_va = pdpt->physical[j] + KERNEL_VIRTUAL_BASE;
       if (!(pdt_va & MMU_FLAG_PRESENT)) {
         continue;
       }
@@ -2712,7 +2713,7 @@ int mmu_init(paddr_t multiboot_header) {
         paddr_t pt_frame = pdt->physical[c] & ~(u64)0xFFF;
         frame_mark_used(pt_frame, pt_frame + PAGE_SIZE);
 
-        vaddr_t pt_va = pdt->physical[c] + 0xFFFFFF8000000000;
+        vaddr_t pt_va = pdt->physical[c] + KERNEL_VIRTUAL_BASE;
         if (!(pt_va & MMU_FLAG_PRESENT)) {
           continue;
         }
