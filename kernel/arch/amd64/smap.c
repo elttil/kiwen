@@ -19,20 +19,16 @@ static bool has_smap(void) {
   return (0 != (values.ebx & CPUID_EBX_SMAP));
 }
 
+static bool smap_available;
+
+void smap_init(void) {
+  smap_available = has_smap();
+}
+
 void smap_set(bool flag) {
-  static int state = 0;
-  if (2 == state) {
+  if (!smap_available) {
     return;
   }
-  if (unlikely(0 == state)) {
-    if (has_smap()) {
-      state = 1;
-    } else {
-      state = 2;
-      return;
-    }
-  }
-
   if (flag) {
     asm_smap_enable();
   } else {
