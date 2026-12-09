@@ -67,13 +67,8 @@ void frame_pin(paddr_t frame) {
 }
 
 // A reserve's frames leave frame_bitmap[] at its mint and come back when it
-// dies, so nothing else can reach them while it lives. What the object
-// carries is one contiguous run and a bit per frame of it, and the helpers
-// below hand out of that run.
-//
-// frame_lock guards every reserve bitmap as well as frame_bitmap[] itself:
-// every path that touches a reserve already holds it, and a lock of its own
-// would be a new ordering edge.
+// dies: the object carries one contiguous run and a bit per frame of it.
+// frame_lock guards every reserve bitmap as well as frame_bitmap[].
 static inline u64 reserve_words(u64 frames) {
   return (frames + 63) / 64;
 }
@@ -133,20 +128,10 @@ static void reserve_give(struct object *alloc, paddr_t address) {
   alloc->as.allocator.reserve_bits[i / 64] &= ~((u64)1 << (i % 64));
 }
 
-// Who paid for each frame, so the free path can credit without being told.
-// Two arrays, both sized once at boot to the machine's real frame count:
-//
-//   frame_owner_id[frame]  -> slot index, 0 meaning nobody
-//   frame_owners[slot]     -> the allocator, and how many frames name it
-//
-// One slot per frame is what makes the slot space impossible to exhaust
-// rather than merely checked: a slot lives only while a frame names it, so
-// slots can never run short while frames remain. 28 bytes per 4096-byte
-// frame, 0.68% of the machine.
-//
-// A slot holds no reference on its allocator. Every slot naming one is on
-// that allocator's list, headed by its owner_id, and its release repoints
-// the whole list before the object is freed.
+// Who paid for each frame: frame_owner_id[frame] is a slot in frame_owners[],
+// 0 meaning nobody. One slot per frame, so slots cannot run out.
+// A slot holds no reference on its allocator: the allocator's release
+// repoints every slot on its owner_id list before the object is freed.
 #define FRAME_OWNER_NOBODY ((u64)0)
 
 struct frame_owner {
@@ -605,13 +590,9 @@ bool frame_alloc_contiguous(u64 count, struct object *alloc, paddr_t *out) {
   return true;
 }
 
-// Takes the run a reserve is, which is the whole of what ALLOC_TIER_RESERVED
-// means: out of `parent`'s own run when it has one, so a sub-mint's frames
-// stay inside the frames its parent holds, and out of frame_bitmap[] otherwise.
-//
-// Nothing is stamped in the owner table here. These frames are not handed
-// out to anything yet, so the honest answer to who holds each one is the
-// reserve's own bitmap, and frame_alloc() stamps as it hands them out.
+// Takes the run a reserve is, out of `parent`'s own run when it has one and
+// out of frame_bitmap[] otherwise. Stamps no owner: frame_alloc() stamps each
+// frame as it hands it out.
 bool frame_reserve_acquire(struct object *reserve, struct object *parent,
                            u64 frames) {
   if (0 == frames || frames > ALLOC_MAX_RESERVE_FRAMES) {
@@ -650,11 +631,8 @@ u64 *frame_reserve_release(struct object *reserve, struct object *parent) {
   u64 total = reserve->as.allocator.reserve_frames;
   bool to_parent = reserve_holds(parent);
   for (u64 i = 0; i < total; i++) {
-    // A frame still handed out is still mapped, and its owner slot - which
-    // frame_owner_retarget() has already pointed at `parent` - is what
-    // frees it. Under a reserved parent that slot finds the frame inside
-    // the parent's own run, where the sub-mint already marked it taken, so
-    // only the idle frames are this loop's to move.
+    // A handed-out frame is freed later through its owner slot, which
+    // frame_owner_retarget() has pointed at `parent`.
     if (reserve_bit(reserve, i)) {
       continue;
     }
@@ -702,9 +680,6 @@ static u64 free_available_ram(struct multiboot_tag *tags, u64 from, u64 to) {
     }
 
     struct multiboot_tag_mmap *m = (struct multiboot_tag_mmap *)tag;
-
-    // FIXME: WARNING: Check if it actually should be m->size/m->entry_size
-    // It could cause a lot of bugs if this is incorrect.
     unsigned int entries_count =
         (unsigned int)((m->size - sizeof(struct multiboot_tag_mmap)) /
                        m->entry_size);
