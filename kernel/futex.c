@@ -104,6 +104,7 @@ WARN_UNUSED err_t task_futex_wait(u64 address, struct ubuf word, u32 expected,
     struct futex_waiter **link = &buckets[b].head;
     for (; *link && *link != &w; link = &(*link)->next) {
     }
+    sa_assert_check(*link);
     *link = w.next;
   } else {
     result = ERROR_SUCCESS;
