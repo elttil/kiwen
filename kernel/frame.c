@@ -44,6 +44,7 @@ static inline bool frame_is_pinned(paddr_t frame) {
 }
 
 void frame_pin(paddr_t frame) {
+  sa_assert_check(!pinned_frame);
   pinned_frame = frame;
 }
 
