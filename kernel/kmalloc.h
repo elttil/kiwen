@@ -7,13 +7,6 @@
 struct object;
 #include <typedefs.h>
 
-void kmalloc_allocate_heap(void);
-
-void kmalloc_scan(void);
-
-// `alloc` pays, charged per page by whichever tier the size lands in -
-// kheap below KHEAP_MAX_OBJECT, the guard-paged region above it. Kernel
-// memory that no process asked for names kernel_allocator.
 void *kmalloc_from(struct object *alloc, size_t s);
 void *kcalloc_from(struct object *alloc, size_t nelem, size_t elsize);
 // `ptr` must come from kcalloc_from() or krecalloc_from(): growth within the
