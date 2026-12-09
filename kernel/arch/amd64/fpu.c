@@ -22,7 +22,6 @@ void fpu_init(void) {
   fpu_save(fpu_initial_state);
   memcpy(&fpu_mxcsr_mask, fpu_initial_state + FXSAVE_MXCSR_MASK_OFFSET,
          sizeof(fpu_mxcsr_mask));
-  // A zero MXCSR_MASK means the architectural default
   if (0 == fpu_mxcsr_mask) {
     fpu_mxcsr_mask = 0xFFBF;
   }

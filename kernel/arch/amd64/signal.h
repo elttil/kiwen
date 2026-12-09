@@ -7,12 +7,7 @@
 #include <stdbool.h>
 #include <typedefs.h>
 
-// The userland register state a signal interrupts, in one shape, so
-// that the two places a task can be in kernel context - a syscall and
-// an interrupt - share one sigframe builder. The two frames differ in
-// where they keep rip/rflags (sysret uses rcx/r11; iretq has its own
-// fields) and in whether they hold rax at all, which is what the
-// adapters below exist to hide.
+// The user registers a signal interrupts, from a syscall or an interrupt.
 struct signal_regs {
   u64 rax;
   u64 rbx;
@@ -52,11 +47,9 @@ void signal_regs_to_interrupt(struct cpu_status *r,
 void signal_regs_to_user_frame(struct cpu_status *r,
                                const struct signal_regs *in);
 
-// Writes a sigframe to the user stack `in` describes and rewrites `in`
-// to enter `dispatch` with (signo, frame, extra). Fails only if the
-// user stack cannot hold the frame, which means the stack itself is
-// what is broken - the caller must terminate the task rather than
-// retry.
+// Writes a sigframe to the user stack `in` describes and rewrites `in` to
+// enter `dispatch` with (signo, frame, extra). False: the caller terminates
+// the task, as the user stack cannot hold the frame.
 WARN_UNUSED bool signal_frame_push(struct signal_regs *in, u64 dispatch,
                                    u32 blocked, u64 signo, u64 extra,
                                    const u8 *fpu_state);

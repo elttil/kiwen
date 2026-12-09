@@ -9,11 +9,7 @@
 #include <task.h>
 #include <ubuf.h>
 
-// Saved on the user stack across a handler. Opaque to userland, which
-// only ever passes the pointer back to SYS_SIGRETURN.
-//
-// FXSAVE first, because FXSAVE/FXRSTOR #GP on anything less than
-// 16-byte aligned and the frame as a whole is placed 16-byte aligned.
+// FXSAVE first: FXSAVE/FXRSTOR #GP unless 16-byte aligned, as the frame is.
 struct signal_frame {
   u8 fpu[FPU_STATE_SIZE];
   struct signal_regs regs;
@@ -25,11 +21,8 @@ struct signal_frame {
 // below rsp are not free.
 #define RED_ZONE 128
 
-// Flags a sigreturn may carry back: the arithmetic flags, DF and AC.
-// Everything else keeps the value it had, and IF is forced on - iretq
-// loads rflags straight from the frame, so a task able to clear IF
-// would run in ring 3 with interrupts masked and no core recovers from
-// that. Bit 1 reads as 1 always.
+// A sigreturn may change only the arithmetic flags, DF and AC. iretq loads
+// rflags from the frame, so IF is forced on.
 #define RFLAGS_USER_MASK 0x40CD5ull
 #define RFLAGS_FORCED 0x202ull
 
@@ -131,11 +124,7 @@ bool signal_frame_push(struct signal_regs *in, u64 dispatch, u32 blocked,
                        u64 signo, u64 extra, const u8 *fpu_state) {
   u64 frame = (in->rsp - RED_ZONE - sizeof(struct signal_frame)) &
               ~(u64)(FPU_STATE_ALIGN - 1);
-  // The 8 bytes below the frame are the return-address slot a `call`
-  // would have left: entering dispatch with rsp%16==8 is what the SysV
-  // ABI promises a function, and poisoning the slot turns a dispatch
-  // that returns instead of calling SYS_SIGRETURN into a fault at a
-  // recognisable address rather than a wild jump.
+  // A zeroed return-address slot: dispatch is entered with rsp%16 == 8.
   u64 sp = frame - 8;
 
   // The user stack, which a sibling thread can unmap at any moment.
