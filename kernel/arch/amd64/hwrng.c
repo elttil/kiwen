@@ -15,7 +15,8 @@ static bool has_rdrand(void) {
 }
 
 bool hwrng_init(void) {
-  return (rdrand_is_available = has_rdrand());
+  rdrand_is_available = has_rdrand();
+  return rdrand_is_available;
 }
 
 bool hwrng_get(u64 *output) {
