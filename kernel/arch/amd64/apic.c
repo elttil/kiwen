@@ -8,6 +8,7 @@
 #include <arch/amd64/tlb.h>
 #include <error.h>
 #include <mmu.h>
+#include <panic.h>
 #include <stddef.h>
 #include <timer.h>
 
@@ -90,7 +91,11 @@ static u32 apic_calibrate_ticks_per_10ms(void) {
   u32 remaining = apic_register_read(APIC_REGISTER_TIMER_CURRCNT);
   apic_register_write(APIC_REGISTER_TIMER_INITCNT, 0);
   u32 consumed = (0xFFFFFFFF - remaining) * 5;
-  return consumed ? consumed : 0x1000;
+  if (0 == consumed) {
+    panic("apic: timer did not count during calibration (current count %x)",
+          remaining);
+  }
+  return consumed;
 }
 
 void apic_calibrate_timer(void) {
