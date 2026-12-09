@@ -2055,6 +2055,8 @@ static bool idle_spin(struct task *cur, u64 deadline) {
   return woke || core_kick[core];
 }
 
+#define SCHEDULER_MAX_LAPS 20
+
 void task_legacy_switch(void) {
   // Masked until the hlt, or a wakeup IPI taken during the scan is consumed
   // and the hlt sleeps until the timer.
@@ -2067,7 +2069,7 @@ void task_legacy_switch(void) {
   u64 current_time = timer_get_ns();
   struct task *new_task = NULL;
 
-  for (size_t lap = 0; !new_task && lap < 20; lap++) {
+  for (size_t lap = 0; !new_task && lap < SCHEDULER_MAX_LAPS; lap++) {
     // Idle before the scan, so a wakeup during it ends the hlt at once.
     core_kick[core_id_get()] = false;
     core_is_polling[core_id_get()] = smp_cores_alive() > 1;
