@@ -458,6 +458,7 @@ enum alloc_tier {
 // Most fds one ipc_send() can attach. ipc_recv() closes any past the
 // capacity its caller passed.
 #define IPC_MAX_ODS 16
+#define IPC_MAX_MSG_SIZE (32 * 1024)
 
 // A timeout is a duration in a struct timespec. SYS_IPC_SEND, SYS_IPC_RECV
 // and SYS_SLEEP take it in-out: the kernel writes back what is left of it

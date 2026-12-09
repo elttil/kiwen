@@ -13,7 +13,6 @@
 #include "harness.h"
 
 // kernel/channel.h and kernel/task.h; not exported to userland.
-#define IPC_MAX_MSG_SIZE (32 * 1024)
 #define IPC_QUEUE_CAPACITY (40 * 1024)
 #define TASK_OD_LIMIT (1 << 20)
 #define PAGE 4096

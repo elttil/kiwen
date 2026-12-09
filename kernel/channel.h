@@ -9,7 +9,6 @@
 // channel holds across however many queued messages before its writer
 // blocks, counting each message's node header as well as its payload -
 // what the queue costs the kernel, not what it carries.
-#define IPC_MAX_MSG_SIZE (32 * 1024)
 // Comfortably fits one max-size message with a little slack. Kept modest
 // deliberately: a client that mints and tears down a one-shot reply channel
 // per call fragments the physical frame pool at large capacities. A sender
