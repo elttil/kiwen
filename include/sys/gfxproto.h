@@ -70,11 +70,8 @@ static inline u32 *gfx_buffer(struct gfx_frame_header *h, u32 index) {
   return (u32 *)((u8 *)h + GFX_FRAME_HEADER_SIZE + (index & 1) * stride);
 }
 
-// Whichever buffer holds a complete frame right now. Masked
-// defensively - only 0 and 1 are ever written, but this is shared
-// memory a peer could scribble anything into.
 static inline u32 *gfx_front_buffer(struct gfx_frame_header *h) {
-  return gfx_buffer(h, h->front_index & 1);
+  return gfx_buffer(h, h->front_index);
 }
 
 static inline u32 *gfx_back_buffer(struct gfx_frame_header *h) {
