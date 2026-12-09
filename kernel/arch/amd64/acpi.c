@@ -155,9 +155,13 @@ bool acpi_find_table(struct multiboot_tag *tags, const char *signature,
   if (!rsdt) {
     return false;
   }
-  if (!acpi_checksum((u8 *)rsdt, rsdt->h.length)) {
+  u32 rsdt_length = rsdt->h.length;
+  if (!acpi_checksum((u8 *)rsdt, rsdt_length)) {
     klog(LOG_WARN, "ACPI: RSDT at 0x%lx fails its checksum", rsdt_physical);
+    mmu_unmap_frames(rsdt, rsdt_length, false);
     return false;
   }
-  return rsdt_find_signature(rsdt, signature, out);
+  bool found = rsdt_find_signature(rsdt, signature, out);
+  mmu_unmap_frames(rsdt, rsdt_length, false);
+  return found;
 }
