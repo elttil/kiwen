@@ -11,7 +11,7 @@ err_t sa_process_pid(int process, u64 *out_pid) {
 pid_t getpid(void) {
   u64 pid;
   err_t e;
-  if (ERROR_SUCCESS != (e = sa_process_pid(-1, &pid))) {
+  if (ERROR_SUCCESS != (e = sa_process_pid(OD_SELF, &pid))) {
     errno = error_to_errno(e);
     return -1;
   }

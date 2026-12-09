@@ -409,7 +409,7 @@ TEST(process_pid_names_the_child) {
   REQUIRE(-1 != pid);
   if (0 == pid) {
     u64 mine = 0;
-    if (ERROR_SUCCESS != sa_process_pid(-1, &mine)) {
+    if (ERROR_SUCCESS != sa_process_pid(OD_SELF, &mine)) {
       exit(2);
     }
     if (ERROR_SUCCESS != sa_ipc_send(sync.writer, &mine, sizeof(mine), NULL, 0,
@@ -425,7 +425,7 @@ TEST(process_pid_names_the_child) {
   CHECK_OK(sa_ipc_recv(sync.reader, &via_child, sizeof(via_child), &len, NULL,
                        0, NULL, 5000));
   CHECK_EQ(via_child, (u64)pid);
-  CHECK_OK(sa_process_pid(-1, &self));
+  CHECK_OK(sa_process_pid(OD_SELF, &self));
   CHECK_EQ(self, (u64)getpid());
   CHECK_ERR(sa_process_pid(sync.reader, &self), ERROR_NOT_A_PROCESS);
   CHECK_EQ(test_wait(child, 5000), 0);

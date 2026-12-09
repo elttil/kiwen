@@ -68,7 +68,7 @@ int pause(void);
 #define GETENTROPY_MAX 256
 int getentropy(void *buffer, size_t length);
 
-// The pid `process` names, or this process's own for -1.
+// The pid `process` names, or this process's own for OD_SELF.
 err_t sa_process_pid(int process, u64 *out_pid);
 // What fault reports and process listings call this process.
 err_t sa_process_set_name(const char *name, u64 length);

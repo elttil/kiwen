@@ -154,7 +154,7 @@ bool mem_self_usage(struct usage_process *out) {
     return false;
   }
   u64 pid = 0;
-  UNUSED(sa_process_pid(-1, &pid));
+  UNUSED(sa_process_pid(OD_SELF, &pid));
   static struct usage_process records[64];
   u64 total = 0;
   e = sa_process_snapshot(self, records, 64, &total);

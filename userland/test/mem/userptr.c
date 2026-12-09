@@ -355,7 +355,7 @@ static err_t c_system_log_span(struct uctx *x, u64 p) {
 
 static err_t c_process_pid(struct uctx *x, u64 p) {
   (void)x;
-  return syscall(SYS_PROCESS_PID, (u64)-1, p, 0, 0, 0);
+  return syscall(SYS_PROCESS_PID, (u64)(i64)OD_SELF, p, 0, 0, 0);
 }
 
 static err_t c_fb_width(struct uctx *x, u64 p) {
@@ -566,12 +566,12 @@ static int run_case(void *arg) {
   u64 p = pointer_for(x, c, r->k);
   int lowest = mem_lowest_free_od();
   u64 me = 0;
-  UNUSED(sa_process_pid(-1, &me));
+  UNUSED(sa_process_pid(OD_SELF, &me));
 
   err_t e = c->call(x, p);
 
   u64 now = 0;
-  UNUSED(sa_process_pid(-1, &now));
+  UNUSED(sa_process_pid(OD_SELF, &now));
   if (now != me) {
     mem_raw_exit(0);
   }

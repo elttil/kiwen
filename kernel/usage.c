@@ -172,7 +172,7 @@ WARN_UNUSED err_t usage_process_from_pid(int od, i64 pid, int alloc_od,
 }
 
 WARN_UNUSED err_t usage_process_pid(int od, struct ubuf out_pid) {
-  if (-1 == od) {
+  if (OD_SELF == od) {
     u64 pid = get_current_task()->process->pid;
     return UBUF_PUT(out_pid, pid);
   }
