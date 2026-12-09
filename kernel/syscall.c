@@ -231,7 +231,7 @@ static WARN_UNUSED err_t syscall_kpoll(int od, u64 events_addr, size_t nevents,
   return task_kpoll(od, events, nevents, nchanges, timeout);
 }
 
-static void syscall_exit(u8 exit_code) {
+__attribute__((noreturn)) static void syscall_exit(u8 exit_code) {
   task_exit(exit_code);
 }
 
@@ -627,7 +627,6 @@ static WARN_UNUSED err_t syscall_dispatch(struct syscall_arguments *regs) {
     return syscall_waitod(od_arg(args[0]), args[1], args[2], (int)args[3]);
   case SYS_EXIT:
     syscall_exit((u8)args[0]);
-    break;
   case SYS_SLEEP:
     return syscall_sleep(args[0]);
   case SYS_CHANNEL:
@@ -754,8 +753,7 @@ static WARN_UNUSED err_t syscall_dispatch(struct syscall_arguments *regs) {
     // regs->rdi is userland's, so an unknown number is a bad argument and
     // not an invariant this kernel gets to assert
     return ERROR_INVALID_ARGUMENT;
-  };
-  return 0;
+  }
 }
 
 // For once the syscall body has returned, so its locks are released and
