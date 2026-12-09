@@ -597,7 +597,6 @@ bool idt_has_init = false;
 bool has_disabled_pic = false;
 
 void idt_init(void) {
-  lock_release(&lock_fault);
   if (!has_disabled_pic) {
     pic_remap(0x20);
     for (u8 i = 0; i < 0x10; i++) {
@@ -609,6 +608,7 @@ void idt_init(void) {
   }
 
   if (!idt_has_init) {
+    lock_init(&lock_fault);
     memset(list_of_handlers, 0, sizeof(void *) * 256);
 
     handler_install(0x00, div_fault, 0);
