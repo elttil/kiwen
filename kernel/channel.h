@@ -5,15 +5,9 @@
 #include <object.h>
 #include <typedefs.h>
 
-// IPC_MAX_MSG_SIZE caps any single message. IPC_QUEUE_CAPACITY is how much a
-// channel holds across however many queued messages before its writer
-// blocks, counting each message's node header as well as its payload -
-// what the queue costs the kernel, not what it carries.
-// Comfortably fits one max-size message with a little slack. Kept modest
-// deliberately: a client that mints and tears down a one-shot reply channel
-// per call fragments the physical frame pool at large capacities. A sender
-// relying on more slack gets ERROR_WRITE_WOULD_BLOCK, an already-handled
-// path.
+// Bytes a channel queues, node headers included, before its writer blocks.
+// One max-size message plus slack; larger capacities fragment the frame pool
+// under per-call reply channels.
 #define IPC_QUEUE_CAPACITY (40 * 1024)
 
 // A one-directional pipe. `alloc` pays for the channel and every message
