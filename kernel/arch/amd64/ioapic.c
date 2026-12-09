@@ -149,7 +149,7 @@ void ioapic_handler_install(u8 id, u8 num, u8 vector, bool active_low,
   entry.trigger_mode = level;
   entry.mask = 0;
   entry.reserved = 0;
-  entry.destination = 0; // Just send everything to core 0
+  entry.destination = 0; // Every line goes to core 0
   u64 t;
   memcpy(&t, &entry, sizeof(t));
   lock_acquire(&p->lock);
@@ -191,16 +191,9 @@ void ioapic_init(struct multiboot_tag *tags, struct object *alloc) {
   if (!acpi_find_table(tags, "APIC", (void **)&madt)) {
     return;
   }
-  // One advance per entry, in the increment clause. Advancing inside the
-  // if-block as well reads apic_processor_id out of the *following* MADT
-  // record - a different entry type with a different layout and
-  // record_length - and skips however many real entries the second
-  // advance lands past.
   for (struct madt_entry *p = madt->entries;
        ((vaddr_t)p - (vaddr_t)madt) < madt->h.length && p->record_length >= 2;
        p = (struct madt_entry *)((vaddr_t)p + p->record_length)) {
-    // Flags bit 0 is "enabled": firmware lists absent sockets too, and an
-    // INIT/SIPI to an APIC id nobody has leaves smp_lock2 held forever.
     if (1 == p->entry_type) {
       struct processor_io_apic *t = &p->io_apic;
       sa_assert_check(ioapic_add(t, alloc));
