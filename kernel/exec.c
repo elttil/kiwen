@@ -96,7 +96,7 @@ WARN_UNUSED static err_t setup_stack(struct object *alloc, u64 stack_length,
     ptr -= mounts_length;
     memcpy((void *)ptr, mounts, mounts_length);
   }
-  ASSIGN_PTR(mounts_out, (mounts && mounts_length > 0) ? (void *)ptr : NULL);
+  *mounts_out = (mounts && mounts_length > 0) ? (void *)ptr : NULL;
 
   // The alignment fixup STACK_TAIL_BYTES allows for.
   ptr -= 0xF * 2;
@@ -113,9 +113,7 @@ WARN_UNUSED static err_t setup_stack(struct object *alloc, u64 stack_length,
   ptr -= sizeof(u64);
   *(int *)ptr = (int)num_of_args;
 
-  if (result) {
-    *result = (void *)ptr;
-  }
+  *result = (void *)ptr;
   return ERROR_SUCCESS;
 }
 
