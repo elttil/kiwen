@@ -6,6 +6,7 @@
 #include <kprintf.h>
 #include <mmu.h>
 #include <multiboot2.h>
+#include <panic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -316,16 +317,18 @@ static void free_frames_crediting(u64 index, u64 mask) {
 // form credits: the callers that hold frame_lock themselves are
 // frame_alloc()'s scan, which never frees, and frame_reserve_release(),
 // whose frames carry no owner to credit.
-// False if the range runs past the bitmap; the part inside it is still set.
-static bool set_frames(paddr_t address, u64 count, bool state, bool getlock) {
+static void set_frames(paddr_t address, u64 count, bool state, bool getlock) {
   if (getlock) {
     lock_acquire(&frame_lock);
   }
   u64 a = address / PAGE_SIZE;
-  u64 end = a + count;
-  bool fits = end <= num_frame_words * 64;
-  if (!fits) {
-    end = num_frame_words * 64;
+  u64 end;
+  if (__builtin_add_overflow(a, count, &end)) {
+    panic("frame range %lu+%lu wraps", a, count);
+  }
+  if (end > num_frame_words * 64) {
+    panic("frames %lu..%lu are past the bitmap's %lu", a, end,
+          num_frame_words * 64);
   }
   bool credit = !state && getlock && frame_owner_id;
   while (a < end) {
@@ -335,7 +338,8 @@ static bool set_frames(paddr_t address, u64 count, bool state, bool getlock) {
     u64 mask = (64 == n ? ~(u64)0 : ((u64)1 << n) - 1) << offset;
     if (state) {
       u64 taken = popcount64(mask & ~frame_bitmap[index]);
-      frames_free -= (taken < frames_free) ? taken : frames_free;
+      sa_assert_check(taken <= frames_free);
+      frames_free -= taken;
       frame_bitmap[index] |= mask;
     } else {
       mask &= ~unfreeable_bits(index);
@@ -351,11 +355,10 @@ static bool set_frames(paddr_t address, u64 count, bool state, bool getlock) {
   if (getlock) {
     lock_release(&frame_lock);
   }
-  return fits;
 }
 
-static inline bool set_frame(paddr_t address, bool state, bool getlock) {
-  return set_frames(address, 1, state, getlock);
+static inline void set_frame(paddr_t address, bool state, bool getlock) {
+  set_frames(address, 1, state, getlock);
 }
 
 // Drops one hold on `frame`. True when it was the last, and the frame is
