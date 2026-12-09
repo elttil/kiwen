@@ -22,11 +22,8 @@ void kheap_free(void *p);
 // The size of the class `p` was allocated from. `p` must be kheap's.
 size_t kheap_object_size(void *p);
 
-// Hands a dying allocator's pages to `parent`, which is the only correct
-// thing to do with them: a kernel object outlives the allocator that paid
-// for it, and frame_owner_retarget() has already made the frames the
-// parent's charge. The pages do not move - same address, same contents -
-// only which heap's lists they are on.
+// Moves a dying allocator's pages onto `parent`'s heap lists, in place.
+// frame_owner_retarget() must already have made the frames `parent`'s charge.
 void kheap_donate(struct object *dying, struct object *parent);
 
 // Carved pages and reserved extents, for the memory census.

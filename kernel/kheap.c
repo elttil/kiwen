@@ -13,10 +13,7 @@
 static const u16 class_size[] = {16, 32, 64, 128, 160, 256, 1024};
 #define KHEAP_CLASSES (sizeof(class_size) / sizeof(class_size[0]))
 
-// Pages per extent. 512 is one page table's worth of address space, which
-// is the whole reason extents exist: a randomly placed region per slab
-// page would need a page table each, so 4KB of pt_meta would back 4KB of
-// objects. At 512 it backs 2MB.
+// One page table's worth, so an extent's page table backs 2MB of objects.
 #define KHEAP_EXTENT_PAGES 512
 #define KHEAP_EXTENT_BYTES ((size_t)KHEAP_EXTENT_PAGES * PAGE_SIZE)
 // Every frame the frame bitmap can represent, so the region can never be
@@ -24,19 +21,14 @@ static const u16 class_size[] = {16, 32, 64, 128, 160, 256, 1024};
 #define KHEAP_REGION_BYTES ((size_t)4 << 30)
 #define KHEAP_MAX_EXTENTS (KHEAP_REGION_BYTES / KHEAP_EXTENT_BYTES)
 
-// Widest class is 16 bytes, so 256 objects, so four words of bitmap.
+// Narrowest class is 16 bytes, so 256 objects, so four words of bitmap.
 #define KHEAP_BITMAP_WORDS 4
 
-// Empty pages kept per class before one is handed back, against a
-// workload oscillating across a page boundary. One, because 4 was
-// measured and did not help: page churn is not what the per-allocator
-// split costs.
+// Empty pages kept per class before one is handed back.
 #define KHEAP_EMPTY_CACHE 1
 
-// One per carved page, living in its extent's table and never in the page
-// itself - which is what lets a page hold nothing but objects and still be
-// found from a pointer in one index. `owner` is the heap the page belongs
-// to now, which changes when an allocator dies and donates it.
+// One per carved page, in its extent's table and never in the page itself.
+// `owner` changes when an allocator dies and donates the page.
 struct kslab {
   struct kslab *next;
   struct kheap *owner;
@@ -55,10 +47,7 @@ struct kheap_extent {
   u64 carved_count;
 };
 
-// Three lists per class rather than one. A single list would have
-// allocation scan from the head past every full page, so its cost would
-// track how long the owner had been running - the wrong scaling for a heap
-// meant to be lived in. `empty` is capped at KHEAP_EMPTY_CACHE.
+// `empty` is capped at KHEAP_EMPTY_CACHE.
 struct kheap {
   struct kslab *partial[KHEAP_CLASSES];
   struct kslab *full[KHEAP_CLASSES];
@@ -119,9 +108,7 @@ static struct kheap_extent *extent_new(void) {
   if (extent_count >= KHEAP_MAX_EXTENTS) {
     return NULL;
   }
-  // Address space only, so an extent costs its page table and its slab
-  // table and nothing else until a page is carved out of it. Aligned so an
-  // extent is exactly one page table.
+  // Aligned so an extent is exactly one page table.
   if (!region_base) {
     void *base =
         mmu_reserve_random_virtual(KHEAP_REGION_BYTES, KHEAP_EXTENT_BYTES);
@@ -184,9 +171,6 @@ static struct kslab *slab_new(struct kheap *h, u16 object_size) {
   }
 
   void *page = page_at(e, idx);
-  // The one place a kheap page costs memory, and the only place an
-  // allocator is named: the address space came from the extent, the frame
-  // comes from and is charged to `h->alloc`.
   if (!mmu_allocate_region(page, PAGE_SIZE, MMU_FLAG_RW | MMU_FLAG_PRESENT,
                            h->alloc)) {
     return NULL;
@@ -230,12 +214,8 @@ static bool list_unlink(struct kslab **list, struct kslab *s) {
   return false;
 }
 
-// kheap_lock held. NULL only if a heap could not be created for `alloc`.
-//
-// A heap comes from the guard-paged tier rather than from kheap itself:
-// this runs under kheap_lock, so kheap_alloc() here would take a
-// non-reentrant lock twice. A whole page for ~200 bytes: 16 allocators'
-// worth is 64KB.
+// kheap_lock held. From the guard-paged tier: kheap_alloc() here would take
+// kheap_lock again.
 // TODO: carve these from one shared page of heap storage instead.
 static struct kheap *heap_for(struct object *alloc) {
   sa_assert_check(alloc);
@@ -355,9 +335,7 @@ void kheap_free(void *p) {
   sa_assert_check(0 == offset % s->object_size);
   u64 slot = offset / s->object_size;
   sa_assert_check(slot < slab_capacity(s));
-  // A double free stops here rather than handing the same object out
-  // twice, which is what a free list threaded through the objects would
-  // have done instead.
+  // A double free.
   sa_assert_check(bit_test(s->bitmap, slot));
 
   u64 c;
@@ -378,11 +356,8 @@ void kheap_free(void *p) {
     bool was_listed = list_unlink(&h->partial[c], s);
     sa_assert_check(was_listed);
     if (h->empty_count[c] >= KHEAP_EMPTY_CACHE) {
-      // Beyond the cache the page goes back, or a long-lived heap -
-      // init's, which outlives every process - keeps every dead
-      // allocator's half-used pages for good. The credit lands on whoever
-      // the frame owner table says owns the frame, which after a donation
-      // is the parent.
+      // The credit lands on the frame's current owner, which after a
+      // donation is the parent.
       void *page = slab_forget(e, idx, s);
       lock_release(&kheap_lock);
       mmu_unmap_frames(page, PAGE_SIZE, true);
@@ -444,9 +419,7 @@ void kheap_donate(struct object *dying, struct object *parent) {
   }
   for (u64 c = 0; c < KHEAP_CLASSES; c++) {
     struct kslab **from[3] = {&d->partial[c], &d->full[c], &d->empty[c]};
-    // One emptied since the loop above joins the parent's partial list
-    // rather than its empty cache, which is sized for churn and not for
-    // inheritance.
+    // One emptied since the loop above joins the parent's partial list.
     struct kslab **to[3] = {&h->partial[c], &h->full[c], &h->partial[c]};
     for (int which = 0; which < 3; which++) {
       struct kslab *s = *from[which];
