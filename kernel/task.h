@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
+#ifndef TASK_H
+#define TASK_H
+#include <arch/amd64/fpu.h>
+#include <arch/amd64/idt.h>
+#include <error.h>
 #include <list.h>
-#ifndef MEMORY_LIST_DEFINE
-#define MEMORY_LIST_DEFINE
+#include <mmu.h>
+#include <object.h>
+#include <sb.h>
+#include <stdbool.h>
+#include <sv.h>
+#include <sys/kpoll.h>
+#include <sys/types.h>
+#include <typedefs.h>
+#include <ubuf.h>
+
 struct memory_mapping {
   struct object *obj;
   // Pays for this mapping's address space; a counted reference.
@@ -15,24 +28,6 @@ struct memory_mapping {
   struct memory_mapping *next_removed;
 };
 DEFINE_LIST_STRUCT(list_memory, struct memory_mapping *)
-#endif
-
-#ifndef TASK_H
-#define TASK_H
-#include <arch/amd64/fpu.h>
-#include <arch/amd64/idt.h>
-#include <error.h>
-#include <mmu.h>
-#include <object.h>
-#include <sb.h>
-#include <stdbool.h>
-#include <sv.h>
-#include <sys/kpoll.h>
-#include <sys/types.h>
-#include <task.h>
-#include <typedefs.h>
-#include <ubuf.h>
-
 DEFINE_LIST_STRUCT(list_object, struct object *)
 
 // One past the highest od a task can hold. The table grows to whatever
