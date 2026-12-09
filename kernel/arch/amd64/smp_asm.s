@@ -6,8 +6,8 @@ global wait_for_delivery
 wait_for_delivery:
 .loop:
 	pause
-	cmp DWORD [rdi], (1<<12)
-	jz .loop
+	test DWORD [rdi], (1<<12)
+	jnz .loop
 	ret
 
 section .trampoline.bss
