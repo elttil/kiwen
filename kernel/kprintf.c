@@ -135,8 +135,8 @@ static int print_octal(struct print_context *ctx, unsigned long long n,
                     right_padding);
 }
 
-static int print_string(struct print_context *ctx, const char *s, int *rc,
-                        int prefix, int right_padding, int precision) {
+static void print_string(struct print_context *ctx, const char *s, int *rc,
+                         int prefix, int right_padding, int precision) {
   // A precision bounds every read of `s`, not just the write: "%.*s" is
   // SV_FMT, and a struct sv's buffer is a length and a pointer with no NUL
   // anywhere - strlen() on one walks off the end of the allocation.
@@ -164,7 +164,6 @@ static int print_string(struct print_context *ctx, const char *s, int *rc,
     }
   }
   (*rc) += c;
-  return 0;
 }
 
 static int parse_precision(const char **fmt) {
@@ -294,20 +293,15 @@ static int vkcprintf(struct print_context *ctx, const char *fmt, va_list ap) {
       sa_assert_todo(!zero_padding);
       char *a = va_arg(ap, char *);
       if (!a) {
-        if (-1 == print_string(ctx, "(NULL)", &rc, prefix, right_padding,
-                               precision)) {
-          return -1;
-        }
+        print_string(ctx, "(NULL)", &rc, prefix, right_padding, precision);
         cont = 0;
         break;
       }
-      if (-1 == print_string(ctx, a, &rc, prefix, right_padding, precision)) {
-        return -1;
-      }
+      print_string(ctx, a, &rc, prefix, right_padding, precision);
       cont = 0;
       break;
     }
-    case 'p': // TODO: Print this out in a nicer way
+    case 'p':
       sa_assert_todo(-1 == precision);
       rc += print_uhex(ctx, (vaddr_t)va_arg(ap, void *), prefix, zero_padding,
                        right_padding);
