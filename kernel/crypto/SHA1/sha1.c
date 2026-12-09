@@ -123,7 +123,7 @@ static void add_block(SHA1_CTX *ctx, uint8_t *_block) {
   }
 
   for (size_t t = 16; t < 80; t++) {
-    // ROTL(1)(W(t-3) ^ W(t-8) ^ W(t-16))
+    // ROTL(1)(W(t-3) ^ W(t-8) ^ W(t-14) ^ W(t-16))
     W[t] = ROTL((W[t - 3] ^ W[t - 8] ^ W[t - 14] ^ W[t - 16]), 1);
   }
 
