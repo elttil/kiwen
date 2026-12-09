@@ -16,8 +16,8 @@ struct sv sv_split_delim(const struct sv input, struct sv *rest, char delim) {
     if (delim == input.s[i]) {
       r.length = i;
       if (rest) {
-        rest->s += i + 1;
-        rest->length -= (i + 1);
+        rest->s = input.s + i + 1;
+        rest->length = input.length - (i + 1);
       }
       return r;
     }
