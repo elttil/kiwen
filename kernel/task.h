@@ -114,7 +114,6 @@ struct process {
 
   lock_t child_list_lock;
   struct child_list *children;
-  // end of child_list_lock;
 
   // Guarded by the parent's child_list_lock, not this process's.
   struct child_list sibling;
@@ -128,7 +127,6 @@ struct process {
   bool is_dead;
   u8 exit_code;
   struct process *parent;
-  // end of death_lock
 
   // Set under task_list_lock when the parent reaps this process.
   bool reaped;
@@ -299,8 +297,8 @@ WARN_UNUSED err_t task_od_install(struct object *alloc, struct object *obj,
 WARN_UNUSED err_t task_od_install_offset(struct object *alloc,
                                          struct object *obj, int offset,
                                          int *out);
-// Consumes the caller's reference to `obj` whatever it returns. An od that
-// was installed stays installed if `out` cannot be written.
+// Consumes the caller's reference to `obj` whatever it returns, and leaves
+// nothing installed on failure.
 WARN_UNUSED err_t task_od_publish(struct object *alloc, struct object *obj,
                                   struct ubuf out);
 WARN_UNUSED err_t task_od_publish_offset(struct object *alloc,

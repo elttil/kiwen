@@ -876,7 +876,7 @@ void task_take_kill_request(void) {
   if (p == pid1_process) {
     return;
   }
-  task_thread_exit(p->exit_code); // does not return
+  task_thread_exit(p->exit_code);
 }
 
 WARN_UNUSED static bool is_halted(struct task *task, u64 current_time);
@@ -1280,7 +1280,6 @@ WARN_UNUSED err_t task_od_publish_offset(struct object *alloc,
   return e;
 }
 
-// Takes over the caller's reference only on success.
 WARN_UNUSED err_t task_od_publish(struct object *alloc, struct object *obj,
                                   struct ubuf out) {
   return task_od_publish_offset(alloc, obj, 0, out);
@@ -2210,7 +2209,7 @@ void task_legacy_switch(void) {
     core_kick[core_id_get()] = false;
     core_is_polling[core_id_get()] = smp_cores_alive() > 1;
     core_is_idle[core_id_get()] = true;
-    // Before any wait condition is read: see task_wake_target().
+    // Before any wait condition is read; pairs with task_wake_target()'s fence.
     atomic_fence();
     current_time = timer_get_ns();
     struct task *best_ready = NULL;
@@ -2222,7 +2221,7 @@ void task_legacy_switch(void) {
     for (;;) {
       t = task_next(t);
       if (t == cur) {
-        break; // back around to where we started - one full lap done
+        break;
       }
 
       if (t->sleep_until > current_time) {
