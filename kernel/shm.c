@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
-#include <atomic.h>
+#include <alloc.h>
 #include <frame.h>
 #include <kmalloc.h>
 #include <mmu.h>
@@ -22,7 +22,7 @@ WARN_UNUSED err_t shm_object_create(u64 length, struct object *alloc,
   }
   obj->as.shm.pages = pages;
   lock_init(&obj->as.shm.lock);
-  atomic_fetch_add_u32(&alloc->references, 1);
+  alloc_hold(alloc);
   obj->as.shm.allocator = alloc;
   *out = obj;
   return ERROR_SUCCESS;
@@ -130,7 +130,5 @@ void shm_close(struct object *obj) {
     }
   }
   kfree(obj->as.shm.frames);
-  obj->as.shm.frames = NULL;
-  object_release(obj->as.shm.allocator);
-  obj->as.shm.allocator = NULL;
+  alloc_release(obj->as.shm.allocator);
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
-#include <atomic.h>
+#include <alloc.h>
 #include <dma.h>
 #include <mmu.h>
 #include <pci.h>
@@ -19,8 +19,7 @@ void dma_close(struct object *obj) {
   // Frees the frames, which credits whoever frame_alloc() charged for them -
   // the owner travels with the frame, so nothing here has to know.
   mmu_dma_free(obj->as.dma.physical, obj->as.dma.size);
-  object_release(obj->as.dma.allocator);
-  obj->as.dma.allocator = NULL;
+  alloc_release(obj->as.dma.allocator);
   if (device) {
     object_release(device);
   }
@@ -77,7 +76,7 @@ struct object *dma_alloc(size_t size, struct object *alloc) {
   }
   obj->as.dma.physical = physical;
   obj->as.dma.size = owned;
-  atomic_fetch_add_u32(&alloc->references, 1);
+  alloc_hold(alloc);
   obj->as.dma.allocator = alloc;
   return obj;
 }
