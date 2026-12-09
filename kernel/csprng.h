@@ -4,7 +4,6 @@
 #define CSPRNG_H
 #include <error.h>
 #include <stdbool.h>
-#include <sv.h>
 #include <typedefs.h>
 
 struct csprng_state {
@@ -24,9 +23,6 @@ void csprng_get_random(struct csprng_state *state, void *buffer, u64 len);
 u64 csprng_get_uniform(struct csprng_state *state, u64 upperbound);
 void csprng_core_get_random(void *buffer, u64 len);
 u64 csprng_core_get_uniform(u64 upperbound);
-void csprng_add_entropy(const void *buffer, u64 size);
-void csprng_add_entropy_fast(const void *buffer, u64 size);
 void csprng_add_interrupt_entropy(u64 vector, u64 rip, bool credit);
 void csprng_core_tick(void);
-WARN_UNUSED bool csprng_add_random_device(struct sv filename);
 #endif // CSPRNG_H

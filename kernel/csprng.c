@@ -14,9 +14,6 @@
 #include <string.h>
 #include <timer.h>
 
-#define HASH_CTX SHA1_CTX
-#define HASH_LEN SHA1_LEN
-
 #define FOLD_INTERVAL_MS 1000
 #define EVENTS_PER_CREDITED_BIT 64
 #define RESEED_BITS 256
@@ -25,7 +22,7 @@
 // Lock order: input_pool_lock, then master_state_lock. Both are only
 // taken with interrupts masked.
 static lock_t input_pool_lock;
-static HASH_CTX input_pool;
+static SHA1_CTX input_pool;
 static u64 input_pool_credit;
 static u64 last_reseed_ms;
 
@@ -98,10 +95,10 @@ static void reseed_master(u64 now_ms) {
   if (hwrng_get(&hw)) {
     SHA1_Update(&input_pool, (u8 *)&hw, sizeof(hw));
   }
-  u8 digest[HASH_LEN];
+  u8 digest[SHA1_LEN];
   SHA1_Final(&input_pool, digest);
   SHA1_Init(&input_pool);
-  SHA1_Update(&input_pool, digest, HASH_LEN);
+  SHA1_Update(&input_pool, digest, SHA1_LEN);
   input_pool_credit = 0;
   last_reseed_ms = now_ms;
 
@@ -111,34 +108,11 @@ static void reseed_master(u64 now_ms) {
   lock_release(&master_state_lock);
 }
 
-void csprng_add_entropy(const void *buffer, u64 size) {
-  bool was_enabled = interrupts_save();
-  lock_acquire(&input_pool_lock);
-  SHA1_Update(&input_pool, buffer, size);
-  lock_release(&input_pool_lock);
-  interrupts_restore(was_enabled);
-}
-
 // Linux random.c's fast_mix(): one SipRound per absorbed word.
 static void fast_pool_mix(u64 pool[4], u64 v) {
   pool[3] ^= v;
   siphash_round(pool);
   pool[0] ^= v;
-}
-
-void csprng_add_entropy_fast(const void *buffer, u64 size) {
-  bool was_enabled = interrupts_save();
-  struct csprng_fast_pool *fp = &kernel_threads[core_id_get()].entropy;
-  const u8 *p = buffer;
-  for (; size > 0;) {
-    u64 v = 0;
-    u64 n = (size < sizeof(v)) ? size : sizeof(v);
-    memcpy(&v, p, n);
-    fast_pool_mix(fp->pool, v);
-    p += n;
-    size -= n;
-  }
-  interrupts_restore(was_enabled);
 }
 
 void csprng_add_interrupt_entropy(u64 vector, u64 rip, bool credit) {
