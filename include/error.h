@@ -22,10 +22,10 @@ enum {
   ERROR_OD_HAS_NO_SENDOD,
   ERROR_OD_HAS_NO_RECVOD,
   ERROR_OD_NOT_CONNECTED,
-  ERROR_WRITE_EXCEEDS_BOUNDS, // EFBIG
-  ERROR_READ_EXCEEDS_BOUNDS,  // EFBIG
+  ERROR_WRITE_EXCEEDS_BOUNDS,
+  ERROR_READ_EXCEEDS_BOUNDS,
   ERROR_MMAP_NOT_SUPPORTED,
-  ERROR_MMAP_INVALID_FLAGS, // EINVAL
+  ERROR_MMAP_INVALID_FLAGS,
   ERROR_MMAP_INVALID_MAP,
   ERROR_READ_WOULD_BLOCK,
   ERROR_WRITE_WOULD_BLOCK,
@@ -48,72 +48,27 @@ enum {
   ERROR_GENERIC_TODO,
   ERROR_TIMEOUT,
   ERROR_END_OF_DIRECTORY,
-  // Generic "this server does not implement that op at all": both the
-  // fsserver dispatch's per-op gaps and a genuinely unrecognized op number
-  // answer the same way.
   ERROR_OPERATION_NOT_SUPPORTED,
-  // A channel read/write discovering the *other* end is gone - distinct
-  // from ERROR_READ_WOULD_BLOCK/ERROR_WRITE_WOULD_BLOCK, which mean
-  // "nothing to do right now, the peer may still come back." This one
-  // means "the peer is never coming back," and is how a caller finds
-  // that out: by trying the read/write itself, not via a separate
-  // out-of-band notification (see KEVENT_IS_CLOSED's own removal,
-  // sys/kpoll.h). channel_ipc_recv() only returns this once its ring
-  // is genuinely drained - any real queued data is always delivered
-  // first, exactly like a POSIX pipe's read() keeps returning real
-  // bytes until EOF rather than failing early just because the write
-  // end already closed. channel_ipc_send() returns it immediately
-  // (nothing left to usefully queue for), POSIX's EPIPE equivalent.
   ERROR_IPC_CHANNEL_CLOSED,
-  // kpoll() processed the whole batch (every event got a real outcome
-  // written back into its own .mod - see sys/kpoll.h's
-  // KEVENT_KERNEL_RETURN_OOM/_INVALID_OD) but at least one of them
-  // didn't succeed. Loop back over events[] and check each .mod to
-  // find which one(s) - this is not a reason to assume the whole call
-  // was a no-op, since every event up to this one may have taken
-  // effect.
   ERROR_KPOLL_PARTIAL_FAILURE,
-  // waitod() was asked not to block (WAITOD_NOHANG) and the child
-  // isn't dead yet. Not an error about the child or the fd - the only
-  // correct reaction is to come back later. Deliberately its own code
-  // rather than one of the *_WOULD_BLOCK family above, which all mean
-  // the specific fsproto "this request has been parked and will be
-  // answered later" thing.
   ERROR_WAITOD_WOULD_BLOCK,
-  // A blocking wait gave up partway so a signal handler could run.
-  // Not an error anyone sees: the call's own timeout argument already
-  // holds what is left of it, so libc re-issues the syscall verbatim
-  // once the handler returns. Only reachable by a task that asked to
-  // receive a signal in the first place.
   ERROR_RESTART,
-  // An allocation named a channel as its payer and that channel names no
-  // allocator, so there is nobody to charge. A server answering a client's
-  // request gets this when the client did not fund the channel it asked
-  // over. The caller's own budget is never the fallback: that is the
-  // abuse this exists to refuse.
   ERROR_NO_ALLOCATOR,
-  // waitod() names a process that is not the caller's child, or the caller
-  // has no children: ECHILD.
   ERROR_NO_CHILD,
-  // EISDIR.
   ERROR_IS_A_DIRECTORY,
-  // ipc_send attached a reader to its own channel, or one with readers queued.
   ERROR_IPC_WOULD_CYCLE,
-  // FS_OP_CTL's "parked, answered later", as ERROR_READ_WOULD_BLOCK is
-  // FS_OP_READ's. On an O_NONBLOCK connection it is the answer: EAGAIN.
   ERROR_CTL_WOULD_BLOCK,
-  ERROR_CONNECTION_REFUSED,    // ECONNREFUSED
-  ERROR_CONNECTION_RESET,      // ECONNRESET
-  ERROR_CONNECTION_ABORTED,    // ECONNABORTED
-  ERROR_ADDRESS_IN_USE,        // EADDRINUSE
-  ERROR_ADDRESS_NOT_AVAILABLE, // EADDRNOTAVAIL
-  ERROR_ALREADY_CONNECTED,     // EISCONN
-  ERROR_IN_PROGRESS,           // EINPROGRESS
-  ERROR_ALREADY_IN_PROGRESS,   // EALREADY
-  ERROR_DESTINATION_REQUIRED,  // EDESTADDRREQ
-  ERROR_NO_PROTOCOL_OPTION,    // ENOPROTOOPT
+  ERROR_CONNECTION_REFUSED,
+  ERROR_CONNECTION_RESET,
+  ERROR_CONNECTION_ABORTED,
+  ERROR_ADDRESS_IN_USE,
+  ERROR_ADDRESS_NOT_AVAILABLE,
+  ERROR_ALREADY_CONNECTED,
+  ERROR_IN_PROGRESS,
+  ERROR_ALREADY_IN_PROGRESS,
+  ERROR_DESTINATION_REQUIRED,
+  ERROR_NO_PROTOCOL_OPTION,
   ERROR_NOT_A_GROUP,
-  // The caller is in no process group.
   ERROR_NO_GROUP,
   ERROR_OD_HAS_NO_ADJTIME,
 };
