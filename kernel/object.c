@@ -165,12 +165,10 @@ static void notify_listeners(struct object *obj) {
       continue;
     }
 
+    // Whatever clears poll removes the listener from obj->listeners under
+    // the same lock.
     struct kpoll *poll = listener->poll;
-    if (!poll) {
-      // TODO: Deallocate the listener at this point.
-      lock_release(&listener->lock);
-      continue;
-    }
+    sa_assert_check(poll);
 
     lock_acquire(&poll->updates_lock);
 
