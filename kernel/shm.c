@@ -9,8 +9,11 @@
 
 WARN_UNUSED err_t shm_object_create(u64 length, struct object *alloc,
                              struct object **out) {
+  if (0 == length) {
+    return ERROR_INVALID_ARGUMENT;
+  }
   u64 pages;
-  if (0 == length || !mmu_frames_for_bytes(length, &pages)) {
+  if (!mmu_frames_for_bytes(length, &pages)) {
     return ERROR_INVALID_ARGUMENT;
   }
   struct object *obj = object_allocate(alloc, OBJECT_TYPE_SHM);
@@ -83,9 +86,11 @@ WARN_UNUSED err_t shm_mmap(struct object *obj, void *addr, size_t length,
   if (!(flags & MAP_SHARED)) {
     return ERROR_MMAP_INVALID_FLAGS;
   }
+  if (0 == length || 0 != offset % PAGE_SIZE) {
+    return ERROR_INVALID_ARGUMENT;
+  }
   u64 count;
-  if (0 == length || 0 != offset % PAGE_SIZE ||
-      !mmu_frames_for_bytes(length, &count)) {
+  if (!mmu_frames_for_bytes(length, &count)) {
     return ERROR_INVALID_ARGUMENT;
   }
   u64 first = offset / PAGE_SIZE;
@@ -101,17 +106,18 @@ WARN_UNUSED err_t shm_mmap(struct object *obj, void *addr, size_t length,
                                      obj->as.shm.allocator, &r));
   }
   lock_acquire(&obj->as.shm.lock);
-  err_t e = populate(obj, first, count);
-  if (ERROR_SUCCESS == e &&
-      !mmu_map_frame_array_to_region(&obj->as.shm.frames[first], count, r,
-                                     mmu_prot_flags(prot) | MMU_FLAG_USER |
-                                         MMU_FLAG_SHARED)) {
-    e = ERROR_NO_MEMORY;
-  }
-  lock_release(&obj->as.shm.lock);
-  if (ERROR_SUCCESS != e) {
+  err_t e;
+  if (ERROR_SUCCESS != (e = populate(obj, first, count))) {
+    lock_release(&obj->as.shm.lock);
     return e;
   }
+  if (!mmu_map_frame_array_to_region(&obj->as.shm.frames[first], count, r,
+                                     mmu_prot_flags(prot) | MMU_FLAG_USER |
+                                         MMU_FLAG_SHARED)) {
+    lock_release(&obj->as.shm.lock);
+    return ERROR_NO_MEMORY;
+  }
+  lock_release(&obj->as.shm.lock);
   ASSIGN_PTR(out_mapped, count * PAGE_SIZE);
   ASSIGN_PTR(out, r);
   return ERROR_SUCCESS;
