@@ -14,7 +14,12 @@ struct dirent {
   u32 d_ino;
   u16 d_namelength;
   char d_name[256];
+  u8 d_reserved[2];
 };
+#ifndef __cplusplus
+_Static_assert(14 == offsetof(struct dirent, d_name), "struct dirent is ABI");
+_Static_assert(272 == sizeof(struct dirent), "struct dirent is ABI");
+#endif
 
 typedef struct __dir {
   int fd;
