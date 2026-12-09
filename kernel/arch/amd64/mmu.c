@@ -1268,8 +1268,16 @@ void *mmu_alloc_kernel_with_guardpage(size_t length, struct object *alloc) {
   void *last = (void *)((vaddr_t)data + l);
   bool new_tables =
       !page_tables_exist(&heap, (vaddr_t)first, (vaddr_t)last + PAGE_SIZE);
-  if (!guardpage_claim(&heap, first) || !guardpage_claim(&heap, last) ||
-      !mmu_allocate_region(data, l, MMU_FLAG_RW, alloc)) {
+  if (!guardpage_claim(&heap, first)) {
+    mmu_heap_lock_release(&heap);
+    return NULL;
+  }
+  if (!guardpage_claim(&heap, last)) {
+    mmu_unmap_frames(first, PAGE_SIZE, false);
+    mmu_heap_lock_release(&heap);
+    return NULL;
+  }
+  if (!mmu_allocate_region(data, l, MMU_FLAG_RW, alloc)) {
     mmu_unmap_frames(first, PAGE_SIZE, false);
     mmu_unmap_frames(last, PAGE_SIZE, false);
     mmu_heap_lock_release(&heap);
