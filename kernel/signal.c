@@ -14,14 +14,19 @@
 extern ticket_lock_t task_list_lock;
 
 static bool signal_handled(const struct process *p, u64 signo) {
-  return 0 != p->signal_dispatch &&
-         0 != (atomic_load_u32(&p->signal_handled) & (1u << signo));
+  if (0 == p->signal_dispatch) {
+    return false;
+  }
+  return 0 != (atomic_load_u32(&p->signal_handled) & (1u << signo));
 }
 
 // Every unhandled signal but SIGINT is ignored. Ending the process is the
 // sender's job, at the moment it sends; true means it did.
 static bool signal_default_exit(struct process *p, u64 signo) {
-  if (SIGNAL_INT != signo || signal_handled(p, signo)) {
+  if (SIGNAL_INT != signo) {
+    return false;
+  }
+  if (signal_handled(p, signo)) {
     return false;
   }
   UNUSED(process_request_exit(p, 128 + SIGNAL_INT));
