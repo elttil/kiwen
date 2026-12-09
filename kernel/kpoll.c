@@ -284,10 +284,7 @@ static WARN_UNUSED err_t kpoll_final(struct kpoll *kpoll, struct ubuf events,
     }
   }
 
-  if (nchanges) {
-    *nchanges = ch;
-  }
-
+  *nchanges = ch;
   return ERROR_SUCCESS;
 }
 
