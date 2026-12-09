@@ -45,7 +45,7 @@ bool rsdt_find_signature(struct RSDT *rsdt, const char *signature, void **out) {
       if (!table) {
         return false;
       }
-      PTR_ASSIGN(out, table);
+      ASSIGN_PTR(out, table);
       return true;
     }
   }
