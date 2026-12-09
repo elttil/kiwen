@@ -27,8 +27,6 @@ struct mmu_heap_held {
   bool live;
 };
 
-// Forward-declared so mmu_lookup_pte() below can use it; defined with
-// mmu_heap_lock itself.
 static struct mmu_heap_held mmu_heap_lock_acquire(void);
 static void mmu_heap_lock_release(struct mmu_heap_held *heap);
 
@@ -164,15 +162,12 @@ static u64 *get_page(const struct mmu_heap_held *heap, void *src, void **next) {
 
 extern struct PML4T PML4T;
 
-// extern void *Realm64;
-// extern void *_kernel_start;
 extern void *_kernel_end;
 
 #define KERNEL_VIRTUAL_BASE ((vaddr_t)0xFFFFFF8000000000ULL)
 
-// First address of the canonical hole. Everything below it is both
-// canonical and, being well below KERNEL_VMA, user space - so one bound
-// check rejects non-canonical garbage and kernel addresses at once.
+// First address of the canonical hole: one bound rejects non-canonical and
+// kernel addresses at once.
 #define MMU_USER_SPACE_LIMIT ((vaddr_t)0x0000800000000000ULL)
 
 // Raw PTE value for `address` in the calling task's active address space,
@@ -210,10 +205,8 @@ static bool user_write_resolvable(u64 pte) {
   return (pte & MMU_FLAG_USER) && !(pte & (MMU_FLAG_RW | MMU_FLAG_SHARED));
 }
 
-// Whether [ptr, ptr+length) lies entirely below the canonical hole. A
-// bound check only: says nothing about whether any of it is mapped, so it
-// answers for an address about to be allocated as well as one about to be
-// read.
+// Whether [ptr, ptr+length) lies entirely below the canonical hole; says
+// nothing about whether it is mapped.
 bool mmu_is_user_range(const void *ptr, u64 length) {
   if (0 == length) {
     return true;
@@ -267,11 +260,8 @@ static bool mmu_user_range_accessible(const void *ptr, u64 length, bool write) {
   return true;
 }
 
-// Same walk as mmu_user_range_accessible, minus the user-space bound and
-// MMU_FLAG_USER checks, for kernel code about to dereference a pointer it
-// does not fully trust. A page-table lookup, not an access, so it is safe
-// to call on the pointer itself. The kernel's own structures are never
-// user-accessible, hence no MMU_FLAG_USER requirement.
+// A page-table lookup, not an access, so it is safe on a pointer the kernel
+// does not trust.
 bool mmu_kernel_pointer_mapped(const void *ptr, size_t length) {
   if (0 == length) {
     return true;
@@ -305,27 +295,14 @@ WARN_UNUSED err_t mmu_commit_user_range(const void *ptr, u64 length) {
 
 static struct mmu_directory orig_active_directory;
 
-// The one lock for every path that walks or mutates the shared kernel
-// page tables, plus the heap_end/pt_meta bookkeeping that decides where
-// in them to walk. Both sides must be under the same lock: pt_ensure()
-// publishes a fresh page table with two separate non-atomic writes
-// (physical[idx], then pdpt/pdt/pt[idx]), and get_page()'s read path can
-// otherwise observe the first without the second and follow a null
-// pointer.
-//
-// Reentrant because the heap_end/pt_meta call graph is intentionally
-// recursive on one core
-// (safe_allocation -> pt_meta_grow -> mmu_map_frames -> safe_allocation).
-// Tracks owner core and depth, so a different core blocks for real while
-// same-core nesting passes through.
+// Guards every walk or change of the kernel-half page tables, and heap_end and
+// pt_meta: pt_ensure() publishes a table with two non-atomic writes.
+// Reentrant on one core: safe_allocation -> pt_meta_grow -> safe_allocation.
 static lock_t mmu_heap_lock;
 static volatile int mmu_heap_lock_owner = -1;
 static volatile int mmu_heap_lock_depth = 0;
-// Whether the outermost acquire found interrupts enabled, and so should
-// turn them back on when depth returns to 0. irq_handler() reaches
-// this lock with IF=0 (the ISR prologue clis and relies on iretq's flag
-// restore), and an unconditional sti on release would re-enable
-// interrupts mid-ISR, before EOI.
+// irq_handler() takes this lock with IF=0, so a release must not sti unless
+// the outermost acquire found interrupts enabled.
 static volatile bool mmu_heap_lock_restore_if = false;
 
 static inline bool flags_interrupts_enabled(void) {
@@ -334,11 +311,8 @@ static inline bool flags_interrupts_enabled(void) {
   return 0 != (flags & (1ull << 9));
 }
 
-// The owner check and the acquire-plus-record must be atomic with respect
-// to this core's own interrupts, not just to other cores. An interrupt
-// landing between lock_acquire() and the write to mmu_heap_lock_owner
-// can run a handler that calls back in, read a stale owner, and
-// lock_acquire() a raw spinlock this core already holds.
+// Interrupts masked before the owner check: a handler between lock_acquire()
+// and the owner write would spin on the lock this core holds.
 static struct mmu_heap_held mmu_heap_lock_acquire(void) {
   bool was_enabled = flags_interrupts_enabled();
   interrupts_disable();
@@ -473,12 +447,8 @@ static bool virtual_to_physical(const struct mmu_heap_held *heap, void *address,
 
 static void *heap_end;
 
-// Address space handed out wholesale to a subsystem that subdivides it
-// itself - kheap's region and pt_meta's. The pages inside one are unmapped
-// until it carves them, so the page tables read free and
-// mmu_is_region_free() would hand the same range to an unrelated caller. GUARD
-// cannot express this: map_page() takes a GUARD page as occupied too, so the
-// owner could not map into its own reservation.
+// Address space a subsystem subdivides itself. Its pages read free in the
+// page tables until carved, so only this keeps them from other callers.
 #define MMU_MAX_VA_RESERVATIONS 32
 static struct {
   vaddr_t base;
@@ -741,8 +711,8 @@ static bool user_range_place(const struct mmu_user_held *writer, size_t length,
       }
     }
     vaddr_t fit;
-    bool found =
-        first_fit(&walk, from, base + MMU_USER_RANGE_SIZE, aligned, &fit);
+    bool found = first_fit(&walk, from, base + MMU_USER_RANGE_SIZE, aligned,
+                           &fit);
     if (!found) {
       found = first_fit(&walk, base, from + aligned, aligned, &fit);
     }
@@ -765,6 +735,7 @@ static void *mmu_find_free_virtual_region(const struct mmu_heap_held *heap,
     if (mmu_is_region_free(heap, (void *)((vaddr_t)heap_end + offset),
                            length)) {
       void *r = (void *)((vaddr_t)heap_end + offset);
+      // Only a one-page search moves heap_end: it skips no free page.
       if (PAGE_SIZE == length) {
         heap_end = (void *)((vaddr_t)heap_end + offset + length);
       }
@@ -840,10 +811,6 @@ void *mmu_map_frames(paddr_t src, size_t length, u64 flags) {
   return r;
 }
 
-// Frees the struct PT owning `address` if that PT no longer maps
-// anything, dropping the parent PDT's reference to it first.
-// Defined with the pool it belongs to, below. Returns a table's frames to
-// the frame bitmap and its address range to the pool's free list.
 static void pt_meta_release(void *table, size_t size);
 
 // `heap` is NULL for the user half, which no hold, guard window or temp slot
@@ -1053,8 +1020,8 @@ u64 mmu_unmap_frames_batched(void *src, u64 length, bool free_frames,
     if (!page) {
       continue;
     }
-    // Not `frame != 0`: an unbacked MMU_FLAG_FAKE_ALLOCATION page is
-    // PRESENT with the fake allocation frame, and a guard page is neither.
+    // An unbacked page is PRESENT with the fake allocation frame; a guard page
+    // is not PRESENT.
     u16 flags = *page & 0xFFF;
     if (!(flags & (MMU_FLAG_PRESENT | MMU_FLAG_GUARD))) {
       continue;
@@ -1138,16 +1105,7 @@ static bool guardpage_claim(const struct mmu_heap_held *heap, void *page) {
 }
 
 void mmu_free_kernel_guardpage_allocation(void *ptr) {
-  // `s` already counts both guard pages, so the region to unmap is
-  // exactly [first guard page, first guard page + s). Adding PAGE_SIZE*2
-  // again would free past the trailing guard page into a neighbouring
-  // live allocation.
-  //
-  // `ptr` is the caller's pointer, deliberately not page-aligned: it sits
-  // inside the first data page, offset by the padding needed to butt the
-  // end of the data up against the trailing guard page. Subtracting one
-  // PAGE_SIZE from it lands `padding` bytes short, so round down to the
-  // data region's own page first.
+  // `ptr` is padded into its first page so the data ends at the trailing guard.
   size_t s = mmu_get_kernel_guardpage_allocation_size(ptr);
   s += PAGE_SIZE * 2;
   vaddr_t p = (vaddr_t)ptr;
@@ -1446,16 +1404,6 @@ void mmu_zero_frames(const paddr_t *frames, u64 count) {
   zero_frames(frames, 0, count);
 }
 
-// Guards the check-then-allocate sequence below: picking a free address
-// and mapping it are two steps with nothing atomic tying them together,
-// and the frame allocator's lock only covers the physical bitmap. Two cores
-// both finding the same region free alias two allocations onto one range.
-//
-// Uses mmu_heap_lock rather than a lock of its own: freeing a guard-paged
-// region mutates the same shared page tables the heap_end/pt_meta side
-// does, so it needs exclusion against that side too, not just against
-// another allocate.
-
 static bool allocate_user_region(const struct mmu_user_held *writer,
                                  void *address, size_t length, u64 flags,
                                  struct object *alloc);
@@ -1464,8 +1412,7 @@ WARN_UNUSED err_t mmu_setup_user_random_region(void *address, size_t length,
                                                bool allocate, u64 flags,
                                                struct object *alloc,
                                                void **out) {
-  // TODO: Use the address as a suggestion as to where the region should
-  // be placed, for the NULL case the mapping will be truly random.
+  // TODO: place the region near `address` when one is given.
   (void)address;
   if (0 == length) {
     return ERROR_INVALID_ARGUMENT;
@@ -1582,36 +1529,19 @@ bool mmu_kernel_virtual_to_physical(void *address, paddr_t *out) {
   return mapped;
 }
 
-// Dedicated bump allocator for page-table metadata (PDPT/PDT/PT/PML4T),
-// deliberately not sharing heap_end with the rest of this file.
-//
-// pt_ensure() calls safe_allocation() to create a new table, and is
-// itself called from inside map_page()
-// to bootstrap an address some outer caller is mid-way through mapping.
-// Sharing heap_end means the inner search finds the outer call's
-// not-yet-present target still free, takes it, and has to bootstrap that
-// in turn - unbounded recursion.
-//
-// Seeded from static BSS, so the first allocations need no bootstrap at
-// all, and grown preemptively: the headroom check happens before this
-// call's request is carved out, leaving enough margin in the current pool
-// to cover the growth batch's own bootstrap. Growing reactively, once a
-// request already cannot be satisfied, is the recursive shape above.
+// Bump allocator for page tables. Not on heap_end: map_page() reaches it
+// mid-way through mapping a heap_end address, which a nested search would take.
+// Grown before it runs out, so a growth's own tables fit in what is left.
 #define PT_META_SEED_SIZE (256 * 1024)
 static u8 pt_meta_seed[PT_META_SEED_SIZE] __attribute__((aligned(PAGE_SIZE)));
 
 #define PT_META_GROWTH_SIZE (64 * 1024)
-// Headroom kept in the *current* pool to cover a growth batch's own
-// PDPT/PDT/PT bootstrap (at most one of each: 8KiB + 8KiB + 4KiB), not a
-// floor on a fresh pool's size. Must stay comfortably below
-// PT_META_GROWTH_SIZE, or every allocation after a growth triggers
-// another.
+// Covers a growth batch's own PDPT + PDT + PT (8KiB + 8KiB + 4KiB). Must stay
+// well below PT_META_GROWTH_SIZE, or every allocation after a growth grows.
 #define PT_META_SAFETY_MARGIN (24 * 1024)
 
-// Batches are virtually contiguous but not physically. Safe because every
-// allocation here is a page-aligned multiple of PAGE_SIZE and the
-// hardware only reads the first PAGE_SIZE of a PT/PDT/PDPT/PML4T; the
-// rest is software pointers reached through the virtual mapping.
+// Batches are not physically contiguous: the hardware reads only the first
+// page of a table.
 static void *pt_meta_virtual = NULL;
 static size_t pt_meta_used = 0;
 static size_t pt_meta_size = 0;
@@ -1619,30 +1549,15 @@ static size_t pt_meta_size = 0;
 // Frames the pool holds now, free slots and the seed included.
 static size_t pt_meta_held_bytes = 0;
 
-// Set for the duration of a growth batch, so a nested safe_allocation()
-// (from inside pt_meta_grow()'s own mmu_map_frames(), bootstrapping the
-// growth target) knows not to grow a second time. pt_meta_used/
-// pt_meta_size are not updated until pt_meta_grow() returns, so a nested
-// call would otherwise see the same "running low" state and compound.
-// It trusts PT_META_SAFETY_MARGIN instead.
+// A safe_allocation() nested in pt_meta_grow() trusts PT_META_SAFETY_MARGIN
+// rather than growing again.
 static bool pt_meta_growing = false;
 
-// Private virtual range for growth batches, sharing no mutable state with
-// heap_end. pt_meta_growing only stops a nested call from *growing*; it
-// does nothing about that nested call's own mmu_map_frames() finding the
-// same heap_end-relative address an outer, still-in-progress
-// mmu_map_frames() has not finished claiming. mmu_heap_lock cannot close
-// that one either, being reentrant for the same core - only not sharing
-// heap_end can. 64MB of pure address space, with no physical memory
-// behind it until something maps into it.
 #define PT_META_REGION_BASE ((void *)0xffffff9000000000ULL)
 #define PT_META_REGION_BYTES ((size_t)64 << 20)
 static void *pt_meta_region_next = PT_META_REGION_BASE;
 
-// Whether `p` is inside a committed growth batch, and so backed by frames
-// this pool obtained from frame_alloc(). Everything before the first batch
-// came out of pt_meta_seed, a static array in the kernel's .bss, whose
-// frames belong to the kernel image and must never reach the frame bitmap.
+// pt_meta_seed's frames are the kernel image's and never reach the bitmap.
 static bool pt_meta_owns(const void *p) {
   return (vaddr_t)p >= (vaddr_t)PT_META_REGION_BASE &&
          (vaddr_t)p < (vaddr_t)pt_meta_region_next;
@@ -1691,15 +1606,8 @@ static void pte_write(volatile u64 *pte, u64 value) {
   sa_assert_check(n <= 512);
 }
 
-// Released slots, by size class - one page for a PT, two for everything
-// else. A slot keeps its frames while it is here, so its translation never
-// changes and pt_meta_reuse() hands both back together.
-//
-// Fixed capacity: a full ring gives up its oldest slot's frames, and the
-// slot moves to pt_meta_unbacked.
-//
-// Oldest first: the oldest slot is the likeliest to pass
-// tlb_retired_everywhere().
+// Released slots, oldest first, by size class: one page for a PT, two for the
+// rest. A slot keeps its frames here; a full ring unbacks its oldest.
 #define PT_META_FREE_CAP 2048
 struct pt_meta_free_ring {
   void *slot[PT_META_FREE_CAP];
@@ -1720,9 +1628,7 @@ static struct pt_meta_free_ring *pt_meta_free_list(size_t pages) {
   return NULL;
 }
 
-// Writes the PTEs directly rather than going through mmu_unmap_frames(),
-// which would run the reclaim cascade on the pool's own address range and
-// re-enter safe_allocation().
+// Not mmu_unmap_frames(): its table reclaim would re-enter safe_allocation().
 static void pt_meta_slot_unmap(const struct mmu_heap_held *heap, void *slot,
                                size_t pages) {
   for (size_t i = 0; i < pages; i++) {
@@ -1799,14 +1705,8 @@ static void *pt_meta_reback(const struct mmu_heap_held *heap, size_t pages) {
   return NULL;
 }
 
-// Returns a table to the pool, frames and all. Another core may still hold
-// a cached paging-structure entry pointing at this frame as a table, so
-// neither the frame nor the slot goes to anything else until every core
-// has flushed since (tlb_retired_everywhere()).
-//
-// A full ring gives up its oldest entry's frames to make room and keeps its
-// address in pt_meta_unbacked. pt_meta_seed slots never reach the frame
-// bitmap: their frames belong to the kernel image.
+// Another core may still cache a paging-structure entry naming this table,
+// so neither frame nor slot is reused until tlb_retired_everywhere().
 static void pt_meta_release(void *table, size_t size) {
   size_t pages = align_up_int(size, PAGE_SIZE) / PAGE_SIZE;
   struct pt_meta_free_ring *ring = pt_meta_free_list(pages);
@@ -1854,9 +1754,6 @@ static void *pt_meta_reuse(const struct mmu_heap_held *heap, size_t pages) {
   return slot;
 }
 
-// Adds one more PT_META_GROWTH_SIZE batch. Pulled out of
-// safe_allocation() so mmu_pt_meta_prewarm() below can call it
-// directly.
 static bool pt_meta_grow(const struct mmu_heap_held *heap) {
   sa_assert_check(heap->live);
   void *new_virtual = pt_meta_region_next;
@@ -1897,17 +1794,6 @@ static bool pt_meta_grow(const struct mmu_heap_held *heap) {
   return true;
 }
 
-// Forces `batches` worth of growth now, from an isolated context (see
-// mmu_init(), which calls this before any task exists and before anything
-// else has called safe_allocation). This is the preemptive half: growing
-// on first demand instead puts a new batch's recursive bootstrap on the
-// call stack of whatever unrelated caller happened to find the pool low.
-//
-// The one place a failed pt_meta_grow() still halts, and the only one where
-// that is the right answer: this runs from mmu_init() on an almost empty
-// machine, and a kernel that cannot build its first page tables has nothing
-// to return an error to. Every later growth is propagated - see
-// safe_allocation().
 static void mmu_pt_meta_prewarm(int batches) {
   struct mmu_heap_held heap = mmu_heap_lock_acquire();
   for (int i = 0; i < batches; i++) {
@@ -1926,9 +1812,7 @@ u64 mmu_pt_meta_held_bytes(void) {
 static void *safe_allocation(size_t length, paddr_t *physical) {
   struct mmu_heap_held heap = mmu_heap_lock_acquire();
 
-  // PAGE_SIZE, not 16: each allocation must start on a frame boundary
-  // so the physical address handed to the hardware is the frame's own.
-  // Every caller already asks for a multiple of PAGE_SIZE.
+  // A table's physical address must be its frame's own.
   length = align_up_int(length, PAGE_SIZE);
 
   // A released slot before a fresh one, so the pool stops growing once it
@@ -1967,10 +1851,7 @@ static void *safe_allocation(size_t length, paddr_t *physical) {
     }
   }
 
-  // Either there was room, the block above just grew, or this call is
-  // nested inside that growth and is trusting PT_META_SAFETY_MARGIN. If
-  // this fires the margin was too small for one nested call - widen it,
-  // rather than letting a nested call grow and recurse.
+  // Fires when PT_META_SAFETY_MARGIN is too small for a nested call.
   sa_assert_check(pt_meta_size - pt_meta_used >= length);
 
   void *r = (void *)((vaddr_t)pt_meta_virtual + pt_meta_used);
@@ -2152,13 +2033,9 @@ static bool break_shared_frame(const struct mmu_user_held *user, void *address,
   paddr_t frame = entry & ~(u64)0xFFF;
   if (!frame_is_shared(frame)) {
     if (frame_owner_move(frame, alloc)) {
-      // An invlpg isn't needed here as the frame stays the same and only
-      // gains write permission: a stale read-only entry can at most cause a
-      // spurious fault, which the re-walk resolves.
-      // This case is explicitly mentioned at Chapter 5, Section 5.5:
-      // "Use of Cached Entries When Reporting a Page Fault Exception"
-      // AMD64 Architecture Programmer's Manual
-      // Volume 2: System Programming
+      // No invlpg: a stale read-only entry only faults again, which the
+      // re-walk resolves (AMD64 APM vol. 2, 5.5 "Use of Cached Entries When
+      // Reporting a Page Fault Exception").
       assert_not_writable_fake(entry | MMU_FLAG_RW);
       *pte = entry | MMU_FLAG_RW;
       return true;
@@ -2233,8 +2110,7 @@ static bool check_fake_allocation(void *address, struct object *user_alloc) {
 
   paddr_t new_frame;
   if (!frame_alloc(&new_frame, 1, user_alloc)) {
-    // The fault stays unhandled, which page_fault() turns into SIGNAL_SEGV:
-    // the limit refusing a program its next page is the policy working.
+    // The fault stays unhandled, which page_fault() turns into SIGNAL_SEGV.
     user_write_unlock(&user);
     return false;
   }
@@ -2451,14 +2327,8 @@ bool mmu_allocate_region(void *address, size_t length, u64 flags,
   return ok;
 }
 
-// Static BSS, not allocated: this runs before kmalloc_init(), and the
-// kernel image is already mapped through PML4 index 511, which every
-// address space shares - so it is reachable no matter whose directory
-// this core happens to be on.
-//
-// The BSP only. It outlives boot as pid 0's kernel stack (task_init(),
-// kernel/task.c); an AP keeps the ap_stacks[] entry its trampoline
-// gave it until its first task_switch() and never needs a second one.
+// Static: this runs before kmalloc_init(). The BSP only; it becomes pid 0's
+// kernel stack.
 static u8 bsp_boot_stack[KERNEL_STACK_SIZE] __attribute__((aligned(PAGE_SIZE)));
 
 vaddr_t mmu_bsp_boot_stack_top(void) {
@@ -2613,7 +2483,6 @@ void mmu_fork_abort(struct mmu_directory *child) {
   mmu_free_directory(child);
 }
 
-// TODO: Put this in a header
 void set_cr3(paddr_t cr3);
 
 void mmu_lazy_set_directory(struct mmu_directory *directory) {
@@ -2636,17 +2505,7 @@ struct mmu_directory *mmu_get_active_directory(void) {
 }
 
 void mmu_enable_write_protection(void);
-// An AP shares pid 0's directory until its first task_switch(). It has
-// no use for one of its own: the only thing it touches is PML4 index
-// 511, which every directory aliases by pointer anyway, and it is
-// already running high-half on its ap_stacks[] entry (smp.c) by the
-// time it gets here.
-//
-// cr3 is already orig_active_directory - enable_core() captured the
-// BSP's own into trampoline_cr3 - so this only publishes the software
-// record mmu_get_active_directory() reads. CR0.WP is the part that
-// genuinely has to happen per core: without it a supervisor write to
-// a read-only page does not fault, and one to an unbacked or shared user
+// CR0.WP is per core: without it a ring-0 write to an unbacked or shared user
 // page lands in a frame other mappings read.
 void mmu_init_new_core(void) {
   mmu_set_directory(&orig_active_directory);
@@ -2746,16 +2605,12 @@ void mmu_init(paddr_t multiboot_header) {
   release_boot_map(multiboot_header, image_end);
   frame_mark_used((paddr_t)&PML4T, (paddr_t)&PML4T + PAGE_SIZE);
 
-  // FIXME: Shitty hack
   heap = mmu_heap_lock_acquire();
   for (size_t i = 0; i < 20; i++) {
     allocate_next_pt(&heap, (u8 *)heap_end + 0x1000 * 1024 * i);
   }
   mmu_heap_lock_release(&heap);
 
-  // Here for the same reason as the loop above: the frame bitmap is
-  // accurate and nothing else can be on this call stack yet. See
-  // mmu_pt_meta_prewarm().
   mmu_pt_meta_prewarm(4);
   temp_init();
 

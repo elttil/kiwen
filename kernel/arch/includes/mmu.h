@@ -56,13 +56,8 @@ static inline u64 mmu_prot_flags(int prot) {
 
 #define PAGE_SIZE 0x1000
 
-// Frames `size` bytes needs, or false when align_up_int() above would wrap
-// - which it does for every non-aligned size in the last page of the
-// address space. A size that cannot be expressed in frames has to be
-// refused rather than rounded down: the wrap gives 0, a clamp to one frame
-// hides it, and the caller is handed an object that claims to own 2^64
-// bytes backed by one page. Zero is the one size that legitimately rounds
-// up to a page.
+// Frames `size` bytes needs; false when align_up_int() above would wrap. Zero
+// bytes is one frame.
 static inline bool mmu_frames_for_bytes(u64 size, u64 *out_frames) {
   if (size > ((u64)-1) - (PAGE_SIZE - 1)) {
     return false;
@@ -122,9 +117,7 @@ void *mmu_map_frame_array_to_region(const paddr_t *frames, u64 count,
                                     void *virtual, u64 flags);
 void mmu_zero_frames(const paddr_t *frames, u64 count);
 void mmu_update_stack(void (*function)(void));
-// The BSP's boot stack top, which becomes pid 0's kernel stack. An AP
-// has no equivalent: it stays on the ap_stacks[] entry (smp.c) its
-// trampoline gave it until its first task_switch().
+// The BSP's boot stack top, which becomes pid 0's kernel stack.
 vaddr_t mmu_bsp_boot_stack_top(void);
 // An address space with the kernel half and an empty user half.
 struct mmu_directory *mmu_directory_create(struct object *alloc);
@@ -210,12 +203,8 @@ void *mmu_map_frames_to_region(paddr_t src, size_t length, void *virtual,
 // fault.
 bool mmu_check_fake_allocation(void *address);
 void *mmu_alloc_kernel_with_guardpage(size_t length, struct object *alloc);
-// Picks `length` of kernel address space at random, aligned to
-// `alignment`, and takes it out of circulation so nothing else is handed
-// it, for a caller that subdivides the range itself (see kheap.c). The
-// pages stay unmapped until that caller maps them, which it does through
-// mmu_allocate_region() - a path that does not consult
-// mmu_is_region_free(), so a reservation blocks everyone but its owner.
+// `length` of kernel address space at random, aligned to `alignment`, that
+// nothing else is handed: the caller maps into it with mmu_allocate_region().
 WARN_UNUSED void *mmu_reserve_random_virtual(size_t length, size_t alignment);
 
 size_t mmu_get_kernel_guardpage_allocation_size(void *ptr);
