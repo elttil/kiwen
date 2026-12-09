@@ -15,9 +15,9 @@
 #include <usage.h>
 
 // Per core, touched only by that core with interrupts masked.
-static u64 core_stamp_us[USAGE_MAX_CORES];
-static u64 core_busy_us[USAGE_MAX_CORES];
-static u64 core_idle_us[USAGE_MAX_CORES];
+static u64 core_stamp_us[MAX_CORES];
+static u64 core_busy_us[MAX_CORES];
+static u64 core_idle_us[MAX_CORES];
 
 static u64 usage_advance(u8 core) {
   u64 now = timer_get_us();
@@ -31,9 +31,6 @@ static u64 usage_advance(u8 core) {
 
 void usage_charge(struct task *t) {
   u8 core = core_id_get();
-  if (core >= USAGE_MAX_CORES) {
-    return;
-  }
   u64 elapsed = usage_advance(core);
   if (t) {
     atomic_fetch_add_u64(&t->process->cpu_us, elapsed);
@@ -43,9 +40,6 @@ void usage_charge(struct task *t) {
 
 void usage_idle_end(void) {
   u8 core = core_id_get();
-  if (core >= USAGE_MAX_CORES) {
-    return;
-  }
   core_idle_us[core] += usage_advance(core);
 }
 
