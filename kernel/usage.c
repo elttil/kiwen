@@ -167,9 +167,6 @@ WARN_UNUSED err_t usage_process_pid(int od, struct ubuf out_pid) {
 // so no copy to user memory runs under the scheduler's lock.
 WARN_UNUSED err_t usage_process_snapshot(int od, struct ubuf buf, u64 capacity,
                                          struct ubuf out_total, int alloc_od) {
-  if (capacity > USAGE_SNAPSHOT_MAX) {
-    return ERROR_INVALID_ARGUMENT;
-  }
   struct object *obj;
   GET_OD(od, &obj);
   if (OBJECT_TYPE_PROCESS != obj->type) {

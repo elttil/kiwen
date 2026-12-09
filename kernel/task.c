@@ -552,9 +552,6 @@ WARN_UNUSED err_t task_ipc_call(int od, struct ubuf buffer, struct ubuf ods,
   struct object *obj;
   GET_OD(od, &obj);
 
-  if (od_count >= IPC_MAX_ODS) {
-    return ERROR_IPC_MESSAGE_TOO_LARGE;
-  }
   int numbers[IPC_MAX_ODS];
   TRY(copyin(numbers, ods, od_count * sizeof(int)));
   struct object *objects[IPC_MAX_ODS];
