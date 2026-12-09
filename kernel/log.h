@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2022-2026 Anton Kling <anton@kling.gg>
+#ifndef LOG_H
+#define LOG_H
 #include <stdbool.h>
 #include <stddef.h>
 #include <typedefs.h>
@@ -17,3 +19,4 @@ void dump_backtrace(u32 max_frames);
 void log_enable_screen(bool error);
 void log_disable_screen(void);
 void log_print(const char *s, size_t length);
+#endif // LOG_H

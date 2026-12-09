@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
+#ifndef TIMER_H
+#define TIMER_H
 #include <multiboot2.h>
 #include <object.h>
 #include <sv.h>
@@ -16,3 +18,4 @@ u64 timer_get_user_facing_ns(void);
 u64 timer_get_tsc_mhz(void);
 // The TSC and local APIC bus rates a hypervisor publishes, in kHz.
 bool timer_hypervisor_khz(u32 *out_tsc_khz, u32 *out_apic_bus_khz);
+#endif // TIMER_H

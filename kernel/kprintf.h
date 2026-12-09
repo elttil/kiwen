@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
+#ifndef KPRINTF_H
+#define KPRINTF_H
 #include <sb.h>
 #include <stdarg.h>
 
@@ -16,3 +18,4 @@ int vksbprintf(struct sb *ctx, const char *format, va_list ap)
     __attribute__((format(printf, 2, 0)));
 int ksbprintf(struct sb *ctx, const char *format, ...)
     __attribute__((format(printf, 2, 3)));
+#endif // KPRINTF_H

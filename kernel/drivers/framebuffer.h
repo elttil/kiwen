@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
+#ifndef DRIVERS_FRAMEBUFFER_H
+#define DRIVERS_FRAMEBUFFER_H
 #include <multiboot2.h>
 #include <object.h>
 #include <stdbool.h>
@@ -22,3 +24,4 @@ WARN_UNUSED err_t framebuffer_mmap(struct object *obj, void *addr,
                                    size_t length, int prot, int flags,
                                    size_t offset, size_t *out_mapped,
                                    void **out);
+#endif // DRIVERS_FRAMEBUFFER_H
