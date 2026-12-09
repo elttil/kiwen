@@ -98,9 +98,6 @@ WARN_UNUSED static err_t irq_enable_line(u8 vector, u8 ioapic_id, u8 pin,
   v->pin = pin;
   list_object_init(&v->listeners);
   if (!list_object_add(&v->listeners, &kernel_allocator, obj, NULL)) {
-    // enabled back to false, or this line is left claimed with no
-    // listener and no handler installed: the next subscriber would take
-    // the branch above and never reach handler_install() either.
     list_object_free(&v->listeners);
     v->enabled = false;
     lock_release(&irq_vectors_lock);
@@ -214,15 +211,8 @@ WARN_UNUSED err_t irq_msi_subscribe(u8 vector, struct object *alloc,
   return ERROR_SUCCESS;
 }
 
-// Clears the pending flag, unmasks a line, and drops obj->ready.can_read
-// so kpoll() blocks again until the next real interrupt.
-//
-// This object's ready.can_read is cleared whether or not this call is the
-// one that finds has_interrupt still true. irq_handler() sets every
-// listener's ready.can_read, so clearing only on the ack that wins the EOI
-// race leaves the loser permanently ready. Per-object "do I have an
-// unacknowledged wake" and per-line "has anyone EOI'd the hardware" are
-// different questions.
+// Clears this object's can_read even when another subscriber's ack already
+// took has_interrupt: irq_handler() set it on every listener.
 WARN_UNUSED err_t irq_ack(struct object *obj) {
   if (OBJECT_TYPE_IRQ != obj->type) {
     return ERROR_INVALID_ARGUMENT;
