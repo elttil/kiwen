@@ -19,7 +19,7 @@ static bool writer_held(struct rwlock *l) {
 
 void rwlock_init(struct rwlock *l) {
   l->readers = 0;
-  lock_release(&l->writer);
+  lock_init(&l->writer);
 }
 
 // The increment and the writer check, against the writer's lock and its
