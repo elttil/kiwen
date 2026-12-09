@@ -41,25 +41,18 @@ static void pic_remap(u8 offset) {
   a1 = inb(MASTER_PIC_DATA_PORT);
   a2 = inb(SLAVE_PIC_DATA_PORT);
 
-  // Send ICW1 and tell the PIC that we will issue a ICW4
-  // Since there is no ICW1_SINGLE sent to indicate it is cascaded
-  // it means we will issue a ICW3.
   outb(MASTER_PIC_COMMAND_PORT, ICW1_INIT | ICW1_ICW4);
   io_wait();
   outb(SLAVE_PIC_COMMAND_PORT, ICW1_INIT | ICW1_ICW4);
   io_wait();
 
-  // As a part of ICW2 this sends the offsets(the position to put IRQ0) of the
-  // vector tables.
   outb(MASTER_PIC_DATA_PORT, offset);
   io_wait();
   outb(SLAVE_PIC_DATA_PORT, (u8)(offset + 0x8));
   io_wait();
 
-  // This tells the master on which lines it is having slaves
   outb(MASTER_PIC_DATA_PORT, 4);
   io_wait();
-  // This tells the slave the cascading identity.
   outb(SLAVE_PIC_DATA_PORT, 2);
   io_wait();
 
@@ -137,16 +130,11 @@ static void load_idt(void *idt_addr) {
   asm_load_idt(&idt_reg);
 }
 
-// A double fault with a not-present gate is architecturally a triple
-// fault - an immediate CPU reset that wipes every register. Hence a
-// handler at all, and hence a panic rather than an attempted resume:
-// anything that reaches here has already lost too much state to guess at
-// a resume point from.
+// Without a handler a double fault is a triple fault: a CPU reset.
 static void double_fault(struct cpu_status *r) {
   panic("double fault at ip %lx, error code %lx", r->iret_rip, r->error_code);
 }
 
-// 00000000001158e8
 void interrupt_stub(void);
 
 void (*isr_list[])(void) = {
@@ -184,11 +172,7 @@ void (*isr_list[])(void) = {
 interrupt_handler list_of_handlers[256];
 
 void interrupt_dispatch(struct cpu_status *r) {
-  // A panic is already running, on this core or another. There is
-  // nothing useful left to do here, and carrying on would interleave
-  // this core's output with the dump or block it on a lock this core
-  // holds. NMI is exempt: that is the panic's own core-stop, and
-  // nmi_fault() wants to count itself before halting.
+  // NMI is exempt: it is the panic's own core-stop.
   if (panic_in_progress() && 0x02 != r->vector_number) {
     panic_halt_forever();
   }
@@ -201,11 +185,6 @@ void interrupt_dispatch(struct cpu_status *r) {
     kprintf("[NOTE] Interrupt(0x%lx) called but has no interrupt handler\n",
             r->vector_number);
     if (r->vector_number >= 0x20) {
-      // Hardware IRQ range (pic_remap(0x20) in idt_init()). The local
-      // APIC still has to be acked even though nothing serviced the
-      // device, or it never considers this vector done - and a
-      // level-triggered PCI interrupt whose device-side source is also
-      // never cleared then re-arrives forever, starving every task.
       apic_eoi();
     }
     return;
@@ -222,16 +201,9 @@ void interrupt_dispatch(struct cpu_status *r) {
 
   handler(r);
 
-  // Only for a frame that was in ring 3: a kernel-mode frame means
-  // this core was already inside the kernel when the interrupt landed,
-  // so the task may hold locks and have half-finished state live - the
-  // same reason delivery on the syscall path waits until
-  // syscall_dispatch() has returned. This is also what makes a signal
-  // reach a task spinning in userland that never makes a syscall.
-  //
-  // Hardware vectors only. The exception range delivers its own
-  // signal, synchronously, from the fault handler itself.
-  if (0x08 != r->iret_cs && r->vector_number >= 0x20) {
+  // Not in kernel mode, where the task may hold locks; not for exceptions,
+  // whose handlers deliver their own signal.
+  if (GDT_KERNEL_CODE_SELECTOR != r->iret_cs && r->vector_number >= 0x20) {
     task_take_kill_request();
     task_take_signal_interrupt(r);
   }
@@ -343,7 +315,6 @@ static void page_fault(struct cpu_status *r) {
   }
 
   fault_begin(r);
-  (void)r;
   kprintf("Page Fault\n");
   kprintf("CR2: %lx\n", cr2);
   struct mmu_guardpage_info guard;
@@ -380,8 +351,6 @@ static void page_fault(struct cpu_status *r) {
 
   kprintf("Instructions at IP(%lx):\n", r->iret_rip);
   u8 *p = (u8 *)r->iret_rip;
-  // Guard this the same way dump_backtrace() below already guards its
-  // own stk/stk->rbp walk
   if (mmu_kernel_pointer_mapped(p, 0x20)) {
     for (size_t i = 0; i < 0x20; i++) {
       kprintf("%02x ", p[i]);
@@ -416,7 +385,6 @@ static void opcode_fault(struct cpu_status *r) {
   }
 
   fault_begin(r);
-  (void)r;
   kprintf("Invalid opcode\n");
   kprintf("Processor: %d\n", core_id_get());
   kprintf("IP: %lx\n", r->iret_rip);
@@ -447,7 +415,6 @@ static void div_fault(struct cpu_status *r) {
   }
 
   fault_begin(r);
-  (void)r;
   kprintf("Division by zero\n");
   kprintf("Processor: %d\n", core_id_get());
   kprintf("IP: %lx\n", r->iret_rip);
@@ -467,7 +434,6 @@ static void div_fault(struct cpu_status *r) {
 
 static void ac_fault(struct cpu_status *r) {
   fault_begin(r);
-  (void)r;
   kprintf("Alignment Check\n");
   kprintf("Processor: %d\n", core_id_get());
   kprintf("IP: %lx\n", r->iret_rip);
@@ -496,7 +462,6 @@ static void gpt_fault(struct cpu_status *r) {
   }
 
   fault_begin(r);
-  (void)r;
   kprintf("General Protection Fault\n");
   kprintf("Processor: %d\n", core_id_get());
   kprintf("Vec: %lx\n", r->vector_number);
@@ -537,15 +502,7 @@ static void gpt_fault(struct cpu_status *r) {
   fault_finish(r);
 }
 
-// The other end of panic()'s core-stop (apic_send_nmi_all_but_self()).
-// Deliberately the whole handler: no EOI (NMI does not go through the
-// APIC's in-service mechanism), no lock, no kprintf - another core may be
-// mid-line inside the serial driver, and anything lock-shaped here
-// deadlocks in the one situation that cannot afford it.
-//
-// Not an unconditional halt: a real machine can send an NMI for a watchdog
-// or a parity error, and stopping a core for one of those would be a
-// self-inflicted outage.
+// No lock or kprintf once a panic runs: the panicking core may hold them.
 static void nmi_fault(struct cpu_status *r) {
   if (!panic_in_progress()) {
     kprintf("[NOTE] NMI on core %d, ip %lx - ignored\n", core_id_get(),
@@ -617,36 +574,22 @@ void idt_init(void) {
     handler_install(0x06, opcode_fault, 0);
     handler_install(0x11, ac_fault, 0);
     handler_install(0x08, double_fault, 0);
-    // The one sender is panic()'s core-stop, and it arrives when the
-    // current stack may be exactly what is broken - so IST4, set up in
-    // gdt_init() alongside #DF/#GP/#PF's own three.
     handler_install(0x02, nmi_fault, 0);
-    // Everything else in the exception range, so that a fault with no
-    // handler of its own ends the task rather than the core - see
-    // exception_fault(). 0x02 (#NMI), 0x08 (#DF, right above) and
-    // 0x12 (#MC) are left out on purpose.
+    // Not #NMI, #DF or #MC: none is the running task's fault.
     static const u8 generic_exceptions[] = {0x01, 0x04, 0x05, 0x07, 0x09,
                                             0x0A, 0x0B, 0x0C, 0x0F, 0x10,
                                             0x13, 0x14, 0x15};
     for (size_t i = 0; i < sizeof(generic_exceptions); i++) {
       handler_install(generic_exceptions[i], exception_fault, 0);
     }
-    // int3 is a software interrupt, so unlike every exception above it the
-    // CPU does check the gate's DPL against CPL: at 0, a ring-3 int3
-    // raises #GP instead of reaching vector 3. Vector 1 stays at 0 - #DB
-    // comes from the trap flag or a debug register, neither of which is an
-    // INT or consults the DPL.
+    // The CPU checks a software interrupt's gate DPL: at 0, a ring-3 int3
+    // raises #GP instead.
     handler_install(0x03, exception_fault, 3);
-    // IST1-4, set up in gdt_init(). #GP and #PF get their own slots rather
-    // than sharing #DF's, so each can report its own faulting context:
-    // letting a cascade bottom out at #DF loses the original stack
-    // contents, and sometimes the trap frame itself.
+    // IST1-4, set up in gdt_init()
     idt[0x02].ist = 4;
     idt[0x08].ist = 1;
     idt[0x0D].ist = 2;
     idt[0x0E].ist = 3;
-
-    //    interrupts_enable();
   }
   idt_has_init = true;
 

@@ -11,7 +11,6 @@ struct cpu_status {
   u64 rdx;
   u64 rsi;
   u64 rdi;
-  //  u64 rsp;
   u64 rbp;
   u64 r8;
   u64 r9;
