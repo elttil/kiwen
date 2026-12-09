@@ -348,9 +348,6 @@ static u64 object_deadline_from(u64 remaining) {
 WARN_UNUSED err_t object_ipc_send(struct object *obj, struct ubuf buffer,
                                   struct object *const *objects,
                                   u32 object_count, size_t *rc, u64 *timeout) {
-  if (!obj) {
-    return ERROR_INVALID_OD;
-  }
   if (OBJECT_TYPE_CHANNEL_WRITER != obj->type) {
     return ERROR_OD_HAS_NO_IPC_SEND;
   }
@@ -390,9 +387,6 @@ WARN_UNUSED err_t object_ipc_send(struct object *obj, struct ubuf buffer,
 WARN_UNUSED err_t object_ipc_recv(struct object *obj, struct ubuf buffer,
                                   size_t *rc, struct object **out_objects,
                                   u32 capacity, u32 *out_count, u64 *timeout) {
-  if (!obj) {
-    return ERROR_INVALID_OD;
-  }
   if (OBJECT_TYPE_CHANNEL_READER != obj->type) {
     return ERROR_OD_HAS_NO_IPC_RECV;
   }
@@ -440,9 +434,6 @@ WARN_UNUSED err_t object_ipc_recv(struct object *obj, struct ubuf buffer,
 WARN_UNUSED err_t object_mmap(struct object *obj, void *addr, size_t length,
                               int prot, int flags, size_t offset,
                               size_t *out_mapped, void **out) {
-  if (!obj) {
-    return ERROR_INVALID_OD;
-  }
   err_t err;
   switch (obj->type) {
   case OBJECT_TYPE_DMA:
