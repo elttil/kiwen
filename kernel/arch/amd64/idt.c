@@ -378,18 +378,14 @@ static void page_fault(struct cpu_status *r) {
 
   kprintf("CR3: %lx\n", mmu_get_active_directory()->physical);
 
-  // Temporary diagnostic
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < MAX_CORES; i++) {
     struct mmu_directory *d = kernel_threads[i].active_directory;
     if (d) {
       kprintf("core%d active_directory=%p physical=%lx\n", i, (void *)d,
               d->physical);
-    } else {
-      kprintf("core%d active_directory=NULL\n", i);
     }
   }
 
-  // Temporary diagnostic
   task_debug_dump_cores();
 
   dump_backtrace(300);
