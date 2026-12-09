@@ -193,14 +193,11 @@ static void task_claim(struct task *task) {
   task->last_used_tick = apic_global_tick;
 }
 
-// Temporary diagnostic
 void task_debug_dump_cores(void) {
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < MAX_CORES; i++) {
     struct task *t = kernel_threads[i].current_task;
     if (t) {
       kprintf("core%d current_task tid=%lu in_use=%d\n", i, t->tid, t->in_use);
-    } else {
-      kprintf("core%d current_task=NULL\n", i);
     }
   }
 }
