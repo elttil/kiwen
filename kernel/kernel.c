@@ -60,8 +60,11 @@ static WARN_UNUSED err_t mount_append(struct sb *mounts, const char *path,
                                       int od) {
   size_t start = mounts->length;
   int written = ksbprintf(mounts, "%s=%d", path, od);
-  if (mounts->length - start != (size_t)written ||
-      !sb_append_char(mounts, '\0')) {
+  if (mounts->length - start != (size_t)written) {
+    mounts->length = start;
+    return ERROR_BUFFER_TOO_SMALL;
+  }
+  if (!sb_append_char(mounts, '\0')) {
     mounts->length = start;
     return ERROR_BUFFER_TOO_SMALL;
   }
@@ -284,8 +287,10 @@ static void kmain2(void) {
 
   pci_scan();
   iommu_init(tags);
-  if (!acpi_routing_init(tags, &kernel_allocator) && !have_mptable) {
-    panic("no PCI interrupt routing: neither ACPI _PRT nor an MP table");
+  if (!acpi_routing_init(tags, &kernel_allocator)) {
+    if (!have_mptable) {
+      panic("no PCI interrupt routing: neither ACPI _PRT nor an MP table");
+    }
   }
 
   tlb_core_online();
