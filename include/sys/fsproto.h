@@ -8,6 +8,7 @@ extern "C" {
 #include <dirent.h>
 #include <error.h>
 #include <stddef.h>
+#include <syscalls.h>
 #include <typedefs.h>
 
 // The protocol every filesystem-like service speaks over a channel. OPEN's
@@ -103,6 +104,7 @@ struct fs_buf_entry {
   u64 buffer_offset;
   u64 length;
 };
+_Static_assert(24 == sizeof(struct fs_buf_entry), "fs_buf_entry is ABI");
 
 // One GETDENT record: a struct dirent cut after its name's NUL, padded so the
 // next record's d_off is aligned.
@@ -123,7 +125,8 @@ struct fs_buf_entry {
 
 struct fs_request {
   u64 request_id; // chosen by the client, echoed in the reply
-  int op;
+  i32 op;
+  u32 reserved;
   u64 handle; // READ/WRITE/CLOSE: which handle to operate on.
   u64 arg;    // OPEN: flags. READ: requested length. WRITE: data length.
   u64 offset; // READ/WRITE: byte offset into the resource, or
@@ -135,10 +138,16 @@ struct fs_request {
     u64 buffer_offset;      // READ_BUF, WRITE_BUF
   };
 };
+_Static_assert(40 == offsetof(struct fs_request, path), "fs_request is ABI");
+_Static_assert(40 + FS_DATA_MAX == sizeof(struct fs_request),
+               "fs_request is ABI");
+_Static_assert(sizeof(struct fs_request) <= IPC_MAX_MSG_SIZE,
+               "one fs_request is one message");
 
 struct fs_reply {
   u64 request_id;
   err_t status;
+  u32 reserved;
   u64 handle;           // OPEN: handle assigned for the logical path.
   u64 length;           // READ: bytes returned. WRITE: bytes written.
                         // GETDENT: bytes of records.
@@ -146,6 +155,10 @@ struct fs_reply {
                         // data[], which that op leaves unused.
   u8 data[FS_DATA_MAX]; // READ: inline payload. GETDENT: dirent records.
 };
+_Static_assert(32 == offsetof(struct fs_reply, data), "fs_reply is ABI");
+_Static_assert(32 + FS_DATA_MAX == sizeof(struct fs_reply), "fs_reply is ABI");
+_Static_assert(sizeof(struct fs_reply) <= IPC_MAX_MSG_SIZE,
+               "one fs_reply is one message");
 
 // The bytes before path[]/data[]: a message is this plus the bytes of the
 // union it uses, so a receiver accepts any length from this up.
