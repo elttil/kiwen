@@ -187,49 +187,6 @@ extern "C" {
 //
 // `addr` is only ever compared against this task's existing mappings, never
 // dereferenced, so no mmu_verify_user_pointer() is needed at the boundary.
-// Mints an allocator derived from an existing one: the authority a memory
-// allocation draws on, carrying a bounded amount. Not gated, and
-// deliberately so - a derived allocator can only name what its parent still
-// has, and minting a reserved one is itself an allocation charged to the
-// minter.
-// A RESERVED allocator holds its frames: the mint takes one contiguous
-// run out of the frame allocator and hands out of that run afterwards, so
-// a draw against it cannot fail until the run itself is exhausted.
-// BEST_EFFORT draws from whatever is left machine-wide. The tier is not a
-// privilege: minting a reserved allocator is itself an allocation, charged
-// to the minter and able to fail.
-enum alloc_tier {
-  ALLOC_TIER_BEST_EFFORT = 0,
-  ALLOC_TIER_RESERVED,
-};
-
-// The most frames one reserve may hold. Bounds both the bitmap the object
-// carries (one bit per frame, so 2KB here) and the run the mint has to
-// find contiguously, which is the part that gets harder the later a
-// reserve is minted.
-#define ALLOC_MAX_RESERVE_FRAMES ((u64)16384)
-
-// A limit of this value is "no limit", which is what the root allocator
-// carries, and only init's does.
-#define ALLOC_NO_LIMIT ((u64)-1)
-
-// The most address space one call may reserve, whatever its allocator
-// allows. A time bound rather than a
-// memory bound: mmap costs ~859us/MiB with mmu_heap_lock held for most of
-// it, which puts this at ~220ms in ring 0. The largest legitimate single
-// reservation in the tree is fontd's 11.6MB glyph atlas.
-#define ALLOC_MAX_RESERVATION ((u64)256 << 20)
-
-// Every syscall that allocates takes the allocator that pays, as an
-// allocator od and nothing else, and there is no value meaning "none". A
-// channel records who funded it but cannot be spent as that allocator.
-
-#define SYS_ALLOC_MINT 62
-// Narrows an allocator in place: each limit becomes the lower of its
-// current value and the argument (ALLOC_NO_LIMIT keeps it). Refused below
-// what is already spent.
-// Every holder of the object sees the change.
-#define SYS_ALLOC_REDUCE 63
 #define SYS_MUNMAP 53
 // 54 retired: was SYS_IO_PORT_OPEN_RANGE. SYS_PCI_OPEN_BAR mints a port
 // range over an I/O BAR.
@@ -276,7 +233,50 @@ enum alloc_tier {
 // poisoned return slot, so a dispatch that returns instead of calling
 // this faults rather than running on.
 #define SYS_SIGRETURN 61
-#define SYS_ADJTIME 170
+
+// Mints an allocator derived from an existing one: the authority a memory
+// allocation draws on, carrying a bounded amount. Not gated, and
+// deliberately so - a derived allocator can only name what its parent still
+// has, and minting a reserved one is itself an allocation charged to the
+// minter.
+// A RESERVED allocator holds its frames: the mint takes one contiguous
+// run out of the frame allocator and hands out of that run afterwards, so
+// a draw against it cannot fail until the run itself is exhausted.
+// BEST_EFFORT draws from whatever is left machine-wide. The tier is not a
+// privilege: minting a reserved allocator is itself an allocation, charged
+// to the minter and able to fail.
+enum alloc_tier {
+  ALLOC_TIER_BEST_EFFORT = 0,
+  ALLOC_TIER_RESERVED,
+};
+
+// The most frames one reserve may hold. Bounds both the bitmap the object
+// carries (one bit per frame, so 2KB here) and the run the mint has to
+// find contiguously, which is the part that gets harder the later a
+// reserve is minted.
+#define ALLOC_MAX_RESERVE_FRAMES ((u64)16384)
+
+// A limit of this value is "no limit", which is what the root allocator
+// carries, and only init's does.
+#define ALLOC_NO_LIMIT ((u64)-1)
+
+// The most address space one call may reserve, whatever its allocator
+// allows. A time bound rather than a
+// memory bound: mmap costs ~859us/MiB with mmu_heap_lock held for most of
+// it, which puts this at ~220ms in ring 0. The largest legitimate single
+// reservation in the tree is fontd's 11.6MB glyph atlas.
+#define ALLOC_MAX_RESERVATION ((u64)256 << 20)
+
+// Every syscall that allocates takes the allocator that pays, as an
+// allocator od and nothing else, and there is no value meaning "none". A
+// channel records who funded it but cannot be spent as that allocator.
+
+#define SYS_ALLOC_MINT 62
+// Narrows an allocator in place: each limit becomes the lower of its
+// current value and the argument (ALLOC_NO_LIMIT keeps it). Refused below
+// what is already spent.
+// Every holder of the object sees the change.
+#define SYS_ALLOC_REDUCE 63
 
 // Record layouts for these are in sys/usage.h.
 //
@@ -437,6 +437,7 @@ enum alloc_tier {
 // SYS_GROUP_SELF(int *out_od, allocator): the caller's own group, or
 // ERROR_NO_GROUP.
 #define SYS_GROUP_SELF 106
+#define SYS_ADJTIME 170
 
 // Signal numbers are the POSIX ones; userland/libc/include/signal.h is
 // the authority for the names. The kernel only needs the bound and the
