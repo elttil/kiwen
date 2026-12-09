@@ -296,14 +296,18 @@ static bool table_init(const struct unit *u, struct table *t, bool last,
   }
   u64 *entries =
       mmu_map_frames(physical, PAGE_SIZE, MMU_FLAG_RW | MMU_FLAG_PRESENT);
-  struct table **children =
-      last ? NULL : kcalloc_from(alloc, 512, sizeof(*children));
-  if (!entries || (!last && !children)) {
-    if (entries) {
-      mmu_unmap_frames(entries, PAGE_SIZE, false);
-    }
+  if (!entries) {
     mmu_dma_free(physical, PAGE_SIZE);
     return false;
+  }
+  struct table **children = NULL;
+  if (!last) {
+    children = kcalloc_from(alloc, 512, sizeof(*children));
+    if (!children) {
+      mmu_unmap_frames(entries, PAGE_SIZE, false);
+      mmu_dma_free(physical, PAGE_SIZE);
+      return false;
+    }
   }
   publish(u, entries, PAGE_SIZE);
   t->entries = entries;
