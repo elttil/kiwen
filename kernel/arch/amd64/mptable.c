@@ -74,7 +74,7 @@ static struct mp_floating_pointer *mp_scan(paddr_t start, size_t length) {
     struct mp_floating_pointer *p = (struct mp_floating_pointer *)(area + i);
     if (0 == memcmp(p->signature, "_MP_", 4) && 0 != p->length &&
         i + p->length * 16 <= length &&
-        rsdp_checksum((u8 *)p, p->length * 16)) {
+        acpi_checksum((u8 *)p, p->length * 16)) {
       return p;
     }
   }
@@ -117,7 +117,7 @@ static struct mp_config_table *mp_map_config(paddr_t physical) {
   }
   h = mmu_map_frames(physical, (physical & 0xFFF) + length, MMU_FLAG_PRESENT);
   if (!h || 0 != memcmp(h->signature, "PCMP", 4) ||
-      !rsdp_checksum((u8 *)h, length)) {
+      !acpi_checksum((u8 *)h, length)) {
     return NULL;
   }
   return h;

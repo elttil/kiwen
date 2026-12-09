@@ -69,7 +69,7 @@ struct RSDP_t {
 // Maps the whole table, its length read from its own header.
 void *acpi_map_table(paddr_t physical);
 bool rsdt_find_signature(struct RSDT *rsdt, const char *signature, void **out);
-bool rsdp_checksum(u8 *src, size_t size);
+bool acpi_checksum(u8 *src, size_t size);
 struct multiboot_tag;
 // From the multiboot ACPI tag, else from a scan of the BIOS areas.
 bool acpi_find_rsdp(struct multiboot_tag *tags, paddr_t *out);

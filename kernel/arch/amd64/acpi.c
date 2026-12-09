@@ -53,7 +53,7 @@ bool rsdt_find_signature(struct RSDT *rsdt, const char *signature, void **out) {
   return false;
 }
 
-bool rsdp_checksum(u8 *src, size_t size) {
+bool acpi_checksum(u8 *src, size_t size) {
   u8 r = 0;
   for (size_t i = 0; i < size; i++, src++) {
     r += *src;
@@ -81,7 +81,7 @@ static bool rsdp_from_tags(struct multiboot_tag *tags, paddr_t *out) {
     }
   }
   if (!found || found->size < sizeof(*found) + sizeof(struct RSDP_t) ||
-      !rsdp_checksum(found->rsdp, sizeof(struct RSDP_t))) {
+      !acpi_checksum(found->rsdp, sizeof(struct RSDP_t))) {
     return false;
   }
   size_t length = found->size - sizeof(*found);
@@ -102,7 +102,7 @@ static bool rsdp_scan(paddr_t start, size_t length, paddr_t *out) {
   bool found = false;
   for (size_t i = 0; i + sizeof(struct RSDP_t) <= length; i += 16) {
     if (0 == memcmp(area + i, "RSD PTR ", 8) &&
-        rsdp_checksum(area + i, sizeof(struct RSDP_t))) {
+        acpi_checksum(area + i, sizeof(struct RSDP_t))) {
       *out = start + i;
       found = true;
       break;
@@ -155,7 +155,7 @@ bool acpi_find_table(struct multiboot_tag *tags, const char *signature,
   if (!rsdt) {
     return false;
   }
-  if (!rsdp_checksum((u8 *)rsdt, rsdt->h.Length)) {
+  if (!acpi_checksum((u8 *)rsdt, rsdt->h.Length)) {
     klog(LOG_WARN, "ACPI: RSDT at 0x%lx fails its checksum", rsdt_physical);
     return false;
   }
