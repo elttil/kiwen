@@ -207,7 +207,7 @@ static void init_task(void *arg) {
 }
 
 static void kmain2(void) {
-  sa_assert_check(kmalloc_init());
+  kmalloc_init();
 
   for (struct multiboot_tag *tag = tags; tag->type != MULTIBOOT_TAG_TYPE_END;
        tag = (struct multiboot_tag *)((multiboot_uint8_t *)tag +

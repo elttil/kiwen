@@ -21,7 +21,7 @@ void *kcalloc_from(struct object *alloc, size_t nelem, size_t elsize);
 void *krecalloc_from(struct object *alloc, void *ptr, size_t nelem,
                      size_t elsize);
 void kfree(const void *p);
-int kmalloc_init(void);
+void kmalloc_init(void);
 // Allocation-failure injection - see kmalloc.c. kmalloc_fault_at is the
 // ordinal to refuse, zero for none; kmalloc_ordinal_get() is how many
 // allocations have been made, which is the range a sweep picks from.

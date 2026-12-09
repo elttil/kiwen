@@ -21,11 +21,10 @@ static inline bool is_multiplication_safe(size_t a, size_t b) {
   return true;
 }
 
-int kmalloc_init(void) {
+void kmalloc_init(void) {
   // TODO: This should not be here, but is required for virtual memory
   // initialization (so it really really shouldn't be here).
   ksbrk(0x1000, &kernel_allocator);
-  return 1;
 }
 
 // Fault injection for the allocation-failure paths, which no boot
