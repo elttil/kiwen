@@ -773,34 +773,52 @@ static void *mmu_find_free_virtual_region(const struct mmu_heap_held *heap,
   }
 }
 
+static u64 map_frames_entry(u64 i, const paddr_t *frames, paddr_t run,
+                            u64 flags) {
+  paddr_t frame = frames ? frames[i] : run + i * PAGE_SIZE;
+  return (frame & ~(u64)0xFFF) | flags | MMU_FLAG_PRESENT;
+}
+
+static bool map_user_frames(const struct mmu_user_held *writer, void *virtual,
+                            u64 count, const paddr_t *frames, paddr_t run,
+                            u64 flags) {
+  for (u64 i = 0; i < count; i++) {
+    void *page = (void *)((vaddr_t)virtual + i * PAGE_SIZE);
+    if (!user_map_page(writer, page, map_frames_entry(i, frames, run, flags))) {
+      mmu_unmap_frames(virtual, i * PAGE_SIZE, false);
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool map_kernel_frames(const struct mmu_heap_held *heap, void *virtual,
+                              u64 count, const paddr_t *frames, paddr_t run,
+                              u64 flags) {
+  for (u64 i = 0; i < count; i++) {
+    void *page = (void *)((vaddr_t)virtual + i * PAGE_SIZE);
+    if (!map_page(heap, page, map_frames_entry(i, frames, run, flags))) {
+      mmu_unmap_frames(virtual, i * PAGE_SIZE, false);
+      return false;
+    }
+  }
+  return true;
+}
+
 // Maps `count` pages at `virtual`: frames[i], or the run from `run` when
 // `frames` is NULL. False when a page table could not be allocated. The
 // frames belong to the caller, so the unwind unmaps without freeing.
 static bool map_frames(void *virtual, u64 count, const paddr_t *frames,
                        paddr_t run, u64 flags) {
   struct mmu_user_held writer;
-  bool user = user_write_lock_range(virtual, count * PAGE_SIZE, &writer);
-  struct mmu_heap_held heap = {0};
-  if (!user) {
-    heap = mmu_heap_lock_acquire();
-  }
-  bool ok = true;
-  for (u64 i = 0; i < count; i++) {
-    paddr_t frame = frames ? frames[i] : run + i * PAGE_SIZE;
-    u64 entry = (frame & ~(u64)0xFFF) | flags | MMU_FLAG_PRESENT;
-    void *page = (void *)((vaddr_t)virtual + i * PAGE_SIZE);
-    if (!(user ? user_map_page(&writer, page, entry)
-               : map_page(&heap, page, entry))) {
-      mmu_unmap_frames(virtual, i * PAGE_SIZE, false);
-      ok = false;
-      break;
-    }
-  }
-  if (user) {
+  if (user_write_lock_range(virtual, count * PAGE_SIZE, &writer)) {
+    bool ok = map_user_frames(&writer, virtual, count, frames, run, flags);
     user_write_unlock(&writer);
-  } else {
-    mmu_heap_lock_release(&heap);
+    return ok;
   }
+  struct mmu_heap_held heap = mmu_heap_lock_acquire();
+  bool ok = map_kernel_frames(&heap, virtual, count, frames, run, flags);
+  mmu_heap_lock_release(&heap);
   return ok;
 }
 
@@ -1438,9 +1456,9 @@ void mmu_zero_frames(const paddr_t *frames, u64 count) {
 // does, so it needs exclusion against that side too, not just against
 // another allocate.
 
-static bool allocate_region(const struct mmu_heap_held *heap,
-                            const struct mmu_user_held *writer, void *address,
-                            size_t length, u64 flags, struct object *alloc);
+static bool allocate_user_region(const struct mmu_user_held *writer,
+                                 void *address, size_t length, u64 flags,
+                                 struct object *alloc);
 
 WARN_UNUSED err_t mmu_setup_user_random_region(void *address, size_t length,
                                                bool allocate, u64 flags,
@@ -1475,8 +1493,8 @@ WARN_UNUSED err_t mmu_setup_user_random_region(void *address, size_t length,
     return ERROR_NO_MEMORY;
   }
   if (allocate) {
-    if (!allocate_region(NULL, &writer, (void *)candidate, length, flags,
-                         alloc)) {
+    if (!allocate_user_region(&writer, (void *)candidate, length, flags,
+                              alloc)) {
       user_write_unlock(&writer);
       return ERROR_NO_MEMORY;
     }
@@ -1511,18 +1529,19 @@ WARN_UNUSED err_t mmu_setup_user_fixed_region(void *address, size_t length,
   end = align_up_int(end, PAGE_SIZE);
 
   struct mmu_user_held writer = user_write_lock();
-  err_t rc = ERROR_SUCCESS;
   if (!user_region_free(&writer, address, end - start)) {
-    rc = ERROR_MMAP_INVALID_MAP;
-  } else if (allocate) {
-    if (allocate_region(NULL, &writer, address, length, flags, alloc)) {
-      flush_tlb();
-    } else {
-      rc = ERROR_NO_MEMORY;
+    user_write_unlock(&writer);
+    return ERROR_MMAP_INVALID_MAP;
+  }
+  if (allocate) {
+    if (!allocate_user_region(&writer, address, length, flags, alloc)) {
+      user_write_unlock(&writer);
+      return ERROR_NO_MEMORY;
     }
+    flush_tlb();
   }
   user_write_unlock(&writer);
-  return rc;
+  return ERROR_SUCCESS;
 }
 
 void *ksbrk(size_t length, struct object *alloc) {
@@ -2354,16 +2373,10 @@ static bool user_map_page(const struct mmu_user_held *writer, void *address,
   return true;
 }
 
-// Under `heap` for the kernel half, `writer` for the user half; the other is
-// NULL.
-static bool allocate_region(const struct mmu_heap_held *heap,
-                            const struct mmu_user_held *writer, void *address,
-                            size_t length, u64 flags, struct object *alloc) {
-  if (0 == length) {
-    return true;
-  }
+static bool allocate_user_region(const struct mmu_user_held *writer,
+                                 void *address, size_t length, u64 flags,
+                                 struct object *alloc) {
   sa_assert_check(0 == (vaddr_t)address % PAGE_SIZE);
-
   if (flags & MMU_FLAG_FAKE_ALLOCATION) {
     // Only a ring-3 fault backs a page.
     sa_assert_check(flags & MMU_FLAG_USER);
@@ -2372,8 +2385,7 @@ static bool allocate_region(const struct mmu_heap_held *heap,
       u64 entry = fake_allocation_frame | (flags & MMU_FLAG_USER) |
                   MMU_FLAG_FAKE_ALLOCATION | MMU_FLAG_PRESENT;
       void *page = (void *)((vaddr_t)address + i);
-      if (!(writer ? user_map_page(writer, page, entry)
-                   : map_page(heap, page, entry))) {
+      if (!user_map_page(writer, page, entry)) {
         mmu_unmap_frames(address, i, true);
         return false;
       }
@@ -2382,24 +2394,39 @@ static bool allocate_region(const struct mmu_heap_held *heap,
     return true;
   }
 
-  // Round up: the loop below runs once per PAGE_SIZE chunk and so covers
-  // a partial final page, which integer division here would not reserve a
-  // frame for. One frame at a time rather than one contiguous run - the
-  // region is mapped page by page, and a long run fails to fragmentation
-  // long before memory is exhausted. Callers needing physical contiguity
-  // use mmu_dma_alloc().
+  // One frame at a time: a long contiguous run fails to fragmentation.
   for (size_t i = 0x0; i < length; i += PAGE_SIZE) {
     paddr_t frame;
     if (!frame_alloc(&frame, 1, alloc)) {
       mmu_unmap_frames(address, i, true);
       return false;
     }
-    u64 entry = frame | flags | MMU_FLAG_PRESENT;
     void *page = (void *)((vaddr_t)address + i);
-    if (!(writer ? user_map_page(writer, page, entry)
-                 : map_page(heap, page, entry))) {
-      // This frame is charged but reached no PTE, so mmu_unmap_frames()
-      // below cannot find it - give it back by hand.
+    if (!user_map_page(writer, page, frame | flags | MMU_FLAG_PRESENT)) {
+      // Charged but in no PTE, so mmu_unmap_frames() cannot find it.
+      frame_free(frame);
+      mmu_unmap_frames(address, i, true);
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool allocate_kernel_region(const struct mmu_heap_held *heap,
+                                   void *address, size_t length, u64 flags,
+                                   struct object *alloc) {
+  sa_assert_check(0 == (vaddr_t)address % PAGE_SIZE);
+  // Only a ring-3 fault backs a page.
+  sa_assert_check(!(flags & MMU_FLAG_FAKE_ALLOCATION));
+  for (size_t i = 0x0; i < length; i += PAGE_SIZE) {
+    paddr_t frame;
+    if (!frame_alloc(&frame, 1, alloc)) {
+      mmu_unmap_frames(address, i, true);
+      return false;
+    }
+    void *page = (void *)((vaddr_t)address + i);
+    if (!map_page(heap, page, frame | flags | MMU_FLAG_PRESENT)) {
+      // Charged but in no PTE, so mmu_unmap_frames() cannot find it.
       frame_free(frame);
       mmu_unmap_frames(address, i, true);
       return false;
@@ -2414,12 +2441,12 @@ bool mmu_allocate_region(void *address, size_t length, u64 flags,
                          struct object *alloc) {
   struct mmu_user_held writer;
   if (user_write_lock_range(address, length, &writer)) {
-    bool ok = allocate_region(NULL, &writer, address, length, flags, alloc);
+    bool ok = allocate_user_region(&writer, address, length, flags, alloc);
     user_write_unlock(&writer);
     return ok;
   }
   struct mmu_heap_held heap = mmu_heap_lock_acquire();
-  bool ok = allocate_region(&heap, NULL, address, length, flags, alloc);
+  bool ok = allocate_kernel_region(&heap, address, length, flags, alloc);
   mmu_heap_lock_release(&heap);
   return ok;
 }
