@@ -54,8 +54,7 @@ int exec_mem_sandboxed_from_shm(int shm, size_t length, char *const argv[],
   }
   // Read before the table goes: the image belongs to the process about to
   // run, so it is charged to the allocator that process will hold.
-  allocator = __sandbox_table_allocator(resolved.table, resolved.count);
-  if (SA_NO_ALLOCATOR == allocator) {
+  if (!__sandbox_table_allocator(resolved.table, resolved.count, &allocator)) {
     error = error_to_errno(ERROR_NO_ALLOCATOR);
     goto abandon;
   }

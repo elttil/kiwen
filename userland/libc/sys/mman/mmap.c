@@ -14,7 +14,7 @@ err_t sa_mmap_from(int allocator, void *addr, size_t length, int prot,
                       (u64)out, allocator, 0, 0);
 }
 
-static int g_default_allocator = SA_NO_ALLOCATOR;
+static int g_default_allocator = -1;
 
 int sa_default_allocator(void) {
   return g_default_allocator;
@@ -29,7 +29,7 @@ void __default_allocator_replace(int old_od, int new_od) {
 // Matched exactly, not by mount_table_resolve(): its longest-prefix match
 // would hand back a "/" mount as the allocator.
 void sa_adopt_default_allocator(void) {
-  g_default_allocator = SA_NO_ALLOCATOR;
+  g_default_allocator = -1;
   for (size_t i = 0; i < mount_table_count(); i++) {
     const struct mount_entry *e = mount_table_entry_at(i);
     if (e && 0 == strcmp(e->prefix, "/mem/self")) {

@@ -68,7 +68,7 @@ int sandbox_add_mount(struct sandbox *sandbox, const char *prefix, int fd,
 int sandbox_keep_mount(struct sandbox *sandbox, const char *prefix);
 
 // Names the caller's allocator at "/mem/self" so sandbox_enter() keeps
-// charging it; a no-op without one. Not for exec: a child's allocator is
+// charging it. Not for exec: a child's allocator is
 // derived from its spawner's, never the spawner's own.
 int sandbox_keep_allocator(struct sandbox *sandbox);
 
@@ -92,9 +92,10 @@ int sandbox_revoke(struct sandbox *sandbox, const char *dest);
 // returns, an in-flight request's reply channel included.
 int sandbox_enter(const struct sandbox *sandbox);
 
-// libc internal: the allocator a resolved table names at "/mem/self", or
-// SA_NO_ALLOCATOR. The sandboxed execs charge the child's image to it.
-int __sandbox_table_allocator(const struct mount_entry *table, size_t count);
+// libc internal: the allocator a resolved table names at "/mem/self", false
+// if it names none. The sandboxed execs charge the child's image to it.
+bool __sandbox_table_allocator(const struct mount_entry *table, size_t count,
+                               int *out_allocator);
 
 // libc internal: sandbox_enter() and the sandboxed exec functions share
 // the step that opens a sandbox's deferred binds.

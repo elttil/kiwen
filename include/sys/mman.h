@@ -28,10 +28,6 @@ extern "C" {
 #define MAP_FIXED_LIMIT 0xF000000000ULL
 
 #ifndef KERNEL
-// What sa_default_allocator() answers in a process holding no allocator:
-// no od has this number, so every call naming it is refused.
-#define SA_NO_ALLOCATOR ((int)-1)
-
 // Charges the mapping's address space to `allocator`, an allocator
 // capability, and fails if that would exceed its limit.
 err_t sa_mmap_from(int allocator, void *addr, size_t length, int prot,
@@ -45,7 +41,7 @@ err_t sa_mmap(void *addr, size_t length, int prot, int flags, int od,
 void *mmap(void *addr, size_t length, int prot, int flags, int od,
            size_t offset);
 // Sets the allocator sa_mmap() charges by default from "/mem/self" in the
-// current mount table, to SA_NO_ALLOCATOR if the table does not name one.
+// current mount table, to -1 if the table does not name one.
 // Every entry into a new namespace (exec, sandbox_enter()) calls this.
 void sa_adopt_default_allocator(void);
 // What sa_mmap() and the exec wrappers charge against when no allocator is

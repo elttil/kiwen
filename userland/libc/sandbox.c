@@ -140,13 +140,15 @@ int sandbox_add_mount(struct sandbox *sandbox, const char *prefix, int fd,
   return sandbox_keep_od(sandbox, fd);
 }
 
-int __sandbox_table_allocator(const struct mount_entry *table, size_t count) {
+bool __sandbox_table_allocator(const struct mount_entry *table, size_t count,
+                               int *out_allocator) {
   for (size_t i = 0; i < count; i++) {
     if (0 == strcmp(table[i].prefix, "/mem/self")) {
-      return table[i].fd;
+      *out_allocator = table[i].fd;
+      return true;
     }
   }
-  return SA_NO_ALLOCATOR;
+  return false;
 }
 
 int sandbox_keep_mount(struct sandbox *sandbox, const char *prefix) {
@@ -161,11 +163,8 @@ int sandbox_keep_mount(struct sandbox *sandbox, const char *prefix) {
 }
 
 int sandbox_keep_allocator(struct sandbox *sandbox) {
-  int allocator = sa_default_allocator();
-  if (SA_NO_ALLOCATOR == allocator) {
-    return 0;
-  }
-  return sandbox_add_mount(sandbox, "/mem/self", allocator, O_RDWR);
+  return sandbox_add_mount(sandbox, "/mem/self", sa_default_allocator(),
+                           O_RDWR);
 }
 
 int sandbox_bind(struct sandbox *sandbox, const char *source, const char *dest,
