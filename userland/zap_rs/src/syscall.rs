@@ -32,6 +32,7 @@ const TIMEOUT_DEFAULT_SEC: i64 = -1;
 /// Interrupted for a signal handler; the timeout cell holds the remainder, so re-issue verbatim.
 /// err_t values are positional in include/error.h's enum: an entry added before one shifts it.
 const ERROR_RESTART: i32 = 42;
+const ERROR_NO_ALLOCATOR: i32 = 43;
 const SYS_KPOLL_CREATE: u64 = 47;
 const SYS_IPC_CONTROL: u64 = 51;
 
@@ -142,18 +143,20 @@ unsafe fn syscall9(
 }
 
 /// Looked up per call, not cached: a cached od goes stale once anything rebinds "/mem/self".
-fn default_allocator() -> u64 {
-    std::os::salsola::mount_table().default_allocator()
+fn default_allocator() -> std::io::Result<u64> {
+    std::os::salsola::mount_table()
+        .default_allocator()
+        .ok_or_else(|| std::io::Error::from_raw_os_error(ERROR_NO_ALLOCATOR))
 }
 
 pub fn kpoll_create() -> std::io::Result<i32> {
     let mut out_od: i32 = 0;
-    // A 0 allocator would be read as od 0, stdin.
+    let allocator = default_allocator()?;
     let status = unsafe {
         syscall5(
             SYS_KPOLL_CREATE,
             &mut out_od as *mut i32 as u64,
-            default_allocator(),
+            allocator,
             0,
             0,
             0,
@@ -211,13 +214,13 @@ pub fn close(od: i32) -> std::io::Result<()> {
 pub fn channel() -> std::io::Result<(i32, i32)> {
     let mut reader: i32 = 0;
     let mut writer: i32 = 0;
+    let allocator = default_allocator()?;
     let status = unsafe {
         syscall5(
             SYS_CHANNEL,
             &mut reader as *mut i32 as u64,
             &mut writer as *mut i32 as u64,
-            // A channel naming no allocator is refused.
-            default_allocator(),
+            allocator,
             0,
             0,
         ) as i32
@@ -261,9 +264,10 @@ pub fn ipc_recv(od: i32, buf: &mut [u8]) -> std::io::Result<(usize, Option<i32>)
     let mut recv_od: i32 = 0;
     let mut recv_count: u64 = 0;
     let mut timeout = Timespec { tv_sec: TIMEOUT_DEFAULT_SEC, tv_nsec: 0 };
+    // Pays for the od table to hold the attached od.
+    let allocator = default_allocator()?;
     let status = loop {
         let status = unsafe {
-            // Pays for the od table to hold the attached od.
             syscall9(
                 SYS_IPC_RECV,
                 od as u64,
@@ -274,7 +278,7 @@ pub fn ipc_recv(od: i32, buf: &mut [u8]) -> std::io::Result<(usize, Option<i32>)
                 1,
                 &mut recv_count as *mut u64 as u64,
                 &mut timeout as *mut Timespec as u64,
-                default_allocator(),
+                allocator,
             ) as i32
         };
         if status != ERROR_RESTART {
