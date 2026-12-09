@@ -7,19 +7,8 @@
 extern "C" {
 #endif
 
-// The 8x8 bitmap font shared by every userland surface that draws
-// text: the terminal's grid, and wmx's window titles.
-//
-// Ported verbatim from kernel/fonts.c, which keeps its own copy - the
-// kernel builds against its own include path and has its own early-
-// boot console to serve, so merging the two would buy nothing. This
-// header exists because the *userland* side was about to have two
-// copies of the same 1KB table, which is where duplication stops being
-// cheaper than sharing.
-//
-// Row-major, one byte per row, LSB = leftmost pixel. Index by
-// `c & 0x7F`: only ASCII is covered, and an out-of-range byte would
-// otherwise read past the end.
+// Row-major, one byte per row, LSB = leftmost pixel. Index by `c & 0x7F`:
+// only ASCII is covered.
 static const unsigned char font8x8_basic[128][8] = {
     {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, // U+0000 (nul)
     {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, // U+0001
