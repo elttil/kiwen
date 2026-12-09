@@ -11,6 +11,8 @@ void asm_smap_disable(void);
 
 #define CPUID_EBX_SMAP (1 << 20)
 
+// TODO: nothing calls smap_init() or smap_set(), so CR4.SMAP is never set;
+// has_smap() also reads leaf 7 without checking the maximum leaf
 static bool has_smap(void) {
   struct cpuid_values values;
   cpuid(7, &values);
