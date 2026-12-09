@@ -5,6 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#include <stddef.h>
 #include <typedefs.h>
 
 // What the SYS_PCI_* calls exchange.
@@ -47,6 +48,7 @@ struct pci_bar_info {
   u8 flags;
   u8 reserved[6];
 };
+_Static_assert(16 == sizeof(struct pci_bar_info), "pci_bar_info is ABI");
 
 #define PCI_IRQ_NONE 0xFF
 
@@ -56,6 +58,7 @@ struct pci_msi_message {
   u32 data;
   u32 reserved;
 };
+_Static_assert(16 == sizeof(struct pci_msi_message), "pci_msi_message is ABI");
 
 struct pci_description {
   u16 vendor;
@@ -70,6 +73,9 @@ struct pci_description {
   u8 reserved[5];
   struct pci_bar_info bars[6];
 };
+_Static_assert(16 == offsetof(struct pci_description, bars),
+               "pci_description is ABI");
+_Static_assert(112 == sizeof(struct pci_description), "pci_description is ABI");
 
 struct pci_listing {
   u8 bus;
@@ -78,6 +84,9 @@ struct pci_listing {
   u8 reserved[5];
   struct pci_description description;
 };
+_Static_assert(8 == offsetof(struct pci_listing, description),
+               "pci_listing is ABI");
+_Static_assert(120 == sizeof(struct pci_listing), "pci_listing is ABI");
 
 #ifndef KERNEL
 #include <error.h>

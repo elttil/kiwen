@@ -27,6 +27,7 @@ struct image_request {
   u32 max_width;
   u32 max_height;
 };
+_Static_assert(24 == sizeof(struct image_request), "image_request is ABI");
 
 // The pixels are 0xAARRGGBB, `height` rows of `stride` bytes from offset
 // 0 of the out shm.
@@ -38,6 +39,7 @@ struct image_reply {
   u32 source_width;
   u32 source_height;
 };
+_Static_assert(24 == sizeof(struct image_reply), "image_reply is ABI");
 
 #ifdef __cplusplus
 }

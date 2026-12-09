@@ -26,10 +26,12 @@ enum {
 struct pipe_request {
   u32 op;
 };
+_Static_assert(4 == sizeof(struct pipe_request), "pipe_request is ABI");
 
 struct pipe_reply {
   err_t status;
 };
+_Static_assert(4 == sizeof(struct pipe_reply), "pipe_reply is ABI");
 
 #define PIPE_BUFFER_SIZE (64 * 1024)
 // Holds the one write that is waiting for room. At least FS_DATA_MAX.

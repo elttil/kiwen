@@ -5,6 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#include <stddef.h>
 #include <typedefs.h>
 
 // Rights on an OBJECT_TYPE_PROCESS handle. Fork and self handles carry
@@ -43,6 +44,10 @@ struct usage_process {
   u32 name_length;
   char name[USAGE_NAME_MAX]; // not NUL-terminated
 };
+_Static_assert(56 == offsetof(struct usage_process, state),
+               "usage_process is ABI");
+_Static_assert(64 + USAGE_NAME_MAX == sizeof(struct usage_process),
+               "usage_process is ABI");
 
 // SYS_SYSTEM_USAGE. A core's busy time is everything charged to a task
 // on it, the kernel's own time on that task's behalf included.
@@ -60,6 +65,10 @@ struct usage_system {
   u64 live_objects;
   u64 task_count;
 };
+_Static_assert(16 == offsetof(struct usage_system, core_busy_us),
+               "usage_system is ABI");
+_Static_assert(80 + 2 * 8 * USAGE_MAX_CORES == sizeof(struct usage_system),
+               "usage_system is ABI");
 
 // SYS_SYSTEM_LOG: `length` bytes copied, starting at console byte
 // `position`. A position later than asked for means older bytes are gone.
@@ -67,6 +76,7 @@ struct usage_log_span {
   u64 position;
   u64 length;
 };
+_Static_assert(16 == sizeof(struct usage_log_span), "usage_log_span is ABI");
 
 #ifndef KERNEL
 #include <error.h>

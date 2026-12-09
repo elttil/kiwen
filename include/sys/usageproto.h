@@ -27,6 +27,7 @@ struct usage_request {
   u32 reserved;
   u64 index;
 };
+_Static_assert(16 == sizeof(struct usage_request), "usage_request is ABI");
 
 #define USAGE_RECORDS_PER_REPLY                                                \
   ((FS_DATA_MAX - 2 * sizeof(u64)) / sizeof(struct usage_process))
@@ -36,11 +37,15 @@ struct usage_processes_reply {
   u64 count;
   struct usage_process records[USAGE_RECORDS_PER_REPLY];
 };
+_Static_assert(sizeof(struct usage_processes_reply) <= FS_DATA_MAX,
+               "a reply fits fs_reply.data");
 
 struct usage_log_reply {
   struct usage_log_span span;
   char data[FS_DATA_MAX - sizeof(struct usage_log_span)];
 };
+_Static_assert(sizeof(struct usage_log_reply) == FS_DATA_MAX,
+               "a reply fits fs_reply.data");
 
 #ifdef __cplusplus
 }

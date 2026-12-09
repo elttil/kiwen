@@ -27,12 +27,14 @@ struct term_ctl {
   u32 op;
   u32 a;
 };
+_Static_assert(8 == sizeof(struct term_ctl), "term_ctl is ABI");
 
 struct term_ctl_size {
   u32 cols, rows;
   // Pixels, 0 if the terminal has none of its own.
   u32 width, height;
 };
+_Static_assert(16 == sizeof(struct term_ctl_size), "term_ctl_size is ABI");
 
 #ifdef __cplusplus
 }

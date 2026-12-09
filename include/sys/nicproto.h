@@ -18,6 +18,7 @@ extern "C" {
 struct nic_ctl {
   u32 op;
 };
+_Static_assert(4 == sizeof(struct nic_ctl), "nic_ctl is ABI");
 
 #ifdef __cplusplus
 }
