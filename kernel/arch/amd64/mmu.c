@@ -514,35 +514,42 @@ static bool va_reserve(const struct mmu_heap_held *heap, vaddr_t base,
 static bool mmu_is_region_free(const struct mmu_heap_held *heap, void *address,
                                size_t length);
 
-// A free kernel-half range at random, or 0.
-static vaddr_t place_random_kernel_region(const struct mmu_heap_held *heap,
-                                          size_t length) {
-  for (int attempt = 0; 0 != length && attempt < 64; attempt++) {
+// A free kernel-half range at random.
+static bool place_random_kernel_region(const struct mmu_heap_held *heap,
+                                       size_t length, vaddr_t *out) {
+  if (0 == length) {
+    return false;
+  }
+  for (int attempt = 0; attempt < 64; attempt++) {
     vaddr_t candidate =
         csprng_core_get_uniform(0xffffffffffffffff - KERNEL_VIRTUAL_BASE) +
         KERNEL_VIRTUAL_BASE;
     sa_assert_check(candidate >= KERNEL_VIRTUAL_BASE);
     candidate &= ~(u64)0xFFF;
     if (mmu_is_region_free(heap, (void *)candidate, length)) {
-      return candidate;
+      *out = candidate;
+      return true;
     }
   }
-  return 0;
+  return false;
 }
 
 void *mmu_reserve_random_virtual(size_t length, size_t alignment) {
   // One hold across both: the placement only finds the range free, and
   // nothing else may be handed it before the reservation lands.
   struct mmu_heap_held heap = mmu_heap_lock_acquire();
-  vaddr_t base = place_random_kernel_region(&heap, length + alignment);
-  if (!base) {
+  vaddr_t base;
+  if (!place_random_kernel_region(&heap, length + alignment, &base)) {
     mmu_heap_lock_release(&heap);
     return NULL;
   }
   vaddr_t aligned = align_up_int(base, alignment);
-  bool ok = va_reserve(&heap, aligned, length);
+  if (!va_reserve(&heap, aligned, length)) {
+    mmu_heap_lock_release(&heap);
+    return NULL;
+  }
   mmu_heap_lock_release(&heap);
-  return ok ? (void *)aligned : NULL;
+  return (void *)aligned;
 }
 
 // Proof that the tables a walk reads hold still: mmu_heap_lock for the kernel
@@ -644,10 +651,10 @@ static void user_ranges_note_unmap(const struct mmu_user_held *writer,
   }
 }
 
-// One of the open ranges at random, opening a new one when none is; -1 when
-// every slot holds a full range.
-static int user_range_pick(const struct mmu_user_held *writer,
-                           struct mmu_user_ranges *r) {
+// One of the open ranges at random, opening a new one when none is; false
+// when every slot holds a full range.
+static bool user_range_pick(const struct mmu_user_held *writer,
+                            struct mmu_user_ranges *r, int *out) {
   sa_assert_check(writer->dir && writer->write);
   int open[MMU_USER_RANGES];
   int n = 0;
@@ -662,10 +669,11 @@ static int user_range_pick(const struct mmu_user_held *writer,
     }
   }
   if (n > 0) {
-    return open[csprng_core_get_uniform((u64)n - 1)];
+    *out = open[csprng_core_get_uniform((u64)n - 1)];
+    return true;
   }
   if (-1 == unused) {
-    return -1;
+    return false;
   }
   for (;;) {
     vaddr_t base = (1 + csprng_core_get_uniform(
@@ -677,7 +685,8 @@ static int user_range_pick(const struct mmu_user_held *writer,
     }
     if (!taken) {
       r->base[unused] = base;
-      return unused;
+      *out = unused;
+      return true;
     }
   }
 }
@@ -697,51 +706,58 @@ static vaddr_t first_unclaimed_page(const struct mmu_walk *walk, vaddr_t p,
 }
 
 // The lowest free spot for `length` bytes, page-aligned, starting in
-// [from, end - length], or 0.
-static vaddr_t first_fit(const struct mmu_walk *walk, vaddr_t from, vaddr_t end,
-                         vaddr_t length) {
+// [from, end - length].
+static bool first_fit(const struct mmu_walk *walk, vaddr_t from, vaddr_t end,
+                      vaddr_t length, vaddr_t *out) {
   vaddr_t p = from;
   while (p + length <= end) {
     vaddr_t claimed = first_claimed_page(walk, p, p + length);
     if (claimed == p + length) {
-      return p;
+      *out = p;
+      return true;
     }
     p = first_unclaimed_page(walk, claimed, end);
   }
-  return 0;
+  return false;
 }
 
-// A free spot for `length` in one of the directory's ranges, or 0.
-static vaddr_t user_range_place(const struct mmu_user_held *writer,
-                                size_t length) {
+// A free spot for `length` in one of the directory's ranges.
+static bool user_range_place(const struct mmu_user_held *writer, size_t length,
+                             vaddr_t *out) {
   if (length > MMU_USER_RANGE_SIZE / 4) {
-    return 0;
+    return false;
   }
   struct mmu_user_ranges *r = &writer->dir->ranges;
   struct mmu_walk walk = user_walk(writer);
   vaddr_t aligned = align_up_int(length, PAGE_SIZE);
   u64 last_spot = (MMU_USER_RANGE_SIZE - aligned) / PAGE_SIZE;
   int slot;
-  while (-1 != (slot = user_range_pick(writer, r))) {
+  while (user_range_pick(writer, r, &slot)) {
     vaddr_t base = r->base[slot];
     vaddr_t from = 0;
     for (int i = 0; i < USER_RANGE_PROBES; i++) {
       from = base + csprng_core_get_uniform(last_spot) * PAGE_SIZE;
       if (user_region_free(writer, (void *)from, length)) {
-        return from;
+        *out = from;
+        return true;
       }
     }
-    vaddr_t fit = first_fit(&walk, from, base + MMU_USER_RANGE_SIZE, aligned);
-    if (!fit) {
-      fit = first_fit(&walk, base, from + aligned, aligned);
+    vaddr_t fit;
+    bool found =
+        first_fit(&walk, from, base + MMU_USER_RANGE_SIZE, aligned, &fit);
+    if (!found) {
+      found = first_fit(&walk, base, from + aligned, aligned, &fit);
     }
-    if (fit && user_region_free(writer, (void *)fit, length)) {
-      return fit;
+    if (found) {
+      if (user_region_free(writer, (void *)fit, length)) {
+        *out = fit;
+        return true;
+      }
     }
     r->full |= 1u << slot;
     r->freed[slot] = 0;
   }
-  return 0;
+  return false;
 }
 
 static void *mmu_find_free_virtual_region(const struct mmu_heap_held *heap,
@@ -1254,12 +1270,12 @@ void *mmu_alloc_kernel_with_guardpage(size_t length, struct object *alloc) {
   struct mmu_heap_held heap = mmu_heap_lock_acquire();
   void *first = guard_window_place(&heap, l + PAGE_SIZE * 2);
   if (!first) {
-    vaddr_t placed = place_random_kernel_region(&heap, l + PAGE_SIZE * 2);
+    vaddr_t placed;
+    if (!place_random_kernel_region(&heap, l + PAGE_SIZE * 2, &placed)) {
+      mmu_heap_lock_release(&heap);
+      return NULL;
+    }
     first = (void *)placed;
-  }
-  if (!first) {
-    mmu_heap_lock_release(&heap);
-    return NULL;
   }
   void *data = (void *)((vaddr_t)first + PAGE_SIZE);
   void *last = (void *)((vaddr_t)data + l);
@@ -1448,39 +1464,38 @@ WARN_UNUSED err_t mmu_setup_user_random_region(void *address, size_t length,
     return ERROR_INVALID_ARGUMENT;
   }
   struct mmu_user_held writer = user_write_lock();
-  err_t rc = ERROR_NO_MEMORY;
-  vaddr_t candidate = user_range_place(&writer, length);
-  for (int attempt = 0; attempt < 64; attempt++) {
-    if (0 != attempt || 0 == candidate) {
-      candidate = MMU_USER_SPACE_FLOOR +
-                  csprng_core_get_uniform(MMU_USER_MAP_LIMIT -
-                                          MMU_USER_SPACE_FLOOR - 1);
-      sa_assert_check(!(candidate >= MMU_USER_MAP_LIMIT));
-      candidate &= ~(u64)0xFFF;
-      vaddr_t end;
-      if (__builtin_add_overflow(candidate, length, &end)) {
-        continue;
-      }
-      if (end > MMU_USER_MAP_LIMIT) {
-        continue;
-      }
-      if (!user_region_free(&writer, (void *)candidate, length)) {
-        continue;
-      }
+  vaddr_t candidate;
+  bool placed = user_range_place(&writer, length, &candidate);
+  for (int attempt = 0; !placed && attempt < 64; attempt++) {
+    candidate = MMU_USER_SPACE_FLOOR +
+                csprng_core_get_uniform(MMU_USER_MAP_LIMIT -
+                                        MMU_USER_SPACE_FLOOR - 1);
+    sa_assert_check(candidate < MMU_USER_MAP_LIMIT);
+    candidate &= ~(u64)0xFFF;
+    vaddr_t end;
+    if (__builtin_add_overflow(candidate, length, &end)) {
+      continue;
     }
-    if (allocate) {
-      if (!allocate_region(NULL, &writer, (void *)candidate, length, flags,
-                           alloc)) {
-        break;
-      }
-      flush_tlb();
+    if (end > MMU_USER_MAP_LIMIT) {
+      continue;
     }
-    ASSIGN_PTR(out, (void *)candidate);
-    rc = ERROR_SUCCESS;
-    break;
+    placed = user_region_free(&writer, (void *)candidate, length);
+  }
+  if (!placed) {
+    user_write_unlock(&writer);
+    return ERROR_NO_MEMORY;
+  }
+  if (allocate) {
+    if (!allocate_region(NULL, &writer, (void *)candidate, length, flags,
+                         alloc)) {
+      user_write_unlock(&writer);
+      return ERROR_NO_MEMORY;
+    }
+    flush_tlb();
   }
   user_write_unlock(&writer);
-  return rc;
+  ASSIGN_PTR(out, (void *)candidate);
+  return ERROR_SUCCESS;
 }
 
 WARN_UNUSED err_t mmu_setup_user_fixed_region(void *address, size_t length,
