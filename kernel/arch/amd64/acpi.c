@@ -8,6 +8,17 @@
 
 #define ACPI_MAP_FLAGS (MMU_FLAG_PCD | MMU_FLAG_RW | MMU_FLAG_PRESENT)
 
+_Static_assert(sizeof(struct ACPISDTHeader) == 36, "ACPI table header");
+_Static_assert(offsetof(struct ACPISDTHeader, length) == 4, "ACPI header");
+_Static_assert(sizeof(struct processor_local_apic) == 6, "MADT type 0");
+_Static_assert(sizeof(struct processor_io_apic) == 10, "MADT type 1");
+_Static_assert(sizeof(struct interrupt_source_override) == 8, "MADT type 2");
+_Static_assert(offsetof(struct madt_entry, local_apic) == 2, "MADT record");
+_Static_assert(offsetof(struct MADT, entries) == 44, "MADT");
+_Static_assert(sizeof(struct RSDT) == 36, "RSDT");
+_Static_assert(sizeof(struct RSDP_t) == 20, "ACPI 1.0 RSDP");
+_Static_assert(offsetof(struct RSDP_t, rsdt_address) == 16, "RSDP");
+
 // mmu_map_frames() counts pages from the start of `physical`'s page
 static size_t acpi_span(paddr_t physical, size_t length) {
   return (physical & 0xFFF) + length;
