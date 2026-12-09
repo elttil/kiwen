@@ -334,23 +334,35 @@ static u32 table_index(u64 address, u8 level) {
   return (u32)(address >> (12 + 9 * (level - 1))) & 0x1FF;
 }
 
-// The last-level table covering `address`, or NULL when it is absent and
-// `alloc` is NULL, or cannot be allocated.
-static struct table *leaf(struct iommu_domain *d, u64 address,
-                          struct object *alloc) {
+// The last-level table covering `address`, false if it is absent.
+static bool leaf_find(struct iommu_domain *d, u64 address,
+                      struct table **out) {
+  struct table *t = &d->top;
+  for (u8 level = d->unit->levels; level > 1; level--) {
+    t = t->children[table_index(address, level)];
+    if (!t) {
+      return false;
+    }
+  }
+  *out = t;
+  return true;
+}
+
+// The last-level table covering `address`, created if it is absent.
+static bool leaf_ensure(struct iommu_domain *d, u64 address,
+                        struct object *alloc, struct table **out) {
   const struct unit *u = d->unit;
   struct table *t = &d->top;
   for (u8 level = u->levels; level > 1; level--) {
     u32 i = table_index(address, level);
     if (!t->children[i]) {
-      struct table *child =
-          alloc ? kcalloc_from(alloc, 1, sizeof(*child)) : NULL;
+      struct table *child = kcalloc_from(alloc, 1, sizeof(*child));
       if (!child) {
-        return NULL;
+        return false;
       }
       if (!table_init(u, child, 2 == level, alloc)) {
         kfree(child);
-        return NULL;
+        return false;
       }
       t->children[i] = child;
       t->entries[i] = child->physical | SL_READ | SL_WRITE;
@@ -358,13 +370,14 @@ static struct table *leaf(struct iommu_domain *d, u64 address,
     }
     t = t->children[i];
   }
-  return t;
+  *out = t;
+  return true;
 }
 
 static void clear_range(struct iommu_domain *d, u64 address, u64 size) {
   for (u64 offset = 0; offset < size; offset += PAGE_SIZE) {
-    struct table *t = leaf(d, address + offset, NULL);
-    if (t) {
+    struct table *t;
+    if (leaf_find(d, address + offset, &t)) {
       u32 i = table_index(address + offset, 1);
       t->entries[i] = 0;
       publish(d->unit, &t->entries[i], sizeof(u64));
@@ -375,8 +388,8 @@ static void clear_range(struct iommu_domain *d, u64 address, u64 size) {
 static bool map_range(struct iommu_domain *d, u64 address, paddr_t physical,
                       u64 size, struct object *alloc) {
   for (u64 offset = 0; offset < size; offset += PAGE_SIZE) {
-    struct table *t = leaf(d, address + offset, alloc);
-    if (!t) {
+    struct table *t;
+    if (!leaf_ensure(d, address + offset, alloc, &t)) {
       clear_range(d, address, offset);
       return false;
     }
