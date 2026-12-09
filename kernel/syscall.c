@@ -595,9 +595,6 @@ static WARN_UNUSED err_t syscall_pci_dma_alloc(int od, u64 size, u64 addr_limit,
                            alloc_od);
 }
 
-// Separate from syscall_handler() so every case here can return directly
-// rather than funnel through a shared exit point to make room for the
-// deferred-reschedule check.
 static WARN_UNUSED err_t syscall_dispatch(struct syscall_arguments *regs) {
   u64 syscall = regs->rdi;
   const u64 args[] = {regs->rsi, regs->rdx, regs->rbx, regs->r8,  regs->r9,
@@ -786,7 +783,7 @@ __attribute__((noreturn)) static void syscall_signal_return(u64 frame) {
 
 u64 syscall_handler(struct syscall_arguments *regs) {
   if (SYS_SIGRETURN == regs->rdi) {
-    syscall_signal_return(regs->rsi); // does not return
+    syscall_signal_return(regs->rsi);
   }
   u64 result = (u64)syscall_dispatch(regs);
   syscall_body_done();
