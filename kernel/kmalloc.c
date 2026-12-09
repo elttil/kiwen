@@ -5,7 +5,6 @@
 #include <kheap.h>
 #include <kmalloc.h>
 #include <kprintf.h>
-#include <math.h>
 #include <mmu.h>
 #include <stdint.h>
 #include <string.h>
@@ -113,11 +112,9 @@ void *krecalloc_from(struct object *alloc, void *ptr, size_t nelem,
   if (!rc) {
     return NULL;
   }
-  size_t l = get_mem_size(ptr);
-  size_t to_copy = min(l, new_size);
   // The whole slot: a later grow that fits in it returns it as it is.
   memset(rc, 0, get_mem_size(rc));
-  memcpy(rc, ptr, to_copy);
+  memcpy(rc, ptr, get_mem_size(ptr));
   kfree(ptr);
   return rc;
 }
