@@ -42,6 +42,13 @@ struct timespec timespec_sub(struct timespec a, struct timespec b) {
 
 struct timespec start_time;
 
+void get_current_time(struct timespec *out) {
+  struct timespec up;
+  sa_uptime(&up);
+
+  *out = timespec_add(start_time, up);
+}
+
 void clockd_handle(int fd, u8 flags, void *ctx) {
   (void)flags;
   (void)ctx;
@@ -55,10 +62,8 @@ void clockd_handle(int fd, u8 flags, void *ctx) {
     return;
   }
 
-  struct timespec up;
-  sa_uptime(&up);
-
-  struct timespec time = timespec_add(start_time, up);
+  struct timespec time;
+  get_current_time(&time);
   ipc_send(od, &time, sizeof(time), NULL, 0, 0);
   close(od);
 }
