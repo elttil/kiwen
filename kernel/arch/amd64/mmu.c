@@ -1467,6 +1467,13 @@ WARN_UNUSED err_t mmu_setup_user_random_region(void *address, size_t length,
                                           MMU_USER_SPACE_FLOOR - 1);
       sa_assert_check(!(candidate >= MMU_USER_MAP_LIMIT));
       candidate &= ~(u64)0xFFF;
+      vaddr_t end;
+      if (__builtin_add_overflow(candidate, length, &end)) {
+        continue;
+      }
+      if (end > MMU_USER_MAP_LIMIT) {
+        continue;
+      }
       if (!user_region_free(&writer, (void *)candidate, length)) {
         continue;
       }
