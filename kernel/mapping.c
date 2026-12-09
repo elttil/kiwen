@@ -254,7 +254,6 @@ WARN_UNUSED static err_t allocate(struct memory_mapping *map, void *addr,
   }
   map->prot = prot;
   map->flags = flags;
-  (void)offset;
   if (flags & MAP_STACK) {
     if (!(flags & MAP_ANONYMOUS) || !(flags & MAP_PRIVATE)) {
       return ERROR_MMAP_INVALID_FLAGS;
