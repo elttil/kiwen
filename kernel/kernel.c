@@ -37,8 +37,6 @@
 #include <arch/amd64/tlb.h>
 #include <panic.h>
 
-#include <crypto/SHA1/sha1.h>
-
 #include "multiboot2.h"
 
 struct multiboot_tag *tags;

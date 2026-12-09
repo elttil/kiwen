@@ -3,7 +3,6 @@
 #include <arch/amd64/hpet.h>
 #include <arch/amd64/msr.h>
 #include <kprintf.h>
-#include <sb.h>
 #include <stdbool.h>
 #include <timer.h>
 

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
-#include <kmalloc.h>
 #include <string.h>
 #include <typedefs.h>
 
