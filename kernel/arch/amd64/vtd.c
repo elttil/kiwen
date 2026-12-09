@@ -525,8 +525,11 @@ static bool scope_covers(const struct scope *s, struct requester at) {
 
 static struct unit *unit_for(struct requester at) {
   for (u8 i = 0; i < num_units; i++) {
+    if (units[i].include_all) {
+      continue;
+    }
     for (u8 j = 0; j < units[i].num_scopes; j++) {
-      if (!units[i].include_all && scope_covers(&units[i].scopes[j], at)) {
+      if (scope_covers(&units[i].scopes[j], at)) {
         return &units[i];
       }
     }
@@ -666,8 +669,10 @@ static bool is_graphics_unit(const struct unit *u) {
     return false;
   }
   for (u8 i = 0; i < u->num_scopes; i++) {
-    if (SCOPE_ENDPOINT != u->scopes[i].type ||
-        CLASS_DISPLAY != config_read(u->scopes[i].at, CONFIG_CLASS_CODE)) {
+    if (SCOPE_ENDPOINT != u->scopes[i].type) {
+      return false;
+    }
+    if (CLASS_DISPLAY != config_read(u->scopes[i].at, CONFIG_CLASS_CODE)) {
       return false;
     }
   }
@@ -730,18 +735,24 @@ static bool unit_prepare(struct unit *u) {
   if (status & GCMD_IRE) {
     klog(LOG_WARN, "IOMMU: unit at %lx has interrupt remapping on", u->base);
   }
-  if ((status & GCMD_TE) && !command(u, GCMD_TE, false)) {
-    return false;
+  if (status & GCMD_TE) {
+    if (!command(u, GCMD_TE, false)) {
+      return false;
+    }
   }
   // Register-based invalidation is refused while the queue is enabled.
-  if ((status & GCMD_QIE) && !command(u, GCMD_QIE, false)) {
-    return false;
+  if (status & GCMD_QIE) {
+    if (!command(u, GCMD_QIE, false)) {
+      return false;
+    }
   }
-  if (CAP_PLMR_PHMR(u->cap) && (read32(u, REG_PMEN) & PMEN_EPM)) {
-    write32(u, REG_PMEN, 0);
-    for (u64 i = 0; read32(u, REG_PMEN) & PMEN_PRS; i++) {
-      if (i >= SPIN_LIMIT) {
-        return false;
+  if (CAP_PLMR_PHMR(u->cap)) {
+    if (read32(u, REG_PMEN) & PMEN_EPM) {
+      write32(u, REG_PMEN, 0);
+      for (u64 i = 0; read32(u, REG_PMEN) & PMEN_PRS; i++) {
+        if (i >= SPIN_LIMIT) {
+          return false;
+        }
       }
     }
   }
@@ -783,8 +794,13 @@ static void create_boot_domains(void) {
     for (u8 j = 0; j < rmrrs[i].num_devices; j++) {
       struct requester at = rmrrs[i].devices[j];
       struct unit *u = unit_for(at);
-      if (!u || !u->ready || boot_domain(at) ||
-          num_boot_domains >= MAX_BOOT_DOMAINS) {
+      if (!u || !u->ready) {
+        continue;
+      }
+      if (boot_domain(at)) {
+        continue;
+      }
+      if (num_boot_domains >= MAX_BOOT_DOMAINS) {
         continue;
       }
       struct iommu_domain *d = domain_create(u, at, &kernel_allocator);
@@ -817,9 +833,11 @@ void iommu_init(struct multiboot_tag *tags) {
   bool graphics = cmdline_has(tags, "iommu=igfx");
   for (u8 i = 0; i < num_units; i++) {
     struct unit *u = &units[i];
-    if (is_graphics_unit(u) && !graphics) {
-      klog(LOG_NOTE, "IOMMU: graphics unit at %lx left off", u->base);
-      continue;
+    if (is_graphics_unit(u)) {
+      if (!graphics) {
+        klog(LOG_NOTE, "IOMMU: graphics unit at %lx left off", u->base);
+        continue;
+      }
     }
     u->ready = unit_prepare(u);
   }
