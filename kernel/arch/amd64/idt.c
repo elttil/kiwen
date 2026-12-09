@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2022-2026 Anton Kling <anton@kling.gg>
 #include <arch/amd64/apic.h>
+#include <arch/amd64/gdt.h>
 #include <arch/amd64/idt.h>
 #include <arch/amd64/ioapic.h>
 #include <arch/amd64/smp.h>
@@ -106,7 +107,7 @@ static void set_idt_entry(u8 vector, void (*handler)(void), u8 dpl) {
   entry->address_low = handler_addr & 0xFFFF;
   entry->address_mid = (handler_addr >> 16) & 0xFFFF;
   entry->address_high = (u32)(handler_addr >> 32);
-  entry->selector = 0x8;
+  entry->selector = GDT_KERNEL_CODE_SELECTOR;
   entry->flags =
       (u8)(0xE /** 0b1110 */ | ((dpl & 0x3 /** 0b11 */) << 5) | (1 << 7));
   entry->ist = 0;
@@ -278,7 +279,7 @@ static u64 exception_signal(u64 vector) {
 }
 
 static void fault_begin(struct cpu_status *r) {
-  if (0x08 == r->iret_cs) {
+  if (GDT_KERNEL_CODE_SELECTOR == r->iret_cs) {
     panic_begin();
     log_enable_screen(true);
   }
@@ -286,7 +287,7 @@ static void fault_begin(struct cpu_status *r) {
 }
 
 static void fault_finish(struct cpu_status *r) {
-  bool is_kernel = (0x08 == r->iret_cs);
+  bool is_kernel = (GDT_KERNEL_CODE_SELECTOR == r->iret_cs);
   lock_release(&lock_fault);
   if (is_kernel) {
     panic("exception %lx in kernel mode at ip %lx, error code %lx",
@@ -303,7 +304,7 @@ static void fault_finish(struct cpu_status *r) {
 static void page_fault(struct cpu_status *r) {
   // Read once: a fault taken while handling this one overwrites CR2
   u64 cr2 = cr2_get();
-  bool from_user = (0x08 != r->iret_cs);
+  bool from_user = (GDT_KERNEL_CODE_SELECTOR != r->iret_cs);
   // Ring 0 never resolves a fault on user memory: copyout() backs the page
   // and refreshes its translation before the write.
   if (from_user &&

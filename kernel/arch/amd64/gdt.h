@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
 #include <typedefs.h>
 
+#define GDT_KERNEL_CODE_SELECTOR 0x08
 // Ring 3 selectors. sysret derives the same two from the STAR MSR that
 // setup_syscall() writes.
 #define GDT_USER_CODE_SELECTOR 0x23
