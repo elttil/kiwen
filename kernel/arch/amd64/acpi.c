@@ -80,8 +80,10 @@ static bool rsdp_from_tags(struct multiboot_tag *tags, paddr_t *out) {
       found = (struct multiboot_tag_old_acpi *)tag;
     }
   }
-  if (!found || found->size < sizeof(*found) + sizeof(struct RSDP_t) ||
-      !acpi_checksum(found->rsdp, sizeof(struct RSDP_t))) {
+  if (!found || found->size < sizeof(*found) + sizeof(struct RSDP_t)) {
+    return false;
+  }
+  if (!acpi_checksum(found->rsdp, sizeof(struct RSDP_t))) {
     return false;
   }
   size_t length = found->size - sizeof(*found);
@@ -101,8 +103,10 @@ static bool rsdp_scan(paddr_t start, size_t length, paddr_t *out) {
   }
   bool found = false;
   for (size_t i = 0; i + sizeof(struct RSDP_t) <= length; i += 16) {
-    if (0 == memcmp(area + i, "RSD PTR ", 8) &&
-        acpi_checksum(area + i, sizeof(struct RSDP_t))) {
+    if (0 != memcmp(area + i, "RSD PTR ", 8)) {
+      continue;
+    }
+    if (acpi_checksum(area + i, sizeof(struct RSDP_t))) {
       *out = start + i;
       found = true;
       break;
@@ -120,8 +124,12 @@ static bool rsdp_from_bios_area(paddr_t *out) {
   }
   paddr_t ebda = (paddr_t)(*(u16 *)(bda + 0x40E)) << 4;
   mmu_unmap_frames(bda, 0x1000, false);
-  return (ebda && rsdp_scan(ebda, 1024, out)) ||
-         rsdp_scan(0xE0000, 0x20000, out);
+  if (ebda) {
+    if (rsdp_scan(ebda, 1024, out)) {
+      return true;
+    }
+  }
+  return rsdp_scan(0xE0000, 0x20000, out);
 }
 
 bool acpi_find_rsdp(struct multiboot_tag *tags, paddr_t *out) {
