@@ -282,6 +282,8 @@ bool task_init(void) {
   task_head->thread_next = NULL;
   task_head->thread_obj = NULL;
   task_head->in_use = true;
+  task_head->core = core_id_get();
+  task_head->left_runnable = false;
   task_head->switch_predecessor = NULL;
   task_head->next = NULL;
   task_head->active_kpoll = NULL;
@@ -1254,12 +1256,14 @@ static WARN_UNUSED err_t task_new(struct object *alloc, struct process *p,
   task->tcb.rsp0 = (u64)task->kernel_stack + KERNEL_STACK_SIZE;
   task->fsbase = parent->fsbase;
 
-  // Every field is set explicitly: kmalloc_from() scrambles what it returns.
+  // kmalloc_from() scrambles what it returns: a new field is set here too.
   fpu_state_copy(task->fpu_state, parent->fpu_state);
   task->process = p;
   task->thread_next = NULL;
   task->thread_obj = NULL;
   task->in_use = false;
+  task->core = 0;
+  task->left_runnable = false;
   task->switch_predecessor = NULL;
   task->entry_fn = NULL;
   task->entry_arg = NULL;
