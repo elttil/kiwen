@@ -22,11 +22,8 @@
 
 #include <kprintf.h>
 
-lock_t smp_lock;
-lock_t smp_lock2;
-volatile size_t current_items = 0;
+static lock_t ap_startup_lock;
 
-// FIXME: Limited to 64 cores
 struct kernel_thread kernel_threads[MAX_CORES];
 
 _Static_assert(offsetof(struct kernel_thread, kernel_stack_top) == 0x10,
@@ -57,20 +54,12 @@ static void udelay(u64 s) {
 extern volatile u32 trampoline_cr3;
 extern volatile u64 trampoline_stack_tops;
 
-// One dedicated, never-shared region per core, indexed by real APIC id
-// (the same value enable_core()'s `core` parameter is). Nothing after
-// ap_stage3's initial `mov rsp` ever moves an AP's stack again, so this
-// is not just the trampoline's stack but where that core's entire C
-// execution lives - gdt_init/idt_init/task_new_core_init and the
-// permanent task_legacy_switch() loop - and so has to be sized for
-// ordinary kernel-mode execution, not a brief handoff.
+// Indexed by APIC id. An AP never leaves this stack, so it is sized for
+// ordinary kernel execution, not just the trampoline.
 #define AP_STACK_SIZE (32 * 1024)
 static u8 ap_stacks[MAX_CORES][AP_STACK_SIZE] __attribute__((aligned(16)));
 
-// The trampoline indexes this by its own CPUID initial APIC id, which is
-// an 8-bit field - so it covers the whole id space rather than
-// MAX_CORES, and an id that was never started reads 0 and faults at once
-// instead of indexing past the end.
+// The trampoline indexes this by its 8-bit CPUID APIC id, not by core.
 #define AP_STACK_TOP_SLOTS 256
 static u64 ap_stack_tops[AP_STACK_TOP_SLOTS];
 
@@ -99,9 +88,7 @@ static bool init_needs_delay(void) {
 
 void flush_tlb(void);
 static void enable_core(int core) {
-
-  u8 bspid = bspid_get(); // BSP id and spinlock flag
-                          // get the BSP's Local APIC ID
+  u8 bspid = bspid_get();
 
   if (core < 0 || core >= MAX_CORES) {
     klog(LOG_ERROR,
@@ -110,8 +97,6 @@ static void enable_core(int core) {
   }
 
   u64 cr3 = get_cr3();
-  // u64 cr3;
-  //__asm__ __volatile__("mov %%cr3, %%rbx" : "=b"(cr3) : :);
 
   volatile u32 *ptr = (u32 *)((vaddr_t)&trampoline_cr3 + 0xFFFFFF8000000000);
 
@@ -124,21 +109,10 @@ static void enable_core(int core) {
       (u64 *)((vaddr_t)&trampoline_stack_tops + 0xFFFFFF8000000000);
   *tops_ptr = (vaddr_t)ap_stack_tops;
 
-  int i = core;
-  // do not start BSP, that's already running this code
-  // #if 0
-  if (core == bspid) { // FIXME: Incorrect
+  if (core == bspid) {
     return;
   }
-#if 1
-  lock_acquire(&smp_lock2);
-#else
-  lock_acquire(&smp_lock);
-  current_items++;
-  lock_release(&smp_lock);
-#endif
-  // #endif
-  //   send INIT IPI
+  lock_acquire(&ap_startup_lock);
 
   volatile u8 *lapic = apic_virtual_base;
   volatile u32 *esr = (volatile u32 *)(lapic + APIC_REGISTER_ESR);
@@ -147,15 +121,12 @@ static void enable_core(int core) {
 
   *esr = 0;
 
-  // Plain assignment, not OR: bits 24-31 are this register's whole
-  // destination field, so OR-ing a new target onto what a previous
-  // enable_core() left there only ever adds bits.
-  *icr_high = (u32)i << 24;
+  *icr_high = (u32)core << 24;
   *icr_low = (*icr_low & 0xfff00000) | 0x00C500;
 
   wait_for_delivery(icr_low);
 
-  *icr_high = (u32)i << 24;
+  *icr_high = (u32)core << 24;
   *icr_low = (*icr_low & 0xfff00000) | 0x008500;
 
   wait_for_delivery(icr_low);
@@ -164,14 +135,9 @@ static void enable_core(int core) {
   if (legacy) {
     mdelay(10);
   }
-  // send STARTUP IPI (twice)
   for (int j = 0; j < 2; j++) {
     *esr = 0;
-    // Plain assignment, not OR: bits 24-31 are the whole destination
-    // field, so OR-ing core 2 onto a leftover core 1 addresses APIC id 3.
-    // apic_errors/apic_trigger are separate registers and keep their own
-    // read-modify-write.
-    *icr_high = (u32)i << 24;
+    *icr_high = (u32)core << 24;
     *icr_low = (*icr_low & 0xfff0f800) | 0x000608;
 
     udelay(legacy ? 200 : 10);
@@ -206,13 +172,7 @@ static void core_main(void) {
   idt_init();
 
   setup_syscall();
-#if 1
-  lock_release(&smp_lock2);
-#else
-  lock_acquire(&smp_lock);
-  current_items--;
-  lock_release(&smp_lock);
-#endif
+  lock_release(&ap_startup_lock);
 
   __asm__("cli");
 
@@ -220,13 +180,7 @@ static void core_main(void) {
     __asm__("pause");
   }
 
-  // Must happen before task_new_core_init() below: that performs a real,
-  // one-way task switch and never returns, so anything after it here is
-  // dead code for every AP. An AP that never arms its own periodic LAPIC
-  // timer can never wake a task that hlts waiting for anything.
-  // Asserted, not ignored: a false here leaves apic_virtual_base NULL, and
-  // the first apic_register_write() past this point faults on NULL + reg
-  // with nothing to say why.
+  // Before task_new_core_init(), which never returns.
   sa_assert_check(apic_enable());
   apic_timer_install();
 
@@ -236,8 +190,7 @@ static void core_main(void) {
   smp_core_alive();
   task_new_core_init();
 
-  u64 i = 0;
-  for (;; i++) {
+  for (;;) {
     __asm__("cli");
     task_legacy_switch();
   }
@@ -254,26 +207,14 @@ void ap_startup(void) {
 void smp_init(struct multiboot_tag *tags) {
   struct MADT *madt;
   if (acpi_find_table(tags, "APIC", (void **)&madt)) {
-    // One advance per entry, in the increment clause. Advancing inside the
-    // if-block as well reads apic_processor_id out of the *following* MADT
-    // record - a different entry type with a different layout and
-    // record_length - and skips however many real entries the second
-    // advance lands past.
     for (struct madt_entry *p = madt->entries;
          ((vaddr_t)p - (vaddr_t)madt) < madt->h.length && p->record_length >= 2;
          p = (struct madt_entry *)((vaddr_t)p + p->record_length)) {
-      // Flags bit 0 is "enabled": firmware lists absent sockets too, and an
-      // INIT/SIPI to an APIC id nobody has leaves smp_lock2 held forever.
+      // Flags bit 0 is "enabled": firmware lists absent sockets too.
       if (0 == p->entry_type && (p->local_apic.flags & 1)) {
         enable_core(p->local_apic.apic_id);
       }
     }
   }
-#if 1
-  lock_acquire(&smp_lock2);
-#else
-  lock_acquire(&smp_lock);
-  current_items--;
-  lock_release(&smp_lock);
-#endif
+  lock_acquire(&ap_startup_lock);
 }
