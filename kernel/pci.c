@@ -366,7 +366,36 @@ static void find_buses(u8 bus, bool *present) {
   }
 }
 
-// Function 0 of each slot only.
+static void add_function(struct pci_function probe, u32 id) {
+  if (num_functions >= MAX_FUNCTIONS) {
+    panic("PCI: more than %d functions, at %d:%d.%d", MAX_FUNCTIONS,
+          probe.bus, probe.slot, probe.func);
+  }
+  struct pci_function *f = &functions[num_functions++];
+  *f = probe;
+  struct pci_description *d = &f->description;
+  d->vendor = (u16)(id & 0xFFFF);
+  d->device = (u16)(id >> 16);
+  u32 class_info = config_read(f, CONFIG_CLASS, 4);
+  d->class_code = (u8)(class_info >> 24);
+  d->subclass = (u8)(class_info >> 16);
+  d->prog_if = (u8)(class_info >> 8);
+  d->revision = (u8)class_info;
+  d->header_type = (u8)config_read(f, CONFIG_HEADER_TYPE, 1) & 0x7F;
+
+  // Line 2 is the 8259 cascade and 0 the PIT.
+  u8 line = (u8)config_read(f, CONFIG_INTERRUPT, 1);
+  u8 pin = (u8)config_read(f, CONFIG_INTERRUPT + 1, 1);
+  d->irq_pin = pin;
+  d->irq_line =
+      (0 != pin && line < 16 && 0 != line && 2 != line) ? line : PCI_IRQ_NONE;
+  f->boot_command = (u16)config_read(f, CONFIG_COMMAND, 2);
+  if (0 == d->header_type) {
+    size_bars(f);
+    find_denied(f);
+  }
+}
+
 void pci_scan(void) {
   static bool bus_present[256];
   find_buses(0, bus_present);
@@ -375,38 +404,21 @@ void pci_scan(void) {
       continue;
     }
     for (int slot = 0; slot < 32; slot++) {
-      struct pci_function probe = {.bus = (u8)bus, .slot = (u8)slot};
-      u32 id = config_read(&probe, CONFIG_ID, 4);
-      if (VENDOR_NONE == (id & 0xFFFF)) {
-        continue;
-      }
-      if (num_functions >= MAX_FUNCTIONS) {
-        panic("PCI: more than %d functions, at %d:%d", MAX_FUNCTIONS, bus,
-              slot);
-      }
-      struct pci_function *f = &functions[num_functions++];
-      *f = probe;
-      struct pci_description *d = &f->description;
-      d->vendor = (u16)(id & 0xFFFF);
-      d->device = (u16)(id >> 16);
-      u32 class_info = config_read(f, CONFIG_CLASS, 4);
-      d->class_code = (u8)(class_info >> 24);
-      d->subclass = (u8)(class_info >> 16);
-      d->prog_if = (u8)(class_info >> 8);
-      d->revision = (u8)class_info;
-      d->header_type = (u8)config_read(f, CONFIG_HEADER_TYPE, 1) & 0x7F;
-
-      // Line 2 is the 8259 cascade and 0 the PIT.
-      u8 line = (u8)config_read(f, CONFIG_INTERRUPT, 1);
-      u8 pin = (u8)config_read(f, CONFIG_INTERRUPT + 1, 1);
-      d->irq_pin = pin;
-      d->irq_line = (0 != pin && line < 16 && 0 != line && 2 != line)
-                        ? line
-                        : PCI_IRQ_NONE;
-      f->boot_command = (u16)config_read(f, CONFIG_COMMAND, 2);
-      if (0 == d->header_type) {
-        size_bars(f);
-        find_denied(f);
+      for (int func = 0; func < 8; func++) {
+        struct pci_function probe = {
+            .bus = (u8)bus, .slot = (u8)slot, .func = (u8)func};
+        u32 id = config_read(&probe, CONFIG_ID, 4);
+        if (VENDOR_NONE == (id & 0xFFFF)) {
+          if (0 == func) {
+            break;
+          }
+          continue;
+        }
+        add_function(probe, id);
+        u8 header = (u8)config_read(&probe, CONFIG_HEADER_TYPE, 1);
+        if (0 == func && 0 == (header & 0x80)) {
+          break;
+        }
       }
     }
   }
