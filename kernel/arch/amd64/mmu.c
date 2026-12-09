@@ -2535,7 +2535,9 @@ static bool fork_entry(u64 *from, u64 *to, enum mmu_fork_mode mode,
   }
 
   // Both sides lose RW, and the first write to either copies the frame.
-  if ((flags & MMU_FLAG_USER) && frame_share(frame)) {
+  if (flags & MMU_FLAG_USER) {
+    bool shared = frame_share(frame);
+    sa_assert_check(shared);
     pte_write(to, __atomic_and_fetch(from, ~MMU_FLAG_RW, __ATOMIC_RELAXED));
     return true;
   }
