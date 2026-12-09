@@ -413,10 +413,17 @@ void kheap_donate(struct object *dying, struct object *parent) {
   }
 
   lock_acquire(&kheap_lock);
-  struct kheap *h = heap_for(parent);
-  if (!h) {
-    h = &kernel_kheap;
+  // frame_owner_retarget() has already moved the dying heap's frames to the
+  // parent, so a parent without a heap takes this one whole.
+  if (&kernel_allocator != parent && !parent->as.allocator.kheap) {
+    d->alloc = parent;
+    parent->as.allocator.kheap = d;
+    dying->as.allocator.kheap = NULL;
+    lock_release(&kheap_lock);
+    return;
   }
+  struct kheap *h = heap_for(parent);
+  sa_assert_check(h);
   for (u64 c = 0; c < KHEAP_CLASSES; c++) {
     struct kslab **from[3] = {&d->partial[c], &d->full[c], &d->empty[c]};
     // One emptied since the loop above joins the parent's partial list.
