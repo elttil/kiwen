@@ -172,11 +172,16 @@ static int size_bar(struct pci_function *f, int i) {
     config_write(f, offset, 4, lo);
     u64 base = lo & ~3u;
     u64 size = lowest_set_bit(probe & ~3u);
-    if (0 == size || 0 == base || 0 != base % size || base + size > 0x10000) {
+    if (0 == size || 0 == base) {
       return 1;
     }
+    if (0 != base % size || base + size > 0x10000) {
+      panic("PCI: %d:%d.%d BAR%d I/O %lx size %lx is misaligned or past 64K",
+            f->bus, f->slot, f->func, i, base, size);
+    }
     if (config_ports_overlap((u16)base, (u32)size)) {
-      return 1;
+      panic("PCI: %d:%d.%d BAR%d I/O %lx size %lx overlaps the config ports",
+            f->bus, f->slot, f->func, i, base, size);
     }
     bar->type = PCI_BAR_IO;
     bar->size = size;
@@ -186,7 +191,7 @@ static int size_bar(struct pci_function *f, int i) {
 
   bool is_64 = 2 == ((lo >> 1) & 3);
   if (is_64 && i >= 5) {
-    return 1;
+    panic("PCI: %d:%d.%d BAR5 is a 64-bit BAR", f->bus, f->slot, f->func);
   }
   u32 hi = is_64 ? config_read(f, offset + 4, 4) : 0;
   config_write(f, offset, 4, 0xFFFFFFFF);
@@ -202,8 +207,12 @@ static int size_bar(struct pci_function *f, int i) {
   u64 base = ((u64)hi << 32) | (lo & ~0xFu);
   int slots = is_64 ? 2 : 1;
   u64 size = lowest_set_bit(((u64)probe_hi << 32) | (probe_lo & ~0xFu));
-  if (0 == size || 0 == base || 0 != base % size || base + size < base) {
+  if (0 == size || 0 == base) {
     return slots;
+  }
+  if (0 != base % size || base + size < base) {
+    panic("PCI: %d:%d.%d BAR%d memory %lx size %lx is misaligned or wraps",
+          f->bus, f->slot, f->func, i, base, size);
   }
   bar->type = PCI_BAR_MEMORY;
   bar->size = size;
