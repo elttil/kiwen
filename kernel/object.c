@@ -136,12 +136,8 @@ void object_notify_listeners(struct object *obj) {
     if (!listener) {
       continue;
     }
-    // is_closed folds into both read and write readiness instead of being
-    // a separate event a listener has to ask for: once the peer is gone
-    // there is nothing left to wait for, so any listener wakes and finds
-    // out through its next real recv or send, which is what returns
-    // ERROR_IPC_CHANNEL_CLOSED. An out-of-band notification could race
-    // ahead of still-unread queued data.
+    // Closed wakes every listener, which finds out through its next recv or
+    // send.
     bool closed = obj->ready.is_closed;
     bool update_read =
         closed || ((KEVENT_CAN_READ & listener->flags) && obj->ready.can_read);
@@ -168,12 +164,7 @@ void object_notify_listeners(struct object *obj) {
 
     lock_acquire(&poll->updates_lock);
 
-    // Cannot fail: kpoll() reserved this list to the watch list's capacity
-    // when the listener was registered, and has_sent_update above means at
-    // most one entry per listener is ever outstanding. Checked rather than
-    // discarded, which is what it used to be - a refusal here is a
-    // listener that fired and will never be reported, so it has to be
-    // loud. Outside the assert, which must not carry the side effect.
+    // Cannot fail: kpoll() reserved this list at registration.
     bool queued = list_listener_add(&poll->updates, NULL, listener, NULL);
     sa_assert_check(queued);
     sa_assert_check(0 != list_listener_num_entries(&poll->updates));
@@ -182,15 +173,6 @@ void object_notify_listeners(struct object *obj) {
 
     listener->has_sent_update = true;
 
-    // Credit the task that owns this listener (listener->owner, set at
-    // ADD_OD time), not whichever task happens to be inside kpoll() on
-    // this poll right now.
-    //
-    // Gated on has_sent_update going false -> true - the `continue` above -
-    // rather than on an obj->ready transition. An object-wide can_read
-    // edge is the wrong granularity: a channel that takes a second write
-    // before its reader drains the first keeps can_read true throughout,
-    // so that edge never fires again and later arrivals go uncredited.
     struct task_anchor *owner = listener->owner;
     lock_acquire(&owner->lock);
     if (owner->task) {
@@ -243,13 +225,9 @@ WARN_UNUSED err_t object_add_listener(struct object *obj,
   return ERROR_SUCCESS;
 }
 
-// obj->ready.* is read everywhere else only under obj->listeners_lock or
-// listener->lock, never bare, so these setters take the lock too - a bare
-// write is not reliably visible to another core's kpoll() in any bounded
-// time. Each releases it before calling object_notify_listeners(), which
-// re-acquires it and is not reentrant-safe against its own lock.
-// A rising edge can end a wait.obj wait, which no listener stands for, so a
-// rise also wakes the core a task blocked on obj is parked on.
+// obj->ready is written under listeners_lock, released before
+// object_notify_listeners() takes it again. A rise also wakes a wait.obj
+// waiter, which has no listener.
 void object_notify_can_read(struct object *obj, bool can_read) {
   lock_acquire(&obj->listeners_lock);
   bool rose = can_read && !obj->ready.can_read;
@@ -286,9 +264,7 @@ void object_notify_is_closed(struct object *obj) {
   task_wake(target);
 }
 
-// TIMEOUT_IPC_DEFAULT asks the object; anything else is taken as
-// given. See include/syscalls.h for why this is resolved exactly once
-// rather than on every attempt.
+// TIMEOUT_IPC_DEFAULT asks the object; anything else is taken as given.
 static u64 object_resolve_timeout(const struct object *obj, u64 timeout) {
   return (TIMEOUT_IPC_DEFAULT == timeout) ? object_timeout(obj) : timeout;
 }
@@ -413,14 +389,7 @@ WARN_UNUSED err_t object_ipc_recv(struct object *obj, struct ubuf buffer,
   return err;
 }
 
-// A successful mmap takes a real reference on `obj`, the same `references`
-// count an od-table entry uses: a mapping keeps the object, and whatever
-// physical memory it owns, alive independently of its od number. Without
-// it, closing the od that was mmap()'d - normal once the mapping is all a
-// caller needs - runs the object's ->close and frees the backing frames
-// out from under a live mapping. raw_task_munmap() is the matching
-// release: it calls object_release() rather than freeing frames itself for
-// any od-backed mapping.
+// A successful mmap takes a reference on `obj`, released by the munmap.
 // `out_mapped` is how much really went in, which is not always `length`: a
 // DMA object is an all-or-nothing region whose size the caller may not
 // know. task_mmap() records that, not the request.
@@ -466,14 +435,8 @@ WARN_UNUSED err_t object_mmap(struct object *obj, void *addr, size_t length,
   return err;
 }
 
-// struct listener's contract is that poll and obj are NULL before they are
-// freed. Freeing obj->listeners' backing array and then obj itself would
-// leave the other side of each listener intact: whichever kpoll set still
-// holds that struct listener* in its `updates` list, with listener->obj
-// pointing at the object about to be freed, so the next kpoll_final()
-// dereferences it. This walks every listener still registered on this
-// object, removes it from its owning kpoll's `updates` queue and nulls
-// listener->obj.
+// Unqueues every listener still on obj and nulls its obj, before obj is
+// freed.
 static void object_invalidate_listeners(struct object *obj) {
   lock_acquire(&obj->listeners_lock);
   for (u32 i = 0; obj->listeners; i++) {
@@ -505,15 +468,8 @@ static void object_invalidate_listeners(struct object *obj) {
   lock_release(&obj->listeners_lock);
 }
 
-// Takes an extra, temporary reference on `obj`, but only if it is not
-// already committed to teardown - returns false if references is already
-// 0. An atomic increment alone is not enough: "read references, then
-// conditionally increment" is check-then-act, and a concurrent
-// object_release() can decrement in the gap. obj->listeners_lock makes both
-// sequences indivisible against each other, so a pin either sees
-// references > 0 and safely extends the lifetime - forcing whichever
-// decrement runs last to be the one that frees - or sees 0 and backs off
-// rather than resurrecting an object already mid-teardown.
+// False once references reached 0. Under listeners_lock, which
+// object_release() also decrements under.
 bool object_try_pin(struct object *obj) {
   lock_acquire(&obj->listeners_lock);
   bool ok = atomic_load_u32(&obj->references) > 0;
@@ -591,16 +547,7 @@ void object_release(struct object *obj) {
     shm_close(obj);
     break;
   case OBJECT_TYPE_KPOLL:
-    // kpoll.list/updates are this kpoll's own lists - what it watches and
-    // what is ready for it - not obj->listeners' record of who watches
-    // this object.
-    //
-    // Freeing their backing arrays is not enough: every live entry in
-    // kpoll.list is a struct listener* also sitting in some external
-    // object's obj->listeners, with ->poll pointing back into this kpoll.
-    // Without unregistering each one, those objects are left holding a
-    // listener whose ->poll dangles into memory about to be kfree()d. This
-    // runs the same teardown KEVENT_DEL_OD does, for all of them.
+    // Each listener's ->poll points into this object.
     for (u32 i = 0; i < obj->as.kpoll.list.length; i++) {
       struct listener *listener;
       if (!list_listener_get(&obj->as.kpoll.list, i, &listener) || !listener) {
@@ -637,9 +584,6 @@ void object_release(struct object *obj) {
   case OBJECT_TYPE_PCI_BUS:
   case OBJECT_TYPE_ADJTIME:
   case OBJECT_TYPE_PROCESS_GROUP: // every member holds a reference
-    // Nothing to release beyond the object itself: io_port/mmio/irq
-    // state is inline, and framebuffer points at a static global that
-    // outlives every object referencing it.
     break;
   default:
     panic("object_release: invalid object type %u", obj->type);
