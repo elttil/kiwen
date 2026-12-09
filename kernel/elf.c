@@ -247,16 +247,19 @@ WARN_UNUSED err_t elf_load_memory(const void *blob, size_t length, void **ds,
     u64 eager_bytes = file_end - p_vaddr_aligned;
     u64 lazy_bytes = (p_vaddr_aligned + pages_to_allocate * 0x1000) - file_end;
 
-    if (eager_bytes > 0 &&
-        !mmu_allocate_region((void *)p_vaddr_aligned, eager_bytes,
-                             MMU_FLAG_RW | MMU_FLAG_USER, alloc)) {
-      return ERROR_GENERIC_TODO;
+    if (eager_bytes > 0) {
+      if (!mmu_allocate_region((void *)p_vaddr_aligned, eager_bytes,
+                               MMU_FLAG_RW | MMU_FLAG_USER, alloc)) {
+        return ERROR_NO_MEMORY;
+      }
     }
-    if (lazy_bytes > 0 && !mmu_allocate_region((void *)file_end, lazy_bytes,
-                                               MMU_FLAG_RW | MMU_FLAG_USER |
-                                                   MMU_FLAG_FAKE_ALLOCATION,
-                                               alloc)) {
-      return ERROR_GENERIC_TODO;
+    if (lazy_bytes > 0) {
+      if (!mmu_allocate_region((void *)file_end, lazy_bytes,
+                               MMU_FLAG_RW | MMU_FLAG_USER |
+                                   MMU_FLAG_FAKE_ALLOCATION,
+                               alloc)) {
+        return ERROR_NO_MEMORY;
+      }
     }
     TRY(task_add_image_mapping((void *)p_vaddr_aligned,
                                pages_to_allocate * 0x1000, alloc));
