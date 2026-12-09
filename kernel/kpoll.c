@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
 #include <alloc.h>
 #include <error.h>
-#include <sys/kpoll.h>
+#include <kpoll.h>
 #include <task.h>
 #include <timer.h>
 

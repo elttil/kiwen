@@ -4,11 +4,11 @@
 #define OBJECT_H
 #include <dirent.h>
 #include <error.h>
+#include <kpoll.h>
 #include <lock.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <sv.h>
-#include <sys/kpoll.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <syscalls.h>
