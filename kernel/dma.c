@@ -16,8 +16,6 @@ void dma_close(struct object *obj) {
       device = NULL;
     }
   }
-  // Frees the frames, which credits whoever frame_alloc() charged for them -
-  // the owner travels with the frame, so nothing here has to know.
   mmu_dma_free(obj->as.dma.physical, obj->as.dma.size);
   alloc_release(obj->as.dma.allocator);
   if (device) {
@@ -25,12 +23,8 @@ void dma_close(struct object *obj) {
   }
 }
 
-// `length` is the caller's request and is deliberately not what gets
-// mapped: a DMA object is an all-or-nothing region, and a client that has
-// not read its header yet cannot know the size. `out_mapped` is how much
-// really went in, which is what task_mmap() has to record - a mapping whose
-// recorded length is shorter than its PTEs leaves the remainder to be found
-// by task_delete_maps()'s sweep and freed while this object still owns it.
+// Maps the whole object whatever `length` asks for; `out_mapped` is what went
+// in, and what task_mmap() must record.
 WARN_UNUSED err_t dma_mmap(struct object *obj, void *addr, size_t length,
                            int prot, int flags, size_t offset,
                            size_t *out_mapped, void **out) {
@@ -52,12 +46,7 @@ WARN_UNUSED err_t dma_mmap(struct object *obj, void *addr, size_t length,
   return ERROR_SUCCESS;
 }
 
-// No separate kmalloc'd internal struct anymore - the physical
-// address/size live inline in the object's own union (see object.h),
-// one fewer allocation+free pair per dma_alloc()/close().
 struct object *dma_alloc(size_t size, struct object *alloc) {
-  // The aligned size is what the object owns, and what it records:
-  // dma_mmap() maps that many bytes and mmu_dma_free() frees that many.
   u64 frames;
   if (!mmu_frames_for_bytes(size, &frames)) {
     return NULL;
