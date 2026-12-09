@@ -5,6 +5,7 @@
 #include <channel.h>
 #include <dma.h>
 #include <drivers/framebuffer.h>
+#include <drivers/serial.h>
 #include <error.h>
 #include <irq.h>
 #include <kmalloc.h>
@@ -69,6 +70,7 @@ static size_t object_size(enum object_type type) {
   case OBJECT_TYPE_SYSTEM_INFO:
   case OBJECT_TYPE_PCI_BUS:
   case OBJECT_TYPE_ADJTIME:
+  case OBJECT_TYPE_SERIAL:
     return offsetof(struct object, as);
   default:
     panic("object_size: invalid object type %u", type);
@@ -317,6 +319,9 @@ static u64 object_deadline_from(u64 remaining) {
 WARN_UNUSED err_t object_ipc_send(struct object *obj, struct ubuf buffer,
                                   struct object *const *objects,
                                   u32 object_count, size_t *rc, u64 *timeout) {
+  if (OBJECT_TYPE_SERIAL == obj->type) {
+    return serial_ipc_send(buffer, objects, object_count, rc);
+  }
   if (OBJECT_TYPE_CHANNEL_WRITER != obj->type) {
     return ERROR_OD_HAS_NO_IPC_SEND;
   }
@@ -425,6 +430,7 @@ WARN_UNUSED err_t object_mmap(struct object *obj, void *addr, size_t length,
   case OBJECT_TYPE_PCI_BUS:
   case OBJECT_TYPE_PCI_FUNCTION:
   case OBJECT_TYPE_ADJTIME:
+  case OBJECT_TYPE_SERIAL:
     return ERROR_OD_HAS_NO_MMAP;
   default:
     panic("object_mmap: invalid object type %u", obj->type);
@@ -503,6 +509,7 @@ static struct object *derived_device(struct object *obj) {
   case OBJECT_TYPE_PCI_BUS:
   case OBJECT_TYPE_PCI_FUNCTION:
   case OBJECT_TYPE_ADJTIME:
+  case OBJECT_TYPE_SERIAL:
     return NULL;
   default:
     panic("derived_device: invalid object type %u", obj->type);
@@ -583,6 +590,7 @@ void object_release(struct object *obj) {
   case OBJECT_TYPE_SYSTEM_INFO:
   case OBJECT_TYPE_PCI_BUS:
   case OBJECT_TYPE_ADJTIME:
+  case OBJECT_TYPE_SERIAL:
   case OBJECT_TYPE_PROCESS_GROUP: // every member holds a reference
     break;
   default:

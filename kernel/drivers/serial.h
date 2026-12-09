@@ -26,6 +26,10 @@ void serial_panic_force_unlock(void);
 void serial_history_read(u64 position, char *buf, u64 capacity,
                          u64 *out_position, u64 *out_length);
 
-// A serviced channel that writes FS_OP_WRITE requests to the console.
-WARN_UNUSED err_t serial_channel_object_create(struct object **out);
+// The console as an object: each ipc_send is an fs_request answered
+// synchronously over the writer attached first.
+WARN_UNUSED err_t serial_object_create(struct object **out);
+WARN_UNUSED err_t serial_ipc_send(struct ubuf buffer,
+                                  struct object *const *objects,
+                                  u32 object_count, size_t *rc);
 #endif // SERIAL_H

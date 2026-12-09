@@ -6,6 +6,7 @@
 #include <channel.h>
 #include <drivers/serial.h>
 #include <io.h>
+#include <kmalloc.h>
 #include <kprintf.h>
 #include <lock.h>
 #include <object.h>
@@ -206,10 +207,9 @@ static void append(const char *s, size_t length) {
 }
 
 // Speaks fs_request/fs_reply: FS_OP_WRITE and FS_OP_STAT only.
-static WARN_UNUSED err_t serial_service(void *ctx, const void *request,
+static WARN_UNUSED err_t serial_service(const void *request,
                                         size_t request_length, void *reply,
                                         size_t *reply_length) {
-  (void)ctx;
   // A sender truncates to FS_REQUEST_HEADER_SIZE plus whatever it put in
   // path[]/data[], which still covers the fixed fields read below.
   if (request_length < FS_REQUEST_HEADER_SIZE) {
@@ -254,8 +254,70 @@ static WARN_UNUSED err_t serial_service(void *ctx, const void *request,
   return ERROR_SUCCESS;
 }
 
-WARN_UNUSED err_t serial_channel_object_create(struct object **out) {
-  return channel_serviced_object_create(out, serial_service, NULL);
+WARN_UNUSED err_t serial_object_create(struct object **out) {
+  struct object *obj = object_allocate(&kernel_allocator, OBJECT_TYPE_SERIAL);
+  if (!obj) {
+    return ERROR_NO_MEMORY;
+  }
+  obj->ready.can_write = true;
+  *out = obj;
+  return ERROR_SUCCESS;
+}
+
+WARN_UNUSED err_t serial_ipc_send(struct ubuf buffer,
+                                  struct object *const *objects,
+                                  u32 object_count, size_t *rc) {
+  size_t length = buffer.length;
+  if (length > IPC_MAX_MSG_SIZE || object_count > IPC_MAX_ODS) {
+    return ERROR_IPC_MESSAGE_TOO_LARGE;
+  }
+  // The reply goes to the first attached object, a writer; the rest are
+  // ignored.
+  if (0 == object_count) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  struct object *reply_to = objects[0];
+  if (OBJECT_TYPE_CHANNEL_WRITER != reply_to->type) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+
+  struct object *reply_alloc = channel_allocator(reply_to);
+  // IPC_MAX_MSG_SIZE is too large for the kernel stack.
+  u8 *reply_buf = kmalloc_from(reply_alloc, IPC_MAX_MSG_SIZE);
+  if (!reply_buf) {
+    return ERROR_NO_MEMORY;
+  }
+  // The service reads a kernel copy, never the caller's memory.
+  u8 *request = kmalloc_from(reply_alloc, length ? length : 1);
+  if (!request) {
+    kfree(reply_buf);
+    return ERROR_NO_MEMORY;
+  }
+  err_t err;
+  if (ERROR_SUCCESS != (err = copyin(request, buffer, length))) {
+    kfree(request);
+    kfree(reply_buf);
+    return err;
+  }
+  size_t reply_length;
+  if (ERROR_SUCCESS !=
+      (err = serial_service(request, length, reply_buf, &reply_length))) {
+    kfree(request);
+    kfree(reply_buf);
+    return err;
+  }
+  kfree(request);
+
+  size_t sent;
+  u64 reply_timeout = TIMEOUT_IPC_DEFAULT;
+  err = object_ipc_send(reply_to, ubuf_kernel(reply_buf, reply_length), NULL, 0,
+                        &sent, &reply_timeout);
+  kfree(reply_buf);
+  if (ERROR_SUCCESS != err) {
+    return err;
+  }
+  ASSIGN_PTR(rc, length);
+  return ERROR_SUCCESS;
 }
 
 void serial_print(const char *s, size_t length) {

@@ -505,7 +505,7 @@ WARN_UNUSED err_t task_channel(int alloc_od, struct ubuf out_reader,
 
 WARN_UNUSED err_t task_serial_console(int *out_od) {
   struct object *obj;
-  TRY(serial_channel_object_create(&obj));
+  TRY(serial_object_create(&obj));
 
   err_t e;
   if (ERROR_SUCCESS != (e = task_od_install(&kernel_allocator, obj, out_od))) {

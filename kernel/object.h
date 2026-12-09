@@ -45,6 +45,7 @@ enum __attribute__((packed)) object_type {
   OBJECT_TYPE_THREAD,
   OBJECT_TYPE_PROCESS_GROUP,
   OBJECT_TYPE_ADJTIME,
+  OBJECT_TYPE_SERIAL,
 };
 
 // enum alloc_tier and ALLOC_NO_LIMIT live in syscalls.h: userland names
