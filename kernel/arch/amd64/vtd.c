@@ -611,8 +611,11 @@ static void parse_drhd(const struct dmar_drhd *e) {
   if (e->e.length < sizeof(*e)) {
     panic("IOMMU: DMAR DRHD of length %u", e->e.length);
   }
-  if (0 != e->segment || num_units >= MAX_UNITS) {
+  if (0 != e->segment) {
     return;
+  }
+  if (num_units >= MAX_UNITS) {
+    panic("IOMMU: more than %d remapping units", MAX_UNITS);
   }
   struct unit *u = &units[num_units++];
   u->base = e->base;
@@ -621,9 +624,11 @@ static void parse_drhd(const struct dmar_drhd *e) {
   const u8 *p = (const u8 *)(e + 1);
   struct scope scope;
   while (next_scope(&p, (const u8 *)e + e->e.length, &scope)) {
-    if (u->num_scopes < MAX_SCOPES) {
-      u->scopes[u->num_scopes++] = scope;
+    if (u->num_scopes >= MAX_SCOPES) {
+      panic("IOMMU: unit at %lx has more than %d device scopes", u->base,
+            MAX_SCOPES);
     }
+    u->scopes[u->num_scopes++] = scope;
   }
   klog(LOG_NOTE, "IOMMU: unit at %lx%s, %d scopes", u->base,
        u->include_all ? ", include-all" : "", (int)u->num_scopes);
@@ -633,8 +638,11 @@ static void parse_rmrr(const struct dmar_rmrr *e) {
   if (e->e.length < sizeof(*e)) {
     panic("IOMMU: DMAR RMRR of length %u", e->e.length);
   }
-  if (0 != e->segment || num_rmrrs >= MAX_RMRRS) {
+  if (0 != e->segment) {
     return;
+  }
+  if (num_rmrrs >= MAX_RMRRS) {
+    panic("IOMMU: more than %d RMRRs", MAX_RMRRS);
   }
   if (0 != e->base % PAGE_SIZE || 0 != (e->limit + 1) % PAGE_SIZE ||
       e->limit < e->base) {
@@ -647,9 +655,14 @@ static void parse_rmrr(const struct dmar_rmrr *e) {
   const u8 *p = (const u8 *)(e + 1);
   struct scope scope;
   while (next_scope(&p, (const u8 *)e + e->e.length, &scope)) {
-    if (SCOPE_ENDPOINT == scope.type && r->num_devices < MAX_RMRR_DEVICES) {
-      r->devices[r->num_devices++] = scope.at;
+    if (SCOPE_ENDPOINT != scope.type) {
+      continue;
     }
+    if (r->num_devices >= MAX_RMRR_DEVICES) {
+      panic("IOMMU: RMRR %lx-%lx names more than %d devices", r->base,
+            r->end - 1, MAX_RMRR_DEVICES);
+    }
+    r->devices[r->num_devices++] = scope.at;
   }
   for (u8 i = 0; i < r->num_devices; i++) {
     klog(LOG_NOTE, "IOMMU: RMRR %lx-%lx for %x:%x.%x", r->base, r->end - 1,
@@ -814,7 +827,7 @@ static void create_boot_domains(void) {
         continue;
       }
       if (num_boot_domains >= MAX_BOOT_DOMAINS) {
-        continue;
+        panic("IOMMU: more than %d devices with RMRRs", MAX_BOOT_DOMAINS);
       }
       struct iommu_domain *d = domain_create(u, at, &kernel_allocator);
       if (!d) {
