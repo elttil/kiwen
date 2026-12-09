@@ -41,9 +41,7 @@
 
 struct multiboot_tag *tags;
 
-// The init image, found among the multiboot modules by kmain2() and
-// exec'd by init_task() below - which runs as a separate task, so
-// these cannot be kmain2()'s own locals.
+// Not kmain2() locals: init_task() reads them from its own task.
 static void *initblob_address = NULL;
 static size_t initblob_length = 0;
 // What follows "initblob" on its module line, passed to init as argv[1..].
@@ -148,11 +146,6 @@ static void init_task(void *arg) {
     panic("init has no root allocator: %s (%d)", error_name(e), e);
   }
 
-  // init carries what it needs to reach the disk inside its own ELF, so the
-  // kernel's only job is getting init running. There is no path-based exec
-  // fallback: the kernel has no filesystem of its own to resolve
-  // "/bin/init" through, so a missing initblob is a boot configuration
-  // error.
   sa_assert_check(initblob_address && "No embedded init blob found in the "
                                       "multiboot modules");
   // exec consumes args/envs, so both the array and the sv in it have to
@@ -234,8 +227,7 @@ static void kmain2(void) {
 
   klog(LOG_SUCCESS, "Enabled APIC");
 
-  // Before smp_init(), so every AP inherits the measurement instead of
-  // racing to make its own - see apic_calibrate_timer().
+  // Before smp_init(), so every AP inherits the measurement.
   apic_calibrate_timer();
 
   for (struct multiboot_tag *tag = tags; tag->type != MULTIBOOT_TAG_TYPE_END;
@@ -276,9 +268,6 @@ static void kmain2(void) {
   sa_assert_check(task_init());
   klog(LOG_SUCCESS, "Scheduler Initialized");
 
-  // There is no kernel-side filesystem of any kind. Device access is a
-  // userland driver (ahcid, ps2d) holding a capability from "/hw/", so
-  // there is nothing to register here.
   syscall_init();
 
   pci_scan();
