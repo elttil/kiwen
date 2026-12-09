@@ -28,12 +28,8 @@ int error_to_errno(err_t error) {
     return EBADF;
   case ERROR_OD_HAS_NO_WRITE:
   case ERROR_OD_HAS_NO_READ:
-  case ERROR_OD_HAS_NO_GETDENT:
-  case ERROR_OD_HAS_NO_TRUNCATE:
   case ERROR_OD_HAS_NO_STAT:
   case ERROR_OD_HAS_NO_KPOLL:
-  case ERROR_OD_HAS_NO_SENDOD:
-  case ERROR_OD_HAS_NO_RECVOD:
   case ERROR_OD_HAS_NO_IPC_SEND:
   case ERROR_OD_HAS_NO_IPC_RECV:
   case ERROR_OPERATION_NOT_SUPPORTED:
@@ -43,7 +39,6 @@ int error_to_errno(err_t error) {
     return ESPIPE;
   // POSIX: mmap() of something unmappable is ENODEV.
   case ERROR_OD_HAS_NO_MMAP:
-  case ERROR_MMAP_NOT_SUPPORTED:
     return ENODEV;
   case ERROR_OD_NOT_CONNECTED:
     return ENOTCONN;
@@ -53,8 +48,6 @@ int error_to_errno(err_t error) {
   case ERROR_READ_WOULD_BLOCK:
   case ERROR_WRITE_WOULD_BLOCK:
   case ERROR_OPEN_WOULD_BLOCK:
-  case ERROR_RECVOD_WOULD_BLOCK:
-  case ERROR_SENDOD_WOULD_BLOCK:
     return EWOULDBLOCK;
   case ERROR_TASK_NOT_FOUND:
   case ERROR_NOT_A_PROCESS:
@@ -70,8 +63,6 @@ int error_to_errno(err_t error) {
     return ENFILE;
   case ERROR_INVALID_ELF_HEADER:
     return ENOEXEC;
-  case ERROR_MASTER_INCOMING_CONNECTIONS_FULL:
-    return ECONNREFUSED;
   case ERROR_IPC_MESSAGE_TOO_LARGE:
     return EMSGSIZE;
   case ERROR_PERMISSION_DENIED:

@@ -31,12 +31,12 @@ const TIMEOUT_DEFAULT_SEC: i64 = -1;
 
 /// Interrupted for a signal handler; the timeout cell holds the remainder, so re-issue verbatim.
 /// err_t values are positional in include/error.h's enum: an entry added before one shifts it.
-const ERROR_RESTART: i32 = 50;
+const ERROR_RESTART: i32 = 42;
 const SYS_KPOLL_CREATE: u64 = 47;
 const SYS_IPC_CONTROL: u64 = 51;
 
 /// Nothing to receive yet on a non-blocking od; not a failure.
-pub const ERROR_READ_WOULD_BLOCK: i32 = 25;
+pub const ERROR_READ_WOULD_BLOCK: i32 = 20;
 
 const IPC_CONTROL_SETFL: u64 = 1;
 const O_NONBLOCK: u64 = 1 << 0;
