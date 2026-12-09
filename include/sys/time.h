@@ -30,12 +30,11 @@ struct tm {
 typedef int clockid_t;
 typedef long clock_t;
 
-// clock() reports milliseconds scaled to this, so the resolution is
-// really 1ms regardless - see time/clock.c.
+// clock() has 1 ms resolution whatever this says.
 #define CLOCKS_PER_SEC 1000000L
 struct timespec {
-  time_t tv_sec; // Seconds.
-  long tv_nsec;  // Nanoseconds.
+  time_t tv_sec;
+  long tv_nsec;
 };
 
 struct timeval {
