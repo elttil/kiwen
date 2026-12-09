@@ -10,10 +10,11 @@ void dma_close(struct object *obj) {
   struct object *device = obj->as.dma.device;
   // Untranslated, the device reaches the frames until its teardown, which
   // has to come first if this holds the last reference.
-  if (device &&
-      !pci_dma_unmap(device, obj->as.dma.device_address, obj->as.dma.size)) {
-    object_release(device);
-    device = NULL;
+  if (device) {
+    if (!pci_dma_unmap(device, obj->as.dma.device_address, obj->as.dma.size)) {
+      object_release(device);
+      device = NULL;
+    }
   }
   // Frees the frames, which credits whoever frame_alloc() charged for them -
   // the owner travels with the frame, so nothing here has to know.
