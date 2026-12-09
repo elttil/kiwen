@@ -75,6 +75,7 @@ const char *error_name(err_t error) {
     NAME(ERROR_NO_PROTOCOL_OPTION)
     NAME(ERROR_NOT_A_GROUP)
     NAME(ERROR_NO_GROUP)
+    NAME(ERROR_OD_HAS_NO_ADJTIME)
   default:
     return "unknown error";
   }
