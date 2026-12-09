@@ -325,7 +325,9 @@ void kmain(u32 magic, paddr_t arg, bool has_sse) {
   }
   csprng_init();
 
-  serial_init();
+  if (!serial_init()) {
+    klog(LOG_WARN, "serial loopback self-test failed");
+  }
 
   gdt_init();
 

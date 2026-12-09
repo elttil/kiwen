@@ -5,7 +5,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-int serial_init(void);
+// False if the loopback self-test fails.
+bool serial_init(void);
 // Queues `s` in one piece; serial_kick() or serial_flush() sends it.
 void serial_print(const char *s, size_t length);
 // Sends everything queued, unless another core is already sending, which then
