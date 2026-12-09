@@ -201,9 +201,9 @@ static void init_task(void *arg) {
   void *mounts = kmalloc_from(root, mounts_length);
   sa_assert_check(mounts);
   memcpy(mounts, init_mounts, mounts_length);
-  UNUSED(task_exec_mem(initblob_address, initblob_length, args, num_args, NULL,
-                       0, mounts, mounts_length, root));
-  sa_assert_check(0);
+  e = task_exec_mem(initblob_address, initblob_length, args, num_args, NULL, 0,
+                    mounts, mounts_length, root);
+  panic("exec of init failed: %s (%d)", error_name(e), e);
 }
 
 static void kmain2(void) {
