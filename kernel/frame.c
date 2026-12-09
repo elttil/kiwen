@@ -446,10 +446,6 @@ static u64 count_free_frames(void) {
   for (size_t i = 0; i < num_frame_words; i++) {
     count += 64 - popcount64(frame_bitmap[i]);
   }
-  // TODO: Fix this, it should be able to handle frame zero.
-  if (num_frame_words > 0 && !(frame_bitmap[0] & 1)) {
-    count--;
-  }
   return count;
 }
 
@@ -477,10 +473,6 @@ static paddr_t frame_scan_take(u64 count) {
       }
 
       for (size_t j = 0; j < 64; j++) {
-        // TODO: Fix this, it should be able to handle frame zero.
-        if (j == 0 && i == 0) {
-          continue;
-        }
         if (taken & ((u64)1 << j)) {
           left = count;
           continue;
@@ -835,6 +827,8 @@ void frame_init(struct multiboot_tag *tags) {
   boot_tags = tags;
   boot_ram_end =
       free_available_ram(tags, 0, (u64)BOOT_FRAME_WORDS * 64 * PAGE_SIZE);
+  // Never handed out: paddr_t 0 names no frame.
+  frame_mark_used(0, PAGE_SIZE);
   record_ram_ranges(tags);
   reserve_modules(tags);
 }
