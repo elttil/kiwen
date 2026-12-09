@@ -232,11 +232,10 @@ static WARN_UNUSED err_t serial_service(void *ctx, const void *request,
 
   if (FS_OP_WRITE == req->op) {
     size_t len = req->arg;
-    if (len > FS_DATA_MAX) {
-      len = FS_DATA_MAX;
-    }
-    if (len > request_length - FS_REQUEST_HEADER_SIZE) {
-      len = request_length - FS_REQUEST_HEADER_SIZE;
+    if (len > FS_DATA_MAX || len > request_length - FS_REQUEST_HEADER_SIZE) {
+      rep->status = ERROR_INVALID_ARGUMENT;
+      *reply_length = FS_REPLY_HEADER_SIZE;
+      return ERROR_SUCCESS;
     }
     append((const char *)req->data, len);
     task_poke_an_idle_core();
