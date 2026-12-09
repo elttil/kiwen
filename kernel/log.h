@@ -11,7 +11,6 @@ enum log_level {
   LOG_NOTE,
 };
 
-void log_char(const char c);
 void klog(enum log_level level, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
 void dump_backtrace(u32 max_frames);

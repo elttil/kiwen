@@ -8,11 +8,6 @@
 #include <panic.h>
 #include <stdarg.h>
 
-struct stackframe {
-  struct stackframe *ebp;
-  u32 eip;
-};
-
 static u32 x = 0;
 static u32 y = 0;
 
