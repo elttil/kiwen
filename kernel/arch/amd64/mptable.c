@@ -14,6 +14,7 @@ struct mp_floating_pointer {
   u8 checksum;
   u8 features[5];
 } __attribute__((packed));
+_Static_assert(sizeof(struct mp_floating_pointer) == 16, "MP floating pointer");
 
 struct mp_config_table {
   char signature[4];
@@ -30,6 +31,7 @@ struct mp_config_table {
   u8 extended_table_checksum;
   u8 reserved;
 } __attribute__((packed));
+_Static_assert(sizeof(struct mp_config_table) == 44, "MP config table header");
 
 #define MP_ENTRY_PROCESSOR 0
 #define MP_ENTRY_BUS 1
@@ -42,6 +44,7 @@ struct mp_bus {
   u8 bus_id;
   char bus_type[6];
 } __attribute__((packed));
+_Static_assert(sizeof(struct mp_bus) == 8, "MP bus entry");
 
 struct mp_io_interrupt {
   u8 type;
@@ -52,6 +55,7 @@ struct mp_io_interrupt {
   u8 ioapic_id;
   u8 ioapic_pin;
 } __attribute__((packed));
+_Static_assert(sizeof(struct mp_io_interrupt) == 8, "MP I/O interrupt entry");
 
 #define MP_INTERRUPT_INT 0
 
