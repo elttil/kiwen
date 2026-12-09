@@ -96,31 +96,26 @@ void sa_assert_failed(const char *kind, const char *expr, const char *file,
 #endif
 
 #define UNUSED(expr)                                                           \
-  if (expr) {                                                                  \
-  }
+  do {                                                                         \
+    if (expr) {                                                                \
+    }                                                                          \
+  } while (0)
 
 #define TRY(expr)                                                              \
-  {                                                                            \
+  do {                                                                         \
     err_t macro_error;                                                         \
     if (ERROR_SUCCESS != (macro_error = (expr))) {                             \
       return macro_error;                                                      \
     }                                                                          \
-  }
-
-#define TRY_COND(expr, var, label)                                             \
-  {                                                                            \
-    err_t macro_error;                                                         \
-    if (ERROR_SUCCESS != (macro_error = (expr))) {                             \
-      var = macro_error;                                                       \
-      goto label;                                                              \
-    }                                                                          \
-  }
+  } while (0)
 
 #define ASSIGN_PTR(ptr, value)                                                 \
-  if (ptr) {                                                                   \
-    *(ptr) = (value);                                                          \
-  } else {                                                                     \
-    (void)(value);                                                             \
-  }
+  do {                                                                         \
+    if (ptr) {                                                                 \
+      *(ptr) = (value);                                                        \
+    } else {                                                                   \
+      (void)(value);                                                           \
+    }                                                                          \
+  } while (0)
 
 #endif // ERROR_H
