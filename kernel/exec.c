@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
 #include <alloc.h>
 #include <arch/amd64/fpu.h>
+#include <atomic.h>
 #include <elf.h>
 #include <kmalloc.h>
 #include <mmu.h>
@@ -150,7 +151,7 @@ static WARN_UNUSED err_t exec_load(const void *blob, size_t length,
 
   // Handlers belong to the old image; pending signals stay with the task.
   task->process->signal_dispatch = 0;
-  task->process->signal_handled = 0;
+  atomic_store_u32(&task->process->signal_handled, 0);
   task->signal_blocked = 0;
 
   void *program_end;
