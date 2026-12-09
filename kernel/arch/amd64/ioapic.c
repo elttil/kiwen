@@ -24,10 +24,10 @@ struct ioapic {
   struct ioapic *next;
 };
 
-struct ioapic *head = NULL;
+static struct ioapic *ioapics = NULL;
 
 static struct ioapic *get_from_id(u8 id) {
-  struct ioapic *entry = head;
+  struct ioapic *entry = ioapics;
   for (; entry; entry = entry->next) {
     if (entry->id == id) {
       return entry;
@@ -69,11 +69,11 @@ struct irq_entry {
   u64 trigger_mode : 1;
   u64 mask : 1;
   u64 reserved : 39;
-  u64 destionation : 8;
+  u64 destination : 8;
 };
 
 bool ioapic_from_gsi(u32 gsi, u8 *id, u8 *num) {
-  for (struct ioapic *p = head; p; p = p->next) {
+  for (struct ioapic *p = ioapics; p; p = p->next) {
     if (gsi >= p->gsi_base && gsi - p->gsi_base <= p->max_entry) {
       *id = p->id;
       *num = (u8)(gsi - p->gsi_base);
@@ -154,7 +154,7 @@ void ioapic_handler_install(u8 id, u8 num, bool active_low, bool level,
   entry.trigger_mode = level;
   entry.mask = 0;
   entry.reserved = 0;
-  entry.destionation = 0; // Just send everything to core 0
+  entry.destination = 0; // Just send everything to core 0
   u64 t;
   memcpy(&t, &entry, sizeof(t));
   lock_acquire(&p->lock);
@@ -182,8 +182,8 @@ static bool ioapic_add(struct processor_io_apic *e, struct object *alloc) {
   lock_release(&entry->lock);
   entry->max_entry = (ioapic_read32(entry->base, IOAPICVER) >> 16) & 0xFF;
 
-  entry->next = head;
-  head = entry;
+  entry->next = ioapics;
+  ioapics = entry;
 
   for (u32 i = 0; i <= entry->max_entry; i++) {
     ioapic_set_mask_irq(entry->id, (u8)i, true);
