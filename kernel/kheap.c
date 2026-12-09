@@ -385,7 +385,7 @@ void kheap_free(void *p) {
       // is the parent.
       void *page = slab_forget(e, idx, s);
       lock_release(&kheap_lock);
-      UNUSED(mmu_unmap_frames(page, PAGE_SIZE, true));
+      mmu_unmap_frames(page, PAGE_SIZE, true);
       return;
     }
     list_push(&h->empty[c], s);
@@ -434,7 +434,7 @@ void kheap_donate(struct object *dying, struct object *parent) {
     if (!page) {
       break;
     }
-    UNUSED(mmu_unmap_frames(page, PAGE_SIZE, true));
+    mmu_unmap_frames(page, PAGE_SIZE, true);
   }
 
   lock_acquire(&kheap_lock);
