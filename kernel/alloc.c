@@ -197,7 +197,8 @@ static void alloc_respend(u64 *spent, u64 old_limit, u64 new_limit) {
   if (now >= was) {
     *spent += now - was;
   } else {
-    *spent = (*spent > was - now) ? *spent - (was - now) : 0;
+    sa_assert_check(*spent >= was - now);
+    *spent -= was - now;
   }
 }
 
