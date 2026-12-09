@@ -8,7 +8,7 @@
 void timer_mark_boot(void);
 void timer_init(struct multiboot_tag *tags);
 WARN_UNUSED struct object *timer_adjtime_object_create(struct object *alloc);
-WARN_UNUSED err_t timer_adjtime(struct timespec delay);
+WARN_UNUSED err_t timer_adjtime(struct timespec delta);
 u64 timer_get_ns(void);
 u64 timer_get_ms(void);
 u64 timer_get_us(void);
