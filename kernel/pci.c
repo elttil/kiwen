@@ -381,9 +381,8 @@ void pci_scan(void) {
         continue;
       }
       if (num_functions >= MAX_FUNCTIONS) {
-        klog(LOG_WARN, "PCI: more than %d functions, ignoring %d:%d",
-             MAX_FUNCTIONS, bus, slot);
-        continue;
+        panic("PCI: more than %d functions, at %d:%d", MAX_FUNCTIONS, bus,
+              slot);
       }
       struct pci_function *f = &functions[num_functions++];
       *f = probe;
