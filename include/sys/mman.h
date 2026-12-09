@@ -42,24 +42,19 @@ err_t sa_mmap_from(int allocator, void *addr, size_t length, int prot,
 // uses sa_mmap_from() for that mapping.
 err_t sa_mmap(void *addr, size_t length, int prot, int flags, int od,
               size_t offset, void **out);
-void *mmap(void *addr, size_t length, int prot, int flags, int fd,
+void *mmap(void *addr, size_t length, int prot, int flags, int od,
            size_t offset);
 // Sets the allocator sa_mmap() charges by default from "/mem/self" in the
 // current mount table, to SA_NO_ALLOCATOR if the table does not name one.
-// Authoritative, not additive: a namespace that drops the name drops the
-// charge, rather than leaving libc pointing at an od that namespace closed.
-// Every door into a new namespace goes through this: exec, and
-// sandbox_enter().
+// Every entry into a new namespace (exec, sandbox_enter()) calls this.
 void sa_adopt_default_allocator(void);
 // What sa_mmap() and the exec wrappers charge against when no allocator is
 // named explicitly.
 int sa_default_allocator(void);
-// Mints an allocator derived from `parent`. Limits never widen, so this
-// needs no privilege of its own - see SYS_ALLOC_MINT in syscalls.h.
+// Mints an allocator derived from `parent`, as SYS_ALLOC_MINT.
 err_t sa_alloc_mint(int parent, u64 tier, u64 virtual_limit, u64 resident_limit,
                     int *out_od);
-// Narrows `allocator` in place - see SYS_ALLOC_REDUCE in syscalls.h.
-// ALLOC_NO_LIMIT keeps a limit as it is.
+// Narrows `allocator` in place, as SYS_ALLOC_REDUCE.
 err_t sa_alloc_reduce(int allocator, u64 virtual_limit, u64 resident_limit);
 err_t sa_munmap(void *addr, size_t length);
 err_t sa_mprotect(void *addr, size_t length, int prot);
