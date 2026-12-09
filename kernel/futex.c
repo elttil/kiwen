@@ -83,7 +83,11 @@ WARN_UNUSED err_t task_futex_wait(u64 address, struct ubuf word, u32 expected,
     if (atomic_load_u32(&w.woken)) {
       break;
     }
-    if (task_kill_pending() || task_signal_claim()) {
+    if (task_kill_pending()) {
+      result = ERROR_RESTART;
+      break;
+    }
+    if (task_signal_claim()) {
       result = ERROR_RESTART;
       break;
     }
@@ -115,7 +119,10 @@ WARN_UNUSED err_t task_futex_wait(u64 address, struct ubuf word, u32 expected,
 }
 
 WARN_UNUSED err_t task_futex_wake(u64 address, u64 count, u64 *out_woken) {
-  if (0 != address % sizeof(u32) || !mmu_is_user_range((void *)address, 4)) {
+  if (0 != address % sizeof(u32)) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  if (!mmu_is_user_range((void *)address, 4)) {
     return ERROR_INVALID_ARGUMENT;
   }
   struct process *p = get_current_task()->process;

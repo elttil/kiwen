@@ -325,9 +325,11 @@ WARN_UNUSED err_t task_od_dup2(struct object *alloc, int old_od, int new_od) {
   // One critical section, so no sibling can claim new_od in between.
   lock_acquire(&p->ods_lock);
   struct object *obj = NULL;
-  if (!list_object_get(&p->ods, (u32)old_od, &obj) || !obj) {
-    lock_release(&p->ods_lock);
-    return ERROR_INVALID_OD;
+  if (!list_object_get(&p->ods, (u32)old_od, &obj)) {
+    goto err_invalid_od;
+  }
+  if (!obj) {
+    goto err_invalid_od;
   }
   if (old_od == new_od) {
     lock_release(&p->ods_lock);
@@ -349,6 +351,9 @@ WARN_UNUSED err_t task_od_dup2(struct object *alloc, int old_od, int new_od) {
     object_release(prior);
   }
   return ERROR_SUCCESS;
+err_invalid_od:
+  lock_release(&p->ods_lock);
+  return ERROR_INVALID_OD;
 }
 
 WARN_UNUSED err_t task_od_dup(struct object *alloc, int od, int offset,
@@ -493,11 +498,16 @@ WARN_UNUSED err_t task_channel(int alloc_od, struct ubuf out_reader,
     object_release(writer);
     return e;
   }
-  if (ERROR_SUCCESS != (e = UBUF_PUT(out_reader, reader_od)) ||
-      ERROR_SUCCESS != (e = UBUF_PUT(out_writer, writer_od))) {
-    task_od_uninstall(reader_od, reader);
-    task_od_uninstall(writer_od, writer);
+  if (ERROR_SUCCESS != (e = UBUF_PUT(out_reader, reader_od))) {
+    goto err_channel_put;
   }
+  if (ERROR_SUCCESS != (e = UBUF_PUT(out_writer, writer_od))) {
+    goto err_channel_put;
+  }
+  return ERROR_SUCCESS;
+err_channel_put:
+  task_od_uninstall(reader_od, reader);
+  task_od_uninstall(writer_od, writer);
   return e;
 }
 
@@ -565,10 +575,15 @@ WARN_UNUSED err_t task_ipc_call(int od, struct ubuf buffer, struct ubuf ods,
   size_t rc;
   e = object_ipc_send(obj, buffer, objects, (u32)od_count + 1, &rc, timeout);
   object_release(objects[0]);
-  if (ERROR_SUCCESS != e ||
-      ERROR_SUCCESS != (e = UBUF_PUT(out_reply, reader_od))) {
-    task_od_uninstall(reader_od, reader);
+  if (ERROR_SUCCESS != e) {
+    goto err_call;
   }
+  if (ERROR_SUCCESS != (e = UBUF_PUT(out_reply, reader_od))) {
+    goto err_call;
+  }
+  return ERROR_SUCCESS;
+err_call:
+  task_od_uninstall(reader_od, reader);
   return e;
 }
 
@@ -591,12 +606,15 @@ WARN_UNUSED err_t task_ipc_recv(int od, struct ubuf buffer, struct ubuf out_len,
     // An add fills the lowest hole first, so this is the furthest it reaches.
     u32 needed = list_object_num_entries(&p->ods) + capacity;
     u32 reach = (needed > p->ods.length) ? needed : p->ods.length;
-    bool room =
-        needed <= TASK_OD_LIMIT && list_object_reserve(&p->ods, alloc, reach);
-    lock_release(&p->ods_lock);
-    if (!room) {
+    if (needed > TASK_OD_LIMIT) {
+      lock_release(&p->ods_lock);
       return ERROR_NO_MEMORY;
     }
+    if (!list_object_reserve(&p->ods, alloc, reach)) {
+      lock_release(&p->ods_lock);
+      return ERROR_NO_MEMORY;
+    }
+    lock_release(&p->ods_lock);
   }
   size_t rc;
   struct object *objects[IPC_MAX_ODS];
@@ -625,14 +643,21 @@ WARN_UNUSED err_t task_ipc_recv(int od, struct ubuf buffer, struct ubuf out_len,
   lock_release(&p->ods_lock);
   u64 length = rc;
   u64 total = count;
-  if (ERROR_SUCCESS != (err = copyout(ods, numbers, installed * sizeof(int))) ||
-      ERROR_SUCCESS != (err = UBUF_PUT(out_len, length)) ||
-      ERROR_SUCCESS != (err = UBUF_PUT(out_od_count, total))) {
-    // Nothing the caller cannot name may stay installed.
-    for (u32 i = 0; i < installed; i++) {
-      if (numbers[i] >= 0) {
-        task_od_uninstall(numbers[i], objects[i]);
-      }
+  if (ERROR_SUCCESS != (err = copyout(ods, numbers, installed * sizeof(int)))) {
+    goto err_recv_put;
+  }
+  if (ERROR_SUCCESS != (err = UBUF_PUT(out_len, length))) {
+    goto err_recv_put;
+  }
+  if (ERROR_SUCCESS != (err = UBUF_PUT(out_od_count, total))) {
+    goto err_recv_put;
+  }
+  return ERROR_SUCCESS;
+err_recv_put:
+  // Nothing the caller cannot name may stay installed.
+  for (u32 i = 0; i < installed; i++) {
+    if (numbers[i] >= 0) {
+      task_od_uninstall(numbers[i], objects[i]);
     }
   }
   return err;
@@ -647,7 +672,10 @@ static WARN_UNUSED err_t task_join(struct object *obj,
     if (nohang) {
       return ERROR_WAITOD_WOULD_BLOCK;
     }
-    if (task_kill_pending() || task_signal_claim()) {
+    if (task_kill_pending()) {
+      return ERROR_RESTART;
+    }
+    if (task_signal_claim()) {
       return ERROR_RESTART;
     }
     task_set_wait(obj, TASK_WAIT_READ, TIMEOUT_IPC_FOREVER);
@@ -756,7 +784,10 @@ WARN_UNUSED err_t task_waitod(int od, struct ubuf_optional exit_code,
       if (!matched) {
         return no_matching_child(p, task->wait_child);
       }
-      if (task_kill_pending() || task_signal_claim()) {
+      if (task_kill_pending()) {
+        return ERROR_RESTART;
+      }
+      if (task_signal_claim()) {
         return ERROR_RESTART;
       }
       task->wait_for_child = true;
@@ -1042,9 +1073,11 @@ WARN_UNUSED err_t task_od_get(int od, struct object **out) {
   }
   lock_acquire(&p->ods_lock);
   struct object *obj = NULL;
-  if (!list_object_get(&p->ods, (u32)od, &obj) || !obj) {
-    lock_release(&p->ods_lock);
-    return ERROR_INVALID_OD;
+  if (!list_object_get(&p->ods, (u32)od, &obj)) {
+    goto err_invalid_od;
+  }
+  if (!obj) {
+    goto err_invalid_od;
   }
   if (hold) {
     atomic_fetch_add_u32(&obj->references, 1);
@@ -1053,6 +1086,9 @@ WARN_UNUSED err_t task_od_get(int od, struct object **out) {
   lock_release(&p->ods_lock);
   *out = obj;
   return ERROR_SUCCESS;
+err_invalid_od:
+  lock_release(&p->ods_lock);
+  return ERROR_INVALID_OD;
 }
 
 void task_od_put_held(void) {
@@ -1080,7 +1116,10 @@ void task_od_uninstall(int od, struct object *obj) {
   struct process *p = get_current_task()->process;
   lock_acquire(&p->ods_lock);
   struct object *current = NULL;
-  bool ours = list_object_get(&p->ods, (u32)od, &current) && current == obj;
+  bool ours = false;
+  if (list_object_get(&p->ods, (u32)od, &current)) {
+    ours = current == obj;
+  }
   if (ours) {
     list_object_remove(&p->ods, (u32)od);
   }
@@ -1140,9 +1179,11 @@ WARN_UNUSED err_t task_od_close(int od) {
   struct process *p = get_current_task()->process;
   lock_acquire(&p->ods_lock);
   struct object *obj = NULL;
-  if (!list_object_get(&p->ods, (u32)od, &obj) || !obj) {
-    lock_release(&p->ods_lock);
-    return ERROR_INVALID_OD;
+  if (!list_object_get(&p->ods, (u32)od, &obj)) {
+    goto err_invalid_od;
+  }
+  if (!obj) {
+    goto err_invalid_od;
   }
   list_object_remove(&p->ods, (u32)od);
   lock_release(&p->ods_lock);
@@ -1150,6 +1191,9 @@ WARN_UNUSED err_t task_od_close(int od) {
   kpoll_close_listeners_for_od(p, od, obj);
   object_release(obj);
   return ERROR_SUCCESS;
+err_invalid_od:
+  lock_release(&p->ods_lock);
+  return ERROR_INVALID_OD;
 }
 
 WARN_UNUSED err_t task_set_name(struct sv name, struct object *alloc) {
@@ -1520,10 +1564,11 @@ WARN_UNUSED err_t task_fork(struct syscall_arguments *regs, int alloc_od,
   if (proc_obj) {
     // A process never holds a handle to itself; drop the child's copy.
     struct object *copy = NULL;
-    if (list_object_get(&task->process->ods, (u32)child_od, &copy) &&
-        copy == proc_obj) {
-      list_object_remove(&task->process->ods, (u32)child_od);
-      object_release(proc_obj);
+    if (list_object_get(&task->process->ods, (u32)child_od, &copy)) {
+      if (copy == proc_obj) {
+        list_object_remove(&task->process->ods, (u32)child_od);
+        object_release(proc_obj);
+      }
     }
   }
 
@@ -1548,18 +1593,25 @@ WARN_UNUSED err_t task_fork(struct syscall_arguments *regs, int alloc_od,
   // reaches the child or has already marked the parent.
   group_inherit(child->parent, child);
   pid_t child_pid = (pid_t)child->pid;
-  if (ERROR_SUCCESS != (err = UBUF_PUT(pid, child_pid)) ||
-      ERROR_SUCCESS != (err = UBUF_PUT_OPTIONAL(out_child_od, child_od))) {
-    child->exiting = true;
-    child->exit_code = TASK_KILL_EXIT_CODE;
-    child->parent = pid1_process;
-    if (proc_obj) {
-      task_od_uninstall(child_od, proc_obj);
-    }
-  } else if (process_is_exiting(child->parent)) {
+  if (ERROR_SUCCESS != (err = UBUF_PUT(pid, child_pid))) {
+    goto err_untold;
+  }
+  if (ERROR_SUCCESS != (err = UBUF_PUT_OPTIONAL(out_child_od, child_od))) {
+    goto err_untold;
+  }
+  if (process_is_exiting(child->parent)) {
     // The parent was killed before the child existed, so the child dies too.
     child->exiting = true;
     child->exit_code = TASK_KILL_EXIT_CODE;
+  }
+  task_publish(task);
+  return ERROR_SUCCESS;
+err_untold:
+  child->exiting = true;
+  child->exit_code = TASK_KILL_EXIT_CODE;
+  child->parent = pid1_process;
+  if (proc_obj) {
+    task_od_uninstall(child_od, proc_obj);
   }
   task_publish(task);
   return err;
@@ -1582,9 +1634,13 @@ static struct object *task_thread_object_create(struct object *alloc,
 WARN_UNUSED err_t task_thread_create(const struct thread_start *start,
                                      int alloc_od, int handle_alloc_od,
                                      struct ubuf out_od, struct ubuf out_tid) {
-  if (!mmu_is_user_range((void *)start->entry, 1) ||
-      !mmu_is_user_range((void *)start->stack, 1) ||
-      !mmu_is_user_range((void *)start->fsbase, 1)) {
+  if (!mmu_is_user_range((void *)start->entry, 1)) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  if (!mmu_is_user_range((void *)start->stack, 1)) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  if (!mmu_is_user_range((void *)start->fsbase, 1)) {
     return ERROR_INVALID_ARGUMENT;
   }
   struct task *me = get_current_task();
@@ -1632,12 +1688,11 @@ WARN_UNUSED err_t task_thread_create(const struct thread_start *start,
   // Before the thread can run, so one the caller cannot be told about is
   // never started.
   u64 tid = task->tid;
-  if (ERROR_SUCCESS != (err = UBUF_PUT(out_od, od)) ||
-      ERROR_SUCCESS != (err = UBUF_PUT(out_tid, tid))) {
-    task_od_uninstall(od, obj);
-    object_release(obj);
-    task_new_undo(task);
-    return err;
+  if (ERROR_SUCCESS != (err = UBUF_PUT(out_od, od))) {
+    goto err_uninstall;
+  }
+  if (ERROR_SUCCESS != (err = UBUF_PUT(out_tid, tid))) {
+    goto err_uninstall;
   }
 
   lock_acquire(&p->death_lock);
@@ -1649,10 +1704,8 @@ WARN_UNUSED err_t task_thread_create(const struct thread_start *start,
   }
   lock_release(&p->death_lock);
   if (ending) {
-    task_od_uninstall(od, obj);
-    object_release(obj);
-    task_new_undo(task);
-    return ERROR_RESTART;
+    err = ERROR_RESTART;
+    goto err_uninstall;
   }
 
   process_hold(p);
@@ -1665,6 +1718,11 @@ WARN_UNUSED err_t task_thread_create(const struct thread_start *start,
   ticket_lock_release(&task_list_lock);
   task_poke_idle_core();
   return ERROR_SUCCESS;
+err_uninstall:
+  task_od_uninstall(od, obj);
+  object_release(obj);
+  task_new_undo(task);
+  return err;
 }
 
 WARN_UNUSED err_t task_thread_self(int alloc_od, struct ubuf out_od,
@@ -1811,8 +1869,13 @@ u64 task_sleep(u64 ns) {
       (TIMEOUT_IPC_FOREVER == ns) ? TIMEOUT_IPC_FOREVER : timer_get_ns() + ns;
   // Under the lock a kill or signal sender clears it with, so neither is lost.
   ticket_lock_acquire(&task_list_lock);
-  task->sleep_until =
-      (task_kill_pending() || task_signal_claim()) ? 0 : deadline;
+  u64 until = deadline;
+  if (task_kill_pending()) {
+    until = 0;
+  } else if (task_signal_claim()) {
+    until = 0;
+  }
+  task->sleep_until = until;
   ticket_lock_release(&task_list_lock);
   task_legacy_switch();
 
@@ -1951,6 +2014,24 @@ static u64 wait_deadline(struct task *t) {
   return d;
 }
 
+// In this order: apic_take_need_resched() consumes its flag and is_halted()
+// clears a satisfied wait, so neither may run once an earlier check is true.
+static bool idle_spin_woken(struct task *cur, u8 core, u64 now, u64 deadline) {
+  if (core_kick[core]) {
+    return true;
+  }
+  if (now >= deadline) {
+    return true;
+  }
+  if (apic_take_need_resched()) {
+    return true;
+  }
+  if (cur->sleep_until > now) {
+    return false;
+  }
+  return !is_halted(cur, now);
+}
+
 // Returns with polling cleared: true if something may have become runnable.
 static bool idle_spin(struct task *cur, u64 deadline) {
   u8 core = core_id_get();
@@ -1959,8 +2040,7 @@ static bool idle_spin(struct task *cur, u64 deadline) {
   __asm__("sti");
   for (;;) {
     u64 now = timer_get_ns();
-    if (core_kick[core] || now >= deadline || apic_take_need_resched() ||
-        (cur->sleep_until <= now && !is_halted(cur, now))) {
+    if (idle_spin_woken(cur, core, now, deadline)) {
       woke = true;
       break;
     }
@@ -2078,11 +2158,13 @@ void task_legacy_switch(void) {
       lap = 0;
       continue;
     }
-    if (core_is_polling[core_id_get()] && idle_spin(cur, next_deadline)) {
-      usage_idle_end();
-      ticket_lock_acquire(&task_list_lock);
-      lap = 0;
-      continue;
+    if (core_is_polling[core_id_get()]) {
+      if (idle_spin(cur, next_deadline)) {
+        usage_idle_end();
+        ticket_lock_acquire(&task_list_lock);
+        lap = 0;
+        continue;
+      }
     }
     tlb_idle_enter();
     if ((u64)-1 != next_deadline) {
