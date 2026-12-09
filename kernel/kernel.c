@@ -319,6 +319,7 @@ void kmain(u32 magic, paddr_t arg, bool has_sse) {
     panic_halt_forever();
   }
 
+  // TODO: without a HWRNG the CSPRNG is seeded from a zero key only
   if (!hwrng_init()) {
     klog(LOG_WARN, "HWRNG Failed to initalize");
   }
