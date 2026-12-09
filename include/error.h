@@ -122,6 +122,8 @@ enum {
 
 typedef int err_t;
 
+const char *error_name(err_t error);
+
 void sa_assert_failed(const char *kind, const char *expr, const char *file,
                       int line) __attribute__((noreturn, cold));
 

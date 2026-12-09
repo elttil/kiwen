@@ -29,6 +29,7 @@ char *c_files[] = {
     "timer.c",
     "sb.c",
     "fonts.c",
+    "error_name.c",
     "buffer.c",
     "arch/amd64/smap.c",
     "arch/amd64/smep.c",

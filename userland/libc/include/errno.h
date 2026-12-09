@@ -93,7 +93,6 @@ extern "C" {
 int *__errno_location(void);
 #define errno (*__errno_location())
 int error_to_errno(err_t);
-const char *error_name(err_t);
 #ifdef __cplusplus
 }
 #endif
