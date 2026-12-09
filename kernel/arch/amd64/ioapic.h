@@ -11,6 +11,6 @@ bool ioapic_gsi(u8 id, u8 num, u32 *gsi);
 bool ioapic_from_gsi(u32 gsi, u8 *id, u8 *num);
 bool ioapic_from_isa_irq(u8 irq, u8 *id, u8 *num, bool *active_low,
                          bool *level);
-void ioapic_handler_install(u8 id, u8 num, bool active_low, bool level,
-                            interrupt_handler handler, u8 dpl);
+void ioapic_handler_install(u8 id, u8 num, u8 vector, bool active_low,
+                            bool level, interrupt_handler handler, u8 dpl);
 void ioapic_set_mask_irq(u8 id, u8 num, bool mask);

@@ -71,6 +71,7 @@ struct irq_entry {
   u64 reserved : 39;
   u64 destination : 8;
 };
+_Static_assert(sizeof(struct irq_entry) == sizeof(u64), "IOAPIC redirection");
 
 bool ioapic_from_gsi(u32 gsi, u8 *id, u8 *num) {
   for (struct ioapic *p = ioapics; p; p = p->next) {
@@ -134,18 +135,14 @@ void ioapic_set_mask_irq(u8 id, u8 num, bool mask) {
   lock_release(&p->lock);
 }
 
-void ioapic_handler_install(u8 id, u8 num, bool active_low, bool level,
-                            interrupt_handler handler, u8 dpl) {
+void ioapic_handler_install(u8 id, u8 num, u8 vector, bool active_low,
+                            bool level, interrupt_handler handler, u8 dpl) {
   struct ioapic *p = get_from_id(id);
-  if (!p) {
-    return;
-  }
+  sa_assert_check(p);
 
-  u32 vector = 0x20 + p->gsi_base + num;
-  handler_install((u8)vector, handler, dpl);
+  handler_install(vector, handler, dpl);
   struct irq_entry entry = {0};
-  sa_assert_check(sizeof(entry) == sizeof(u64));
-  entry.vector = (u8)vector;
+  entry.vector = vector;
   entry.delivery_mode = 0;
   entry.destination_mode = 0;
   entry.delivery_status = 0;

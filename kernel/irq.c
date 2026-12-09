@@ -105,7 +105,8 @@ WARN_UNUSED static err_t irq_enable_line(u8 vector, u8 ioapic_id, u8 pin,
     return ERROR_NO_MEMORY;
   }
   lock_release(&irq_vectors_lock);
-  ioapic_handler_install(ioapic_id, pin, active_low, level, irq_handler, 0);
+  ioapic_handler_install(ioapic_id, pin, vector, active_low, level,
+                         irq_handler, 0);
   return ERROR_SUCCESS;
 }
 
