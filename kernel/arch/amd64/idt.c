@@ -564,14 +564,9 @@ static void exception_fault(struct cpu_status *r) {
   fault_finish(r);
 }
 
-void set_handler(u8 num, interrupt_handler handler) {
-  set_idt_entry(num, isr_list[num], 0);
-  list_of_handlers[num] = (interrupt_handler)handler;
-}
-
 void handler_install(u8 num, interrupt_handler handler, u8 dpl) {
   set_idt_entry(num, isr_list[num], dpl);
-  list_of_handlers[num] = (interrupt_handler)handler;
+  list_of_handlers[num] = handler;
 }
 
 interrupt_handler handler_get(u8 num) {

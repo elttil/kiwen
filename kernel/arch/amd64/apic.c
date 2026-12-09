@@ -246,9 +246,9 @@ void apic_broadcast_reschedule_ipi(void) {
 }
 
 void apic_timer_install(void) {
-  set_handler(0x20, (interrupt_handler)int_apic_clock);
-  set_handler(APIC_VECTOR_RESCHEDULE, (interrupt_handler)int_apic_reschedule);
-  set_handler(APIC_VECTOR_TLB_SHOOTDOWN, (interrupt_handler)int_tlb_shootdown);
+  handler_install(0x20, int_apic_clock, 0);
+  handler_install(APIC_VECTOR_RESCHEDULE, int_apic_reschedule, 0);
+  handler_install(APIC_VECTOR_TLB_SHOOTDOWN, int_tlb_shootdown, 0);
   apic_start_timer();
 }
 

@@ -43,7 +43,6 @@ void interrupts_disable(void);
 void handler_install(u8 num, interrupt_handler handler, u8 dpl);
 // NULL if nothing is installed for `num`.
 interrupt_handler handler_get(u8 num);
-void set_handler(u8 num, interrupt_handler handler);
 void irq_clear_mask(u8 irq_line);
 void eoi(u8 irq);
 
