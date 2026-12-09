@@ -453,8 +453,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
         continue;
       }
 
-      lock_release(&listener->lock);
-
+      lock_init(&listener->lock);
       listener->poll = kpoll;
       listener->obj = obj;
       listener->od = ev->od;

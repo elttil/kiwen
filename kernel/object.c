@@ -88,7 +88,7 @@ void object_init(struct object *obj, enum object_type type) {
   memset(obj, 0, object_size(type));
   obj->type = type;
   atomic_store_u32(&obj->references, 1);
-  lock_release(&obj->listeners_lock);
+  lock_init(&obj->listeners_lock);
   atomic_fetch_add_u32(&live_object_count, 1);
 }
 
