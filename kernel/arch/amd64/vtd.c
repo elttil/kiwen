@@ -873,18 +873,24 @@ void iommu_detach(struct iommu_domain *d) {
   lock_release(&iommu_lock);
 }
 
-// The first address past whatever [start, last] overlaps, or 0.
-static u64 reserved_after(const struct iommu_domain *d, u64 start, u64 last) {
+// Whether [start, last] overlaps a reserved range; *out is the first address
+// past it.
+static bool reserved_after(const struct iommu_domain *d, u64 start, u64 last,
+                           u64 *out) {
   if (start <= INTERRUPT_WINDOW_END && INTERRUPT_WINDOW <= last) {
-    return INTERRUPT_WINDOW_END + 1;
+    *out = INTERRUPT_WINDOW_END + 1;
+    return true;
   }
   for (u8 i = 0; i < num_rmrrs; i++) {
-    if (rmrr_names(&rmrrs[i], d->at) && start < rmrrs[i].end &&
-        rmrrs[i].base <= last) {
-      return rmrrs[i].end;
+    if (!rmrr_names(&rmrrs[i], d->at)) {
+      continue;
+    }
+    if (start < rmrrs[i].end && rmrrs[i].base <= last) {
+      *out = rmrrs[i].end;
+      return true;
     }
   }
-  return 0;
+  return false;
 }
 
 WARN_UNUSED err_t iommu_map(struct iommu_domain *d, paddr_t physical, u64 size,
@@ -901,8 +907,8 @@ WARN_UNUSED err_t iommu_map(struct iommu_domain *d, paddr_t physical, u64 size,
       lock_release(&iommu_lock);
       return ERROR_NO_MEMORY;
     }
-    u64 after = reserved_after(d, start, start + size - 1);
-    if (0 == after) {
+    u64 after;
+    if (!reserved_after(d, start, start + size - 1, &after)) {
       break;
     }
     start = after;
