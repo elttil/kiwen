@@ -7,8 +7,7 @@ extern "C" {
 #endif
 #include <typedefs.h>
 
-// Between a client and the imagedec it spawned. A userland-only
-// agreement.
+// Between a client and the imagedec it spawned.
 //
 // One request per message on the decoder's request channel, with
 // IMAGE_REQUEST_ODS attached in this order. The decoder answers with one

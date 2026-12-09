@@ -7,25 +7,9 @@ extern "C" {
 #endif
 #include <typedefs.h>
 
-// What a program asks the terminal that it cannot say in the output
-// stream.
-//
-// Everything that is an *effect on the stream* - clear, move the
-// cursor, change colour - is an escape sequence in the output itself,
-// the ones xterm defines. That is what makes a program work
-// unchanged whether its output reaches this terminal, a terminal
-// emulator at the other end of an ssh session, or Linux.
-//
-// What is left is the two things escape sequences do badly, because
-// ANSI's only reply channel is a report that comes back interleaved
-// with the user's own keystrokes: asking how big the terminal is, and
-// changing what a read on stdin means. Both are exactly what Unix
-// does with ioctls on the tty, and both are answerable by whatever is
-// hosting the shell - including, later, an sshd that knows the size
-// from the ssh client rather than from any terminal at all.
-//
-// Carried on FS_OP_CTL over the program's own stdio connection, so it
-// is ordered against the text and crosses no capability.
+// What a program asks the terminal outside the output stream: its size, and
+// what a read on stdin means. Carried on FS_OP_CTL over the program's stdio
+// connection, so it is ordered against the text.
 
 #define TERM_CTL_SIZE 1
 // Answered with a u32 of TERM_MODE_* bits.
@@ -46,8 +30,7 @@ struct term_ctl {
 
 struct term_ctl_size {
   u32 cols, rows;
-  // Pixels, for a client that wants to know how big a cell is. 0 if
-  // the terminal has no pixels of its own to speak of.
+  // Pixels, 0 if the terminal has none of its own.
   u32 width, height;
 };
 
