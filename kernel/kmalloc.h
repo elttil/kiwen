@@ -16,6 +16,8 @@ void kmalloc_scan(void);
 // memory that no process asked for names kernel_allocator.
 void *kmalloc_from(struct object *alloc, size_t s);
 void *kcalloc_from(struct object *alloc, size_t nelem, size_t elsize);
+// `ptr` must come from kcalloc_from() or krecalloc_from(): growth within the
+// slot relies on the slot's tail still being zero.
 void *krecalloc_from(struct object *alloc, void *ptr, size_t nelem,
                      size_t elsize);
 void kfree(const void *p);

@@ -142,10 +142,7 @@ struct object;
       return false;                                                            \
     }                                                                          \
     ctx->used = used;                                                          \
-    /* krecalloc zeroes the new range only when it really reallocates, and */  \
-    /* a stray set bit here is a phantom live entry. The values need no */     \
-    /* such care: an index past the old capacity cannot be below `length`, */  \
-    /* so nothing reads it before a write. */                                  \
+    /* A stray set bit here is a phantom live entry. */                        \
     memset(used + old_words, 0, (new_words - old_words) * sizeof(u64));        \
     ctx->capacity = capacity;                                                  \
     return true;                                                               \
