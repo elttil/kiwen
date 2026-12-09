@@ -1064,10 +1064,6 @@ void mmu_count_user_frames(struct mmu_directory *dir,
   out->private_frames = 0;
   out->shared_frames = 0;
   out->virtual_pages = 0;
-  if (!dir || !dir->pml4t) {
-    return;
-  }
-
   struct mmu_user_held held = mmu_user_read_lock(dir);
   for (int i = 0; i < 511; i++) {
     if (!(dir->pml4t->physical[i] & MMU_FLAG_PRESENT)) {
