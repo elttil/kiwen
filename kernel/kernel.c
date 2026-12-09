@@ -269,8 +269,6 @@ static void kmain2(void) {
     }
   }
 
-  interrupts_disable();
-
   smp_init(tags);
   klog(LOG_SUCCESS, "SMP Initialized");
 
