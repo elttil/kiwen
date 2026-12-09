@@ -87,6 +87,7 @@ struct idtr {
   u16 limit;
   u64 base;
 } __attribute__((packed));
+_Static_assert(sizeof(struct idtr) == 10, "lidt operand");
 
 struct interrupt_descriptor {
   u16 address_low;
@@ -97,6 +98,20 @@ struct interrupt_descriptor {
   u32 address_high;
   u32 reserved;
 } __attribute__((packed));
+_Static_assert(sizeof(struct interrupt_descriptor) == 16, "64-bit IDT gate");
+
+// The frame idt_asm.s builds: PUSH_REGS, the vector and error code, the CPU's
+// iretq frame. FRAME_CS and FRAME_IST_PERCPU index it.
+_Static_assert(offsetof(struct cpu_status, rax) == 0, "PUSH_REGS order");
+_Static_assert(offsetof(struct cpu_status, r15) == 14 * 8, "PUSH_REGS order");
+_Static_assert(offsetof(struct cpu_status, vector_number) == 15 * 8,
+               "ISR stub push");
+_Static_assert(offsetof(struct cpu_status, error_code) == 16 * 8,
+               "ISR stub push");
+_Static_assert(offsetof(struct cpu_status, iret_cs) == 15 * 8 + 3 * 8,
+               "FRAME_CS");
+_Static_assert(sizeof(struct cpu_status) == 15 * 8 + 7 * 8,
+               "FRAME_IST_PERCPU");
 
 struct interrupt_descriptor idt[256] __attribute__((aligned(0x1000)));
 
