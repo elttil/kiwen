@@ -190,8 +190,6 @@ struct gfx_damage {
 // The window manager's palette, every field 0xAARRGGBB with alpha not
 // blended. Opening "theme" on "/graphics/wm/" gives a channel whose reads
 // return the palette and whose writes replace it from the next frame.
-#define WM_THEME_VERSION 1
-
 struct wm_theme {
   u32 desktop;
   u32 cursor;
