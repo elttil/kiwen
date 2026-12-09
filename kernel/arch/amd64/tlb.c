@@ -64,13 +64,17 @@ u32 tlb_retire(void) {
   return (u32)(atomic_fetch_add_u64(&tlb_epoch, 1) + 1);
 }
 
+static bool behind(u8 c, u32 tag) {
+  return (i32)(core_flushed[c] - tag) < 0;
+}
+
 bool tlb_retired_everywhere(u32 tag) {
   u8 self = core_id_get();
   for (u8 c = 0; c < MAX_CORES; c++) {
     if (c == self || !core_online[c] || core_idle[c]) {
       continue;
     }
-    if ((i32)(core_flushed[c] - tag) < 0) {
+    if (behind(c, tag)) {
       return false;
     }
   }
@@ -81,10 +85,6 @@ bool tlb_retired_everywhere(u32 tag) {
 // lock spins read it, so a core spinning with interrupts masked still
 // flushes for a waiter that holds the lock it wants.
 volatile u32 tlb_shootdown_waiters;
-
-static bool behind(u8 c, u32 tag) {
-  return (i32)(core_flushed[c] - tag) < 0;
-}
 
 bool tlb_flushed_here(u32 tag) {
   return !behind(core_id_get(), tag);
