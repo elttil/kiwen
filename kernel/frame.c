@@ -227,19 +227,17 @@ u64 frame_owner_bytes(void) {
 // Stamps `count` frames from `start` as owned by `alloc`, into whichever of
 // its slots heads the list. frame_lock held.
 static void frame_owner_stamp(paddr_t start, u64 count, struct object *alloc) {
-  if (!frame_owner_id || !alloc) {
+  // Frames taken before frame_owner_init() stay nobody's.
+  if (!frame_owner_id) {
     return;
   }
+  sa_assert_check(alloc);
   u64 base = frame_index(start);
-  if (base + count > frame_owner_slots) {
-    return;
-  }
+  sa_assert_check(base + count <= frame_owner_slots);
   u64 id = alloc->as.allocator.owner_id;
   if (FRAME_OWNER_NOBODY == id) {
     id = frame_owner_slot_claim(alloc);
-    if (FRAME_OWNER_NOBODY == id) {
-      return;
-    }
+    sa_assert_check(FRAME_OWNER_NOBODY != id);
   }
   for (u64 i = 0; i < count; i++) {
     frame_owner_id[base + i] = (u32)id;
@@ -263,9 +261,8 @@ static struct object *frame_owner_take(paddr_t address) {
   }
   frame_owner_id[index] = 0;
   struct object *alloc = frame_owners[id].alloc;
-  if (frame_owners[id].frames > 0) {
-    frame_owners[id].frames--;
-  }
+  sa_assert_check(frame_owners[id].frames > 0);
+  frame_owners[id].frames--;
   if (0 == frame_owners[id].frames) {
     frame_owner_slot_free(id);
   }
