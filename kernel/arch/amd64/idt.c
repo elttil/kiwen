@@ -320,8 +320,10 @@ static void page_fault(struct cpu_status *r) {
     return;
   }
 
-  if (from_user && task_deliver_fault(r, SIGNAL_SEGV, cr2)) {
-    return;
+  if (from_user) {
+    if (task_deliver_fault(r, SIGNAL_SEGV, cr2)) {
+      return;
+    }
   }
 
   fault_begin(r);
@@ -395,8 +397,10 @@ static void page_fault(struct cpu_status *r) {
 }
 
 static void opcode_fault(struct cpu_status *r) {
-  if (0x08 != r->iret_cs && task_deliver_fault(r, SIGNAL_ILL, r->iret_rip)) {
-    return;
+  if (GDT_KERNEL_CODE_SELECTOR != r->iret_cs) {
+    if (task_deliver_fault(r, SIGNAL_ILL, r->iret_rip)) {
+      return;
+    }
   }
 
   fault_begin(r);
@@ -424,8 +428,10 @@ static void opcode_fault(struct cpu_status *r) {
 }
 
 static void div_fault(struct cpu_status *r) {
-  if (0x08 != r->iret_cs && task_deliver_fault(r, SIGNAL_FPE, r->iret_rip)) {
-    return;
+  if (GDT_KERNEL_CODE_SELECTOR != r->iret_cs) {
+    if (task_deliver_fault(r, SIGNAL_FPE, r->iret_rip)) {
+      return;
+    }
   }
 
   fault_begin(r);
@@ -468,13 +474,13 @@ static void ac_fault(struct cpu_status *r) {
 }
 
 static void gpt_fault(struct cpu_status *r) {
-  // Not for an external #GP: the error code's bottom bit means this
-  // came from a hardware interrupt reaching an IDT gate nobody
-  // installed, which is not the running task's doing and is handled
-  // further down by acking the APIC.
-  if (0 == (r->error_code & 1) && 0x08 != r->iret_cs &&
-      task_deliver_fault(r, SIGNAL_SEGV, r->iret_rip)) {
-    return;
+  // Error code bit 0: an external event reached a missing gate, not the
+  // task's doing.
+  bool external = r->error_code & 1;
+  if (!external && GDT_KERNEL_CODE_SELECTOR != r->iret_cs) {
+    if (task_deliver_fault(r, SIGNAL_SEGV, r->iret_rip)) {
+      return;
+    }
   }
 
   fault_begin(r);
