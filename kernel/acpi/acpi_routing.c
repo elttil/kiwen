@@ -5,6 +5,7 @@
 #include <arch/amd64/acpi.h>
 #include <log.h>
 #include <mmu.h>
+#include <panic.h>
 #include <multiboot2.h>
 #include <pci.h>
 #include <string.h>
@@ -29,9 +30,8 @@ static u32 num_routes;
 
 static void route_add(u8 bus, u8 device, u8 pin, struct acpi_irq_route irq) {
   if (num_routes >= MAX_ROUTES) {
-    klog(LOG_WARN, "ACPI: more than %d PCI routes, ignoring %d:%d pin %d",
-         MAX_ROUTES, bus, device, pin);
-    return;
+    panic("ACPI: more than %d PCI routes, at %d:%d pin %d", MAX_ROUTES, bus,
+          device, pin);
   }
   routes[num_routes++] = (struct route){bus, device, pin, irq};
 }
