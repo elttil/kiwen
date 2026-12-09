@@ -445,5 +445,24 @@ WARN_UNUSED err_t task_framebuffer_get_info(int od, struct ubuf out_width,
                                             struct ubuf out_bpp,
                                             struct ubuf out_pitch);
 WARN_UNUSED err_t internal_task_signal_send(struct process *p, u64 signo);
+// Marks `signo` pending on the anchor's thread, if it lives, and wakes it if
+// the signal is deliverable.
+void task_anchor_signal(struct task_anchor *anchor, u64 signo);
+// Wakes every thread of `p` a pending signal is deliverable to.
+void process_signal_wake(struct process *p);
+u64 task_count(void);
+// Held even once it has exited, so a handle names it until it is reaped.
+WARN_UNUSED err_t process_descendant_hold(struct process *root, u64 pid,
+                                          struct process **out);
+struct usage_process;
+// Fills the first `room` records with `root`'s descendants and counts them
+// all. ERROR_NOT_A_PROCESS once `root` is reaped.
+WARN_UNUSED err_t process_descendants_record(struct process *root,
+                                             struct usage_process *records,
+                                             u64 room, u64 *total);
+// Adds a directory_pins to `root`'s descendant `pid`, for the caller to drop.
+// ERROR_NOT_A_PROCESS once `root` is reaped.
+WARN_UNUSED err_t process_descendant_pin(struct process *root, u64 pid,
+                                         struct process **out);
 WARN_UNUSED err_t process_signal_send(struct process *target, u64 signo);
 #endif // TASK_H

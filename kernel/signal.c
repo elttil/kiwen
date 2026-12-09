@@ -9,9 +9,6 @@
 #include <sys/usage.h>
 #include <syscalls.h>
 #include <task.h>
-#include <ticket_lock.h>
-
-extern ticket_lock_t task_list_lock;
 
 static bool signal_handled(const struct process *p, u64 signo) {
   if (0 == p->signal_dispatch) {
@@ -80,24 +77,7 @@ static WARN_UNUSED err_t thread_signal_send(struct object *obj, u64 signo) {
   if (signal_default_exit(obj->as.thread.process, signo)) {
     return ERROR_SUCCESS;
   }
-  bool wake = false;
-  struct task_anchor *anchor = obj->as.thread.anchor;
-  // As for every other writer of sleep_until.
-  ticket_lock_acquire(&task_list_lock);
-  lock_acquire(&anchor->lock);
-  struct task *t = anchor->task;
-  if (t && !t->is_dead) {
-    atomic_fetch_or_u32(&t->signal_pending, 1u << signo);
-    if (signal_deliverable(t)) {
-      t->sleep_until = 0;
-      wake = true;
-    }
-  }
-  lock_release(&anchor->lock);
-  ticket_lock_release(&task_list_lock);
-  if (wake) {
-    task_poke_idle_core();
-  }
+  task_anchor_signal(obj->as.thread.anchor, signo);
   return ERROR_SUCCESS;
 }
 
@@ -120,19 +100,7 @@ WARN_UNUSED err_t internal_task_signal_send(struct process *p, u64 signo) {
   }
 
   atomic_fetch_or_u32(&p->signal_pending, 1u << signo);
-  // Only a thread the signal is deliverable to may have its sleep cut short.
-  bool wake = false;
-  ticket_lock_acquire(&task_list_lock);
-  for (struct task *t = p->threads; t; t = t->thread_next) {
-    if (!t->is_dead && signal_deliverable(t)) {
-      t->sleep_until = 0;
-      wake = true;
-    }
-  }
-  ticket_lock_release(&task_list_lock);
-  if (wake) {
-    task_poke_idle_core();
-  }
+  process_signal_wake(p);
   return ERROR_SUCCESS;
 }
 

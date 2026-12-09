@@ -33,6 +33,7 @@
 #include <sys/ipc_control.h>
 #include <sys/mman.h>
 #include <sys/thread.h>
+#include <sys/usage.h>
 #include <syscall.h>
 #include <syscalls.h>
 #include <task.h>
@@ -45,11 +46,11 @@
 DEFINE_LIST_FUNCTIONS(list_object, struct object *)
 DEFINE_LIST_FUNCTIONS(list_memory, struct memory_mapping *)
 
-ticket_lock_t task_list_lock;
-struct task *task_head = NULL;
-struct process *process_head = NULL;
-struct process *pid1_process = NULL;
-u64 active_pid = 0;
+static ticket_lock_t task_list_lock;
+static struct task *task_head = NULL;
+static struct process *process_head = NULL;
+static struct process *pid1_process = NULL;
+static u64 active_pid = 0;
 // Dead and off-core, linked by retired_next; under task_list_lock.
 static struct task *retired_head = NULL;
 
@@ -917,6 +918,144 @@ bool process_request_exit(struct process *p, u8 exit_code) {
   }
   task_wake(TASK_WAKE_ALL);
   return true;
+}
+
+void task_anchor_signal(struct task_anchor *anchor, u64 signo) {
+  bool wake = false;
+  // As for every other writer of sleep_until.
+  ticket_lock_acquire(&task_list_lock);
+  lock_acquire(&anchor->lock);
+  struct task *t = anchor->task;
+  if (t && !t->is_dead) {
+    atomic_fetch_or_u32(&t->signal_pending, 1u << signo);
+    if (signal_deliverable(t)) {
+      t->sleep_until = 0;
+      wake = true;
+    }
+  }
+  lock_release(&anchor->lock);
+  ticket_lock_release(&task_list_lock);
+  if (wake) {
+    task_poke_idle_core();
+  }
+}
+
+void process_signal_wake(struct process *p) {
+  bool wake = false;
+  ticket_lock_acquire(&task_list_lock);
+  for (struct task *t = p->threads; t; t = t->thread_next) {
+    if (t->is_dead) {
+      continue;
+    }
+    if (signal_deliverable(t)) {
+      t->sleep_until = 0;
+      wake = true;
+    }
+  }
+  ticket_lock_release(&task_list_lock);
+  if (wake) {
+    task_poke_idle_core();
+  }
+}
+
+u64 task_count(void) {
+  u64 count = 0;
+  ticket_lock_acquire(&task_list_lock);
+  for (struct task *t = task_head; t; t = t->next) {
+    count++;
+  }
+  ticket_lock_release(&task_list_lock);
+  return count;
+}
+
+WARN_UNUSED err_t process_descendant_hold(struct process *root, u64 pid,
+                                          struct process **out) {
+  err_t e = ERROR_TASK_NOT_FOUND;
+  ticket_lock_acquire(&task_list_lock);
+  for (struct process *p = process_head; p; p = p->next) {
+    if (pid != p->pid) {
+      continue;
+    }
+    if (process_is_descendant(p, root)) {
+      process_hold(p);
+      *out = p;
+      e = ERROR_SUCCESS;
+    }
+    break;
+  }
+  ticket_lock_release(&task_list_lock);
+  return e;
+}
+
+// task_list_lock held.
+static void process_record(struct usage_process *out, struct process *p) {
+  memset(out, 0, sizeof(*out));
+  out->pid = p->pid;
+  out->parent_pid = p->parent ? p->parent->pid : 0;
+  out->cpu_us = atomic_load_u64(&p->cpu_us);
+  out->reaped_cpu_us = atomic_load_u64(&p->reaped_cpu_us);
+  out->state = USAGE_STATE_WAITING;
+  if (p->is_dead) {
+    out->state = USAGE_STATE_DEAD;
+  } else {
+    for (struct task *t = p->threads; t; t = t->thread_next) {
+      if (t->in_use && !t->is_dead) {
+        out->state = USAGE_STATE_RUNNING;
+      }
+    }
+  }
+  size_t name_len = p->program_name.length;
+  if (name_len > USAGE_NAME_MAX) {
+    name_len = USAGE_NAME_MAX;
+  }
+  memcpy(out->name, p->program_name.s, name_len);
+  out->name_length = (u32)name_len;
+}
+
+WARN_UNUSED err_t process_descendants_record(struct process *root,
+                                             struct usage_process *records,
+                                             u64 room, u64 *total) {
+  u64 n = 0;
+  ticket_lock_acquire(&task_list_lock);
+  if (root->reaped) {
+    ticket_lock_release(&task_list_lock);
+    return ERROR_NOT_A_PROCESS;
+  }
+  for (struct process *p = process_head; p; p = p->next) {
+    if (!process_is_descendant(p, root)) {
+      continue;
+    }
+    if (n < room) {
+      process_record(&records[n], p);
+    }
+    n++;
+  }
+  ticket_lock_release(&task_list_lock);
+  *total = n;
+  return ERROR_SUCCESS;
+}
+
+WARN_UNUSED err_t process_descendant_pin(struct process *root, u64 pid,
+                                         struct process **out) {
+  err_t e = ERROR_TASK_NOT_FOUND;
+  ticket_lock_acquire(&task_list_lock);
+  if (root->reaped) {
+    ticket_lock_release(&task_list_lock);
+    return ERROR_NOT_A_PROCESS;
+  }
+  for (struct process *p = process_head; p; p = p->next) {
+    if (pid != p->pid) {
+      continue;
+    }
+    if (process_is_descendant(p, root)) {
+      atomic_fetch_add_u32(&p->directory_pins, 1);
+      *out = p;
+      e = ERROR_SUCCESS;
+    }
+    break;
+  }
+  ticket_lock_release(&task_list_lock);
+  return e;
 }
 
 // init ignores a kill request, so its `exiting` says nothing.

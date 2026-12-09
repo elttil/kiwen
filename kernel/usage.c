@@ -11,13 +11,8 @@
 #include <string.h>
 #include <syscalls.h>
 #include <task.h>
-#include <ticket_lock.h>
 #include <timer.h>
 #include <usage.h>
-
-extern ticket_lock_t task_list_lock;
-extern struct task *task_head;
-extern struct process *process_head;
 
 // Per core, touched only by that core with interrupts masked.
 static u64 core_stamp_us[USAGE_MAX_CORES];
@@ -113,26 +108,6 @@ WARN_UNUSED err_t usage_process_mint(int od, u32 rights, int alloc_od,
   return task_od_publish(alloc, obj, out_od);
 }
 
-// Held even once it has exited, so a handle names it until it is reaped.
-static WARN_UNUSED err_t descendant_hold(struct process *root, u64 pid,
-                                         struct process **out) {
-  err_t e = ERROR_TASK_NOT_FOUND;
-  ticket_lock_acquire(&task_list_lock);
-  for (struct process *p = process_head; p; p = p->next) {
-    if (pid != p->pid) {
-      continue;
-    }
-    if (process_is_descendant(p, root)) {
-      process_hold(p);
-      *out = p;
-      e = ERROR_SUCCESS;
-    }
-    break;
-  }
-  ticket_lock_release(&task_list_lock);
-  return e;
-}
-
 WARN_UNUSED err_t usage_process_from_pid(int od, i64 pid, int alloc_od,
                                          struct ubuf out_od) {
   if (pid <= 0) {
@@ -160,7 +135,7 @@ WARN_UNUSED err_t usage_process_from_pid(int od, i64 pid, int alloc_od,
   struct object *alloc;
   TRY(task_alloc_resolve(alloc_od, &alloc));
   struct process *target;
-  TRY(descendant_hold(root, (u64)pid, &target));
+  TRY(process_descendant_hold(root, (u64)pid, &target));
   struct object *obj = object_allocate(alloc, OBJECT_TYPE_PROCESS);
   if (!obj) {
     process_release(target);
@@ -194,33 +169,6 @@ WARN_UNUSED err_t usage_process_pid(int od, struct ubuf out_pid) {
   return UBUF_PUT(out_pid, pid);
 }
 
-// task_list_lock held. `out` is a kernel record.
-static void fill_record(struct usage_process *out, struct process *p) {
-  struct usage_process r;
-  memset(&r, 0, sizeof(r));
-  r.pid = p->pid;
-  r.parent_pid = p->parent ? p->parent->pid : 0;
-  r.cpu_us = atomic_load_u64(&p->cpu_us);
-  r.reaped_cpu_us = atomic_load_u64(&p->reaped_cpu_us);
-  r.state = USAGE_STATE_WAITING;
-  if (p->is_dead) {
-    r.state = USAGE_STATE_DEAD;
-  } else {
-    for (struct task *t = p->threads; t; t = t->thread_next) {
-      if (t->in_use && !t->is_dead) {
-        r.state = USAGE_STATE_RUNNING;
-      }
-    }
-  }
-  size_t name_len = p->program_name.length;
-  if (name_len > USAGE_NAME_MAX) {
-    name_len = USAGE_NAME_MAX;
-  }
-  memcpy(r.name, p->program_name.s, name_len);
-  r.name_length = (u32)name_len;
-  memcpy(out, &r, sizeof(r));
-}
-
 // Gathered into a kernel copy under task_list_lock and copied out after it,
 // so no copy to user memory runs under the scheduler's lock.
 WARN_UNUSED err_t usage_process_snapshot(int od, struct ubuf buf, u64 capacity,
@@ -249,23 +197,12 @@ WARN_UNUSED err_t usage_process_snapshot(int od, struct ubuf buf, u64 capacity,
   u64 room = 0;
   u64 total;
   for (;;) {
-    total = 0;
-    ticket_lock_acquire(&task_list_lock);
-    if (root->reaped) {
-      ticket_lock_release(&task_list_lock);
+    err_t e;
+    if (ERROR_SUCCESS !=
+        (e = process_descendants_record(root, records, room, &total))) {
       kfree(records);
-      return ERROR_NOT_A_PROCESS;
+      return e;
     }
-    for (struct process *p = process_head; p; p = p->next) {
-      if (!process_is_descendant(p, root)) {
-        continue;
-      }
-      if (total < room) {
-        fill_record(&records[total], p);
-      }
-      total++;
-    }
-    ticket_lock_release(&task_list_lock);
     u64 want = total < capacity ? total : capacity;
     if (want <= room) {
       break;
@@ -280,23 +217,12 @@ WARN_UNUSED err_t usage_process_snapshot(int od, struct ubuf buf, u64 capacity,
   u64 filled = total < capacity ? total : capacity;
   for (u64 i = 0; i < filled; i++) {
     struct mmu_user_frame_counts counts = {0};
-    struct process *target = NULL;
-    ticket_lock_acquire(&task_list_lock);
-    if (root->reaped) {
-      ticket_lock_release(&task_list_lock);
+    struct process *target;
+    err_t e = process_descendant_pin(root, records[i].pid, &target);
+    if (ERROR_NOT_A_PROCESS == e) {
       break;
     }
-    for (struct process *p = process_head; p; p = p->next) {
-      if (p->pid == records[i].pid) {
-        if (process_is_descendant(p, root)) {
-          target = p;
-          atomic_fetch_add_u32(&p->directory_pins, 1);
-        }
-        break;
-      }
-    }
-    ticket_lock_release(&task_list_lock);
-    if (target) {
+    if (ERROR_SUCCESS == e) {
       mmu_count_user_frames(target->directory, &counts);
       atomic_fetch_sub_u32(&target->directory_pins, 1);
     }
@@ -340,11 +266,7 @@ WARN_UNUSED err_t usage_system(int od, struct ubuf out) {
   r.frame_owner_bytes = frame_owner_bytes();
   r.live_objects = object_live_count();
 
-  ticket_lock_acquire(&task_list_lock);
-  for (struct task *t = task_head; t; t = t->next) {
-    r.task_count++;
-  }
-  ticket_lock_release(&task_list_lock);
+  r.task_count = task_count();
 
   return UBUF_PUT(out, r);
 }
