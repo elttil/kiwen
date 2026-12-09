@@ -44,10 +44,12 @@ hpet_get_tsc_mhz(struct multiboot_tag *tags) {
   }
 
   volatile void *virtual = mmu_map_frames(
-      hpet->address.address,
-      PAGE_SIZE /*TODO: Figure out the real size(It doesn't actually matter)*/
-      ,
+      hpet->address.address, PAGE_SIZE,
       MMU_FLAG_PCD | MMU_FLAG_RW | MMU_FLAG_PRESENT);
+  if (!virtual) {
+    klog(LOG_WARN, "HPET: cannot map registers at %lx", hpet->address.address);
+    return 0;
+  }
 
   volatile u64 *main_counter = (volatile u64 *)((volatile u8 *)virtual + 0x0F0);
   volatile u64 *cfg = (volatile u64 *)((volatile u8 *)virtual + 0x010);
