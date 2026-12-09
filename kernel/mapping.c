@@ -4,9 +4,9 @@
 #include <atomic.h>
 #include <error.h>
 #include <kmalloc.h>
-#include <kprintf.h>
 #include <mmu.h>
 #include <object.h>
+#include <panic.h>
 #include <shm.h>
 #include <sys/mman.h>
 #include <syscalls.h>
@@ -707,8 +707,7 @@ static void unmap_all_except(struct process *p,
   }
   p->mapping_order_length = live;
 
-  // Unmaps but never frees: a frame no mapping accounts for may still be
-  // owned, and leaking it only costs memory.
+  // The mapping list is the whole of user memory.
   u64 stray = 0;
   vaddr_t cursor = 0;
   for (u64 i = 0; i < count; i++) {
@@ -731,9 +730,8 @@ static void unmap_all_except(struct process *p,
     kfree(frames);
   }
   if (stray) {
-    kprintf("[task] pid=%lu left %lu mapped user pages outside its mapping "
-            "list\n",
-            (unsigned long)p->pid, (unsigned long)stray);
+    panic("pid=%lu has %lu mapped user pages outside its mapping list",
+          (unsigned long)p->pid, (unsigned long)stray);
   }
 }
 
