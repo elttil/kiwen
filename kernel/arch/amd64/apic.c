@@ -15,12 +15,9 @@
 
 #define IA32_APIC_BASE_MSR 0x1B
 #define IA32_APIC_BASE_MSR_ENABLE 0x800
+#define IA32_APIC_BASE_MSR_ADDRESS 0xfffff000
 
 paddr_t apic_physical_base;
-// The LAPIC's MMIO window, mapped once and never NULL again. Every core's
-// LAPIC answers at the same physical address, so one mapping serves all of
-// them - and must, since apic_register_write()/_read() reach it through
-// this one global from whichever core is asking.
 volatile void *apic_virtual_base;
 
 bool apic_check(void) {
@@ -33,26 +30,12 @@ paddr_t apic_get_base(void) {
   u64 value;
   value = msr_get(IA32_APIC_BASE_MSR);
 
-  u64 mask = 0xfffff000;
-#ifdef __PHYSICAL_MEMORY_EXTENSION__
-  mask |= 0x0f << 32;
-#endif
-
-  apic_physical_base = value & mask;
+  apic_physical_base = value & IA32_APIC_BASE_MSR_ADDRESS;
   return apic_physical_base;
 }
 
-// Enables this core's own LAPIC. Deliberately leaves apic_virtual_base
-// alone: writing the MSR does not invalidate the mapping, and the physical
-// base is identical on every core, so there is nothing to re-derive -
-// while clearing it would blank a pointer all four cores read.
 void apic_set_base(paddr_t apic) {
-  u64 value = (apic & 0xfffff0000) | IA32_APIC_BASE_MSR_ENABLE;
-
-#ifdef __PHYSICAL_MEMORY_EXTENSION__
-  value |= (apic >> 32) & 0x0f;
-#endif
-
+  u64 value = (apic & IA32_APIC_BASE_MSR_ADDRESS) | IA32_APIC_BASE_MSR_ENABLE;
   msr_set(IA32_APIC_BASE_MSR, value);
   apic_physical_base = apic;
 }
