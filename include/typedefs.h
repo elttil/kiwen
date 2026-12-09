@@ -26,7 +26,7 @@ typedef int16_t i16;
 typedef int32_t i32;
 typedef int64_t i64;
 
-#define U32_MAX 4294967295
+#define U32_MAX 0xFFFFFFFFu
 #ifdef __cplusplus
 }
 #endif
