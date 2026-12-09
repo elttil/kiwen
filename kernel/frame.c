@@ -81,7 +81,7 @@ static bool reserve_owns(const struct object *alloc, paddr_t address) {
 
 // First fit over the reserve's own bitmap. A run has to be contiguous here
 // too, so a reserve can refuse a draw it has the frames for.
-static paddr_t reserve_take(struct object *alloc, u64 count) {
+static bool reserve_take(struct object *alloc, u64 count, paddr_t *out) {
   u64 total = alloc->as.allocator.reserve_frames;
   u64 *bits = alloc->as.allocator.reserve_bits;
   u64 run = 0;
@@ -102,9 +102,10 @@ static paddr_t reserve_take(struct object *alloc, u64 count) {
     for (u64 j = first; j <= i; j++) {
       bits[j / 64] |= ((u64)1 << (j % 64));
     }
-    return alloc->as.allocator.reserve_base + first * PAGE_SIZE;
+    *out = alloc->as.allocator.reserve_base + first * PAGE_SIZE;
+    return true;
   }
-  return 0;
+  return false;
 }
 
 static void reserve_give(struct object *alloc, paddr_t address) {
@@ -463,7 +464,7 @@ u64 frame_count_free(void) {
 // rescans from 0 so a run below the cursor is found rather than reported as
 // exhaustion. A run never spans the end of the bitmap, so `left` restarts
 // per pass.
-static paddr_t frame_scan_take(u64 count) {
+static bool frame_scan_take(u64 count, paddr_t *out) {
   for (int pass = 0; pass < 2; pass++) {
     size_t start = (0 == pass) ? frame_scan_cursor : 0;
     u64 left = count;
@@ -493,20 +494,23 @@ static paddr_t frame_scan_take(u64 count) {
           }
           sa_assert_check(rc != 0);
           frame_scan_cursor = i;
-          return rc;
+          *out = rc;
+          return true;
         }
       }
     }
   }
-  return 0;
+  return false;
 }
 
 // A run of `count` out of the pool `alloc` draws on: a reserve hands out of
 // the run it already holds, everything else scans frame_bitmap[]. frame_lock
 // held.
-static paddr_t take_run(struct object *alloc, u64 count) {
-  return reserve_holds(alloc) ? reserve_take(alloc, count)
-                              : frame_scan_take(count);
+static bool take_run(struct object *alloc, u64 count, paddr_t *out) {
+  if (reserve_holds(alloc)) {
+    return reserve_take(alloc, count, out);
+  }
+  return frame_scan_take(count, out);
 }
 
 bool frame_alloc(paddr_t *frames, u64 count, struct object *alloc) {
@@ -518,8 +522,8 @@ bool frame_alloc(paddr_t *frames, u64 count, struct object *alloc) {
   }
   u64 got = 0;
   for (; got < count; got++) {
-    paddr_t frame = take_run(alloc, 1);
-    if (!frame) {
+    paddr_t frame;
+    if (!take_run(alloc, 1, &frame)) {
       break;
     }
     frame_owner_stamp(frame, 1, alloc);
@@ -550,14 +554,10 @@ bool frame_alloc_contiguous(u64 count, struct object *alloc, paddr_t *out) {
   }
   bool reserved = reserve_holds(alloc);
   u64 held = reserved ? alloc->as.allocator.reserve_frames : 0;
-  paddr_t run = take_run(alloc, count);
-  if (run) {
-    frame_owner_stamp(run, count, alloc);
-  } else {
+  paddr_t run;
+  if (!take_run(alloc, count, &run)) {
     alloc_credit_frames(alloc, count);
-  }
-  lock_release(&frame_lock);
-  if (!run) {
+    lock_release(&frame_lock);
     if (reserved) {
       kprintf("frame_alloc_contiguous: no run of %lu frames in a reserve of "
               "%lu\n",
@@ -568,6 +568,8 @@ bool frame_alloc_contiguous(u64 count, struct object *alloc, paddr_t *out) {
     }
     return false;
   }
+  frame_owner_stamp(run, count, alloc);
+  lock_release(&frame_lock);
   *out = run;
   return true;
 }
@@ -591,19 +593,18 @@ bool frame_reserve_acquire(struct object *reserve, struct object *parent,
     return false;
   }
   lock_acquire(&frame_lock);
-  paddr_t base = take_run(parent, frames);
-  if (base) {
-    reserve->as.allocator.reserve_base = base;
-    reserve->as.allocator.reserve_bits = bits;
-    reserve->as.allocator.reserve_frames = frames;
-  }
-  lock_release(&frame_lock);
-  if (!base) {
+  paddr_t base;
+  if (!take_run(parent, frames, &base)) {
+    lock_release(&frame_lock);
     kfree(bits);
     kprintf("reserve: no contiguous run of %lu frames (free=%lu)\n", frames,
             frame_count_free());
     return false;
   }
+  reserve->as.allocator.reserve_base = base;
+  reserve->as.allocator.reserve_bits = bits;
+  reserve->as.allocator.reserve_frames = frames;
+  lock_release(&frame_lock);
   return true;
 }
 
