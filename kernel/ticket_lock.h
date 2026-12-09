@@ -4,17 +4,7 @@
 #define TICKET_LOCK_H
 #include <typedefs.h>
 
-// A FIFO-fair spinlock, for locks where the plain test-and-set `lock_t`
-// starves a core under genuine multi-core contention - see task_list_lock
-// (kernel/task.c), which every task switch on every core takes. A bare
-// `lock bts` retry loop has no ordering guarantee between contenders; a
-// ticket lock does by construction: each acquirer takes a numbered ticket
-// (atomic fetch-and-add, so strict arrival order) and waits for
-// `now_serving` to reach it.
-//
-// Deliberately a separate type from `lock_t` rather than a
-// replacement: this is twice `lock_t`'s size, and `lock_t` is used at ~75
-// call sites that have never shown the symptom.
+// A FIFO-fair spinlock, for locks where test-and-set `lock_t` starves a core.
 typedef struct {
   volatile u32 next_ticket;
   volatile u32 now_serving;
