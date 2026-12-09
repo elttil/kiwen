@@ -8,7 +8,6 @@
 #include <error.h>
 #include <irq.h>
 #include <kmalloc.h>
-#include <kprintf.h>
 #include <log.h>
 #include <mmio.h>
 #include <object.h>
@@ -18,11 +17,6 @@
 #include <syscalls.h>
 #include <task.h>
 #include <timer.h>
-
-// Per-call close tracing. object_release() runs on essentially every IPC
-// round trip's private reply channel, so at normal verbosity this is the
-// most frequent line in any boot log.
-#define OBJECT_VERBOSE_LOGGING 0
 
 static u32 live_object_count = 0;
 
@@ -135,20 +129,6 @@ static void notify_listeners(struct object *obj) {
   lock_acquire(&obj->listeners_lock);
   struct list_listener_ctx *listeners = obj->listeners;
   if (!listeners) {
-    lock_release(&obj->listeners_lock);
-    return;
-  }
-  // Temporary diagnostic: obj->listeners showing a nonzero length with a
-  // NULL items array, or a length past its capacity. Logs the field values
-  // rather than treating it as "no listeners".
-  if (((!listeners->items || !listeners->used) && 0 != listeners->length) ||
-      listeners->length > listeners->capacity) {
-    kprintf("[object_notify_listeners] CORRUPT LIST: obj=%p type=%d "
-            "references=%u listeners.items=%p listeners.used=%p "
-            "length=%u capacity=%u entries=%u\n",
-            (void *)obj, (int)obj->type, obj->references,
-            (void *)listeners->items, (void *)listeners->used,
-            listeners->length, listeners->capacity, listeners->entries);
     lock_release(&obj->listeners_lock);
     return;
   }
@@ -600,10 +580,6 @@ void object_release(struct object *obj) {
   lock_acquire(&obj->listeners_lock);
   sa_assert_check(0 != atomic_load_u32(&obj->references));
   u32 prior = atomic_fetch_sub_u32(&obj->references, 1);
-#if OBJECT_VERBOSE_LOGGING
-  kprintf("[object] object_release: %p references now %u\n", (void *)obj,
-          prior - 1);
-#endif
   bool should_free = (1 == prior);
   lock_release(&obj->listeners_lock);
   if (!should_free) {
