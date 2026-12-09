@@ -61,7 +61,7 @@ void timer_init(struct multiboot_tag *tags) {
   }
   if (0 == tsc_mhz) {
     kprintf("HPET Failed\n");
-    tsc_mhz = tsc_get_hz() / 10000;
+    tsc_mhz = tsc_ticks_per_10ms() / 10000;
   }
   tsc_to_ns_mult = (1000ULL << TSC_TO_NS_SHIFT) / tsc_mhz;
   if (!tsc_is_invariant()) {

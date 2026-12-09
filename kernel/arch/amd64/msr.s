@@ -67,10 +67,10 @@ msr_set:
 	wrmsr
 	ret
 
-global tsc_get_hz
+global tsc_ticks_per_10ms
 
 ; Returns TSC ticks per 10 ms, timed with PIT channel 2.
-tsc_get_hz:
+tsc_ticks_per_10ms:
 	pushfq
 	cli
 
