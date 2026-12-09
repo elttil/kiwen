@@ -134,7 +134,6 @@ void *gdt_nmi_stack_top(void) {
 
 static void write_tss2(GDT_Entry *gdt_entry) {
   u64 base_high = ((u64)&tss_entry[core_id_get()]) >> 32;
-  gdt_entry->raw = 0;
   gdt_entry->raw = base_high;
 }
 
@@ -178,15 +177,9 @@ void gdt_init(void) {
   int core = core_id_get();
   GDT_Entry *entries = gdt_entries[core];
 
-  // NOTE: TODO: Techinically this does not have to be zeroed and can
-  // actually be used for whatever you want. Maybe do what is suggested
-  // in this article to save some memory and get style points:
-  // https://www.rcollins.org/Productivity/NullDescriptor.html
   entries[GDT_NULL_SEGMENT].raw = 0x0;
-  entries[GDT_KERNEL_CODE_SEGMENT].raw =
-      0xAF9A000000FFFF; // Kernel code segment
-  entries[GDT_KERNEL_DATA_SEGMENT].raw =
-      0xCF92000000FFFF; // Kernel data segment
+  entries[GDT_KERNEL_CODE_SEGMENT].raw = 0xAF9A000000FFFF;
+  entries[GDT_KERNEL_DATA_SEGMENT].raw = 0xCF92000000FFFF;
   entries[GDT_KERNEL_CODE_SEGMENT].s.long_mode = 1;
   entries[GDT_KERNEL_DATA_SEGMENT].s.long_mode = 1;
 
