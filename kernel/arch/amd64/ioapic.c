@@ -174,7 +174,7 @@ static bool ioapic_add(struct processor_io_apic *e, struct object *alloc) {
     return false;
   }
 
-  lock_release(&entry->lock);
+  lock_init(&entry->lock);
   entry->max_entry = (ioapic_read32(entry->base, IOAPICVER) >> 16) & 0xFF;
 
   entry->next = ioapics;
