@@ -25,9 +25,7 @@ struct pci_function;
 
 // A switch on this names every value (-Wswitch-enum) and panics in default:.
 enum __attribute__((packed)) object_type {
-  OBJECT_TYPE_NONE = 0, // not yet populated - never a real object's
-                        // final type, just what a freshly kcalloc'd
-                        // one reads as before its producer sets it.
+  OBJECT_TYPE_NONE = 0,
   OBJECT_TYPE_CHANNEL_READER,
   OBJECT_TYPE_CHANNEL_WRITER,
   OBJECT_TYPE_KPOLL,
@@ -36,28 +34,15 @@ enum __attribute__((packed)) object_type {
   OBJECT_TYPE_MMIO,
   OBJECT_TYPE_IRQ,
   OBJECT_TYPE_FRAMEBUFFER,
-  // A capability to one child process, minted by task_fork() when the
-  // caller passes an out_child_od. Holding it is what lets task_waitod()
-  // wait on that specific child and signal it. Plain fork() returns only a
-  // bare pid and mints nothing.
   OBJECT_TYPE_PROCESS,
-  // The authority an allocation draws on - a bounded amount of memory, held
-  // and passed like any other capability.
   OBJECT_TYPE_ALLOCATOR,
-  // Read access to machine-wide usage (SYS_SYSTEM_USAGE). One is minted,
-  // for pid 1.
   OBJECT_TYPE_SYSTEM_INFO,
-  // Every PCI function found at boot. One is minted, for pid 1.
   OBJECT_TYPE_PCI_BUS,
-  // One PCI function, opened from the bus. At most one is live per
-  // function, so its last release is the device's teardown.
+  // At most one is live per function, so its last release is the device's
+  // teardown.
   OBJECT_TYPE_PCI_FUNCTION,
-  // Memory shared by mapping it, backed page by page as it is first mapped
-  // and charged to the allocator named at creation. See shm.c.
   OBJECT_TYPE_SHM,
-  // One thread, minted by SYS_THREAD_CREATE. Closed once the thread exits.
   OBJECT_TYPE_THREAD,
-  // A set of processes signalled together. Each member holds a reference.
   OBJECT_TYPE_PROCESS_GROUP,
   OBJECT_TYPE_ADJTIME,
 };
@@ -95,20 +80,12 @@ struct object {
 
   // Last: an object is allocated only up to its own type's member, see
   // OBJECT_SIZE().
-  // The type-specific state each object kind needs. Small fixed-size
-  // payloads (io_port, dma, mmio, irq) live inline by value, one
-  // fewer allocation per object. channel is a pointer because a channel's
-  // ring is genuinely shared between its reader and writer objects;
-  // framebuffer points at the single static hardware instance.
   //
   // `device` on io_port, dma, mmio and irq is the OBJECT_TYPE_PCI_FUNCTION
   // it was derived from, with a reference held, or NULL.
   union {
     struct {
       struct channel *c;
-      // Used only by a call that asks for it with TIMEOUT_IPC_DEFAULT.
-      // O_NONBLOCK is 0: "do not block" and "block for 0ms" were never two
-      // different states.
       u32 timeout_ms;
     } channel;
     struct kpoll kpoll;
@@ -176,11 +153,6 @@ struct object {
       u64 tid;
       u8 exit_code; // valid once ready.is_closed
     } thread;
-    // Two limits because the two diverge by one to two orders of
-    // magnitude: a reservation costs address space and page tables, a
-    // commitment costs frames, and an anonymous mapping takes the first
-    // without the second until it faults. Both are ALLOC_NO_LIMIT until
-    // enforcement lands; the spent counters are live now.
     struct {
       enum alloc_tier tier;
       u64 virtual_limit;
@@ -191,10 +163,6 @@ struct object {
       // dying allocator always has a live parent to credit and to hand its
       // outstanding frames to. Set by every mint; NULL only on
       // kernel_allocator, which has nothing above it.
-      //
-      // Nothing records what the parent was charged at the mint, because
-      // nothing needs to: a death gives back this allocator's own
-      // `limit - spent`, which the pair below already says.
       struct object *minter;
       // This allocator's own mints, singly linked through `sibling`, so a
       // death can hand them to their grandparent rather than being kept
@@ -232,7 +200,6 @@ u64 object_live_count(void);
 // minted from it, and it is never released.
 extern struct object kernel_allocator;
 
-// `alloc` pays for the object and for the listener list it carries.
 // Bytes an object whose type uses `member` of `as` occupies.
 #define OBJECT_SIZE(member)                                                    \
   (offsetof(struct object, as) + sizeof(((struct object *)0)->as.member))
@@ -262,8 +229,8 @@ void object_notify_is_closed(struct object *obj);
 WARN_UNUSED err_t object_add_listener(struct object *obj,
                                       struct listener *listener,
                                       struct object *alloc);
-// `timeout` is in-out, in ns: see include/syscalls.h for what the value
-// means going in and what is written back coming out.
+// `timeout` is in-out, in ns: the wait allowed going in, what is left coming
+// out.
 WARN_UNUSED err_t object_ipc_send(struct object *obj, struct ubuf buffer,
                                   struct object *const *objects,
                                   u32 object_count, size_t *rc, u64 *timeout);
