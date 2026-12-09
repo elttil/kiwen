@@ -29,9 +29,11 @@ struct HPET {
   u16 minimum_tick;
   u8 page_protection;
 } __attribute__((packed));
+_Static_assert(sizeof(struct address_structure) == 12, "ACPI GAS");
+_Static_assert(sizeof(struct HPET) == 56, "ACPI HPET table");
+_Static_assert(offsetof(struct HPET, address) == 40, "ACPI HPET table");
 
-// FIXME/NOTE: Something strange happens when this function is
-// compiled with O3+LTO. Unsure why.
+// TODO: find why this miscompiles at -O3 with LTO instead of pinning -O0
 __attribute__((optimize("-O0"))) u64
 hpet_get_tsc_mhz(struct multiboot_tag *tags) {
   struct HPET *hpet;
