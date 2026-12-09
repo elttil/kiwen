@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2023-2026 Anton Kling <anton@kling.gg>
-#include <buffer.h>
 #include <drivers/framebuffer.h>
 #include <fonts.h>
 #include <kprintf.h>
@@ -14,25 +13,21 @@ struct display_info {
   u32 framebuffer_height;
   u32 framebuffer_pitch; // bytes per row, which may exceed width * 4
   u64 framebuffer_size;
-  struct buffer buffer;
-
-  u32 width;
-  u32 height;
   u8 bpp;
 };
 
-struct display_info vbe_info;
+static struct display_info boot_display;
 
 #define place_pixel_pos(_p, _pos)                                              \
   {                                                                            \
-    *(u32 *)((u32 *)vbe_info.framebuffer + _pos) = _p;                         \
+    *(u32 *)((u32 *)boot_display.framebuffer + _pos) = _p;                     \
   }
 
 void framebuffer_clear_screen(u32 color) {
-  for (u32 y = 0; y < vbe_info.framebuffer_height; y++) {
-    u32 *row =
-        (u32 *)(vbe_info.framebuffer + (u64)y * vbe_info.framebuffer_pitch);
-    u64 count = vbe_info.framebuffer_width;
+  for (u32 y = 0; y < boot_display.framebuffer_height; y++) {
+    u32 *row = (u32 *)(boot_display.framebuffer +
+                       (u64)y * boot_display.framebuffer_pitch);
+    u64 count = boot_display.framebuffer_width;
     __asm__ volatile("rep stosl"
                      : "+D"(row), "+c"(count)
                      : "a"(color)
@@ -51,15 +46,15 @@ void framebuffer_drawfont(u32 px, u32 py, const u8 c) {
   u32 x, y;
   x = px;
   y = py;
-  if (px + 8 > vbe_info.framebuffer_width) {
+  if (px + 8 > boot_display.framebuffer_width) {
     return;
   }
-  if (py + 8 > vbe_info.framebuffer_height) {
+  if (py + 8 > boot_display.framebuffer_height) {
     return;
   }
   const unsigned char *bitmap = font8x8_basic[c < 128 ? c : '?'];
   for (int i = 0; i < 8 * 8; i++) {
-    u32 pos = x + y * (vbe_info.framebuffer_pitch / 4);
+    u32 pos = x + y * (boot_display.framebuffer_pitch / 4);
     if (get_bitmap_value(bitmap, i)) {
       place_pixel_pos(0xFFFFFF, pos);
     }
@@ -105,14 +100,14 @@ WARN_UNUSED err_t framebuffer_mmap(struct object *obj, void *addr,
 // frame allocator - so OBJECT_TYPE_FRAMEBUFFER has nothing to do in
 // object_release()'s switch at all.
 struct object *framebuffer_object_create(struct object *alloc) {
-  if (!vbe_info.framebuffer) {
+  if (!boot_display.framebuffer) {
     return NULL;
   }
   struct object *obj = object_allocate(alloc, OBJECT_TYPE_FRAMEBUFFER);
   if (!obj) {
     return NULL;
   }
-  obj->as.framebuffer = &vbe_info;
+  obj->as.framebuffer = &boot_display;
   return obj;
 }
 
@@ -138,31 +133,26 @@ bool display_driver_init(struct multiboot_tag_framebuffer_common *mbi) {
       32 != mbi->framebuffer_bpp) {
     return false;
   }
-  vbe_info.framebuffer_width = mbi->framebuffer_width;
-  vbe_info.framebuffer_height = mbi->framebuffer_height;
-  //  vbe_info.framebuffer_width = 1280;
-  //  vbe_info.framebuffer_width = 1920;
-  //  vbe_info.framebuffer_height = 853;
+  boot_display.framebuffer_width = mbi->framebuffer_width;
+  boot_display.framebuffer_height = mbi->framebuffer_height;
+  //  boot_display.framebuffer_width = 1280;
+  //  boot_display.framebuffer_width = 1920;
+  //  boot_display.framebuffer_height = 853;
 
-  vbe_info.framebuffer_pitch = mbi->framebuffer_pitch;
+  boot_display.framebuffer_pitch = mbi->framebuffer_pitch;
   // mmu_map_frames() only maps whole pages
-  vbe_info.framebuffer_size =
-      ((u64)vbe_info.framebuffer_pitch * vbe_info.framebuffer_height + 0xFFF) &
+  boot_display.framebuffer_size =
+      ((u64)boot_display.framebuffer_pitch * boot_display.framebuffer_height +
+       0xFFF) &
       ~(u64)0xFFF;
 
-  vbe_info.framebuffer_physical = mbi->framebuffer_addr;
-  vbe_info.framebuffer =
-      mmu_map_frames(mbi->framebuffer_addr, vbe_info.framebuffer_size,
+  boot_display.framebuffer_physical = mbi->framebuffer_addr;
+  boot_display.framebuffer =
+      mmu_map_frames(mbi->framebuffer_addr, boot_display.framebuffer_size,
                      MMU_FLAG_RW | MMU_FLAG_PRESENT);
-  if (!vbe_info.framebuffer) {
+  if (!boot_display.framebuffer) {
     return false;
   }
-
-  vbe_info.width = vbe_info.framebuffer_width;
-  vbe_info.height = vbe_info.framebuffer_height;
-  vbe_info.bpp = mbi->framebuffer_bpp;
-
-  buffer_init(&vbe_info.buffer, vbe_info.framebuffer,
-              vbe_info.framebuffer_size);
+  boot_display.bpp = mbi->framebuffer_bpp;
   return true;
 }
