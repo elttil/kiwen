@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2022-2026 Anton Kling <anton@kling.gg>
-// #include <cpu/arch_inst.h>
-// #include <interrupts.h>
-// #include <kubsan.h>
 #include <kprintf.h>
 #include <log.h>
 #include <panic.h>
-// #include <stdio.h>
-
-enum { type_kind_int = 0, type_kind_float = 1, type_unknown = 0xffff };
 
 struct type_descriptor {
   u16 type_kind;
@@ -32,33 +26,6 @@ struct OverflowData {
   struct type_descriptor *type;
 };
 
-struct type_mismatch_data {
-  struct source_location location;
-  struct type_descriptor *type;
-  unsigned long alignment;
-  unsigned char type_check_kind;
-};
-
-struct type_mismatch_data_v1 {
-  struct source_location location;
-  struct type_descriptor *type;
-  unsigned char log_alignment;
-  unsigned char type_check_kind;
-};
-
-struct type_mismatch_data_common {
-  struct source_location *location;
-  struct type_descriptor *type;
-  unsigned long alignment;
-  unsigned char type_check_kind;
-};
-
-struct nonnull_arg_data {
-  struct source_location location;
-  struct source_location attr_location;
-  int arg_index;
-};
-
 struct OutOfBoundsData {
   struct source_location location;
   struct type_descriptor *array_type;
@@ -69,21 +36,6 @@ struct ShiftOutOfBoundsData {
   struct source_location location;
   struct type_descriptor *lhs_type;
   struct type_descriptor *rhs_type;
-};
-
-struct unreachable_data {
-  struct source_location location;
-};
-
-struct invalid_value_data {
-  struct source_location location;
-  struct type_descriptor *type;
-};
-
-struct alignment_assumption_data {
-  struct source_location location;
-  struct source_location assumption_location;
-  struct type_descriptor *type;
 };
 
 // Called by code -fsanitize instruments, never from C
