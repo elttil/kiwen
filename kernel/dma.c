@@ -65,8 +65,8 @@ struct object *dma_alloc(size_t size, struct object *alloc) {
   }
   size_t owned = (size_t)(frames * PAGE_SIZE);
 
-  paddr_t physical = mmu_dma_alloc(owned, alloc);
-  if (!physical) {
+  paddr_t physical;
+  if (!mmu_dma_alloc(owned, alloc, &physical)) {
     return NULL;
   }
 

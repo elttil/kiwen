@@ -1401,18 +1401,19 @@ static void zero_frames(const paddr_t *frames, paddr_t run, u64 count) {
   }
 }
 
-paddr_t mmu_dma_alloc(size_t size, struct object *alloc) {
+bool mmu_dma_alloc(size_t size, struct object *alloc, paddr_t *out) {
   u64 num_frames;
   if (!mmu_frames_for_bytes(size, &num_frames)) {
-    return 0;
+    return false;
   }
   paddr_t physical;
   if (!frame_alloc_contiguous(num_frames, alloc, &physical)) {
-    return 0;
+    return false;
   }
   // dma_mmap() maps these frames straight into userland.
   zero_frames(NULL, physical, num_frames);
-  return physical;
+  *out = physical;
+  return true;
 }
 
 void mmu_dma_free(paddr_t physical, size_t size) {

@@ -295,8 +295,8 @@ static void invalidate_domain(const struct iommu_domain *d) {
 
 static bool table_init(const struct unit *u, struct table *t, bool last,
                        struct object *alloc) {
-  paddr_t physical = mmu_dma_alloc(PAGE_SIZE, alloc);
-  if (!physical) {
+  paddr_t physical;
+  if (!mmu_dma_alloc(PAGE_SIZE, alloc, &physical)) {
     return false;
   }
   u64 *entries =

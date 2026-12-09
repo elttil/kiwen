@@ -243,7 +243,7 @@ struct mmu_guardpage_info {
 // region itself could not be identified.
 bool mmu_guardpage_lookup(void *address, struct mmu_guardpage_info *out);
 void mmu_free_kernel_guardpage_allocation(void *ptr);
-paddr_t mmu_dma_alloc(size_t size, struct object *alloc);
+WARN_UNUSED bool mmu_dma_alloc(size_t size, struct object *alloc, paddr_t *out);
 void mmu_dma_free(paddr_t physical, size_t size);
 struct mmu_user_frame_counts {
   u64 private_frames;
