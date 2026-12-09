@@ -1727,9 +1727,7 @@ static void pt_meta_slot_unmap(const struct mmu_heap_held *heap, void *slot,
                                size_t pages) {
   for (size_t i = 0; i < pages; i++) {
     u64 *pte = get_page(heap, (void *)((vaddr_t)slot + i * PAGE_SIZE), NULL);
-    if (!pte) {
-      continue;
-    }
+    sa_assert_check(pte);
     paddr_t frame = *pte & ~(u64)0xFFF;
     pte_write(pte, 0);
     if (!is_fake_allocation_frame(frame)) {
@@ -1812,9 +1810,7 @@ static void *pt_meta_reback(const struct mmu_heap_held *heap, size_t pages) {
 void pt_meta_release(void *table, size_t size) {
   size_t pages = align_up_int(size, PAGE_SIZE) / PAGE_SIZE;
   struct pt_meta_free_ring *ring = pt_meta_free_list(pages);
-  if (!ring) {
-    return;
-  }
+  sa_assert_check(ring);
 
   struct mmu_heap_held heap = mmu_heap_lock_acquire();
   if (ring->count == PT_META_FREE_CAP) {
