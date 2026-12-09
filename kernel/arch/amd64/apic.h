@@ -9,6 +9,9 @@
 // Written by core 0 only; unlike rdtsc(), comparable across cores.
 extern volatile u64 apic_global_tick;
 
+// Shared by every core: each LAPIC answers at the same physical address.
+extern volatile void *apic_virtual_base;
+
 // Whether a tick or reschedule IPI landed in kernel mode since the last call,
 // where switching is unsafe because the interrupted code may hold a spinlock.
 bool apic_take_need_resched(void);
@@ -17,6 +20,7 @@ bool apic_take_need_resched(void);
 // Flushes the TLB and nothing else; see tlb_shootdown().
 #define APIC_VECTOR_TLB_SHOOTDOWN 0xFC
 
+#define APIC_REGISTER_ESR 0x280
 // Interrupt command register, and its "assert" level bit - required
 // for every delivery mode except INIT level-deassert.
 #define APIC_REGISTER_ICR_LOW 0x300

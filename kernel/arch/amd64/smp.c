@@ -42,8 +42,6 @@ void percpu_init(u8 apic_id) {
   smep_enable();
 }
 
-u8 *lapic_ptr = NULL;
-
 static void mdelay(u64 s) {
   u64 start = timer_get_ms();
   for (; timer_get_ms() - start < s;)
@@ -142,25 +140,25 @@ static void enable_core(int core) {
   // #endif
   //   send INIT IPI
 
-  // FIXME: Give correct names
-  volatile u32 *apic_errors = (volatile u32 *)(lapic_ptr + 0x280);
-  volatile u32 *apic_select = (volatile u32 *)(lapic_ptr + 0x310);
-  volatile u32 *apic_trigger = (volatile u32 *)(lapic_ptr + 0x300);
+  volatile u8 *lapic = apic_virtual_base;
+  volatile u32 *esr = (volatile u32 *)(lapic + APIC_REGISTER_ESR);
+  volatile u32 *icr_high = (volatile u32 *)(lapic + APIC_REGISTER_ICR_HIGH);
+  volatile u32 *icr_low = (volatile u32 *)(lapic + APIC_REGISTER_ICR_LOW);
 
-  *apic_errors = 0;
+  *esr = 0;
 
   // Plain assignment, not OR: bits 24-31 are this register's whole
   // destination field, so OR-ing a new target onto what a previous
   // enable_core() left there only ever adds bits.
-  *apic_select = (u32)i << 24;
-  *apic_trigger = (*apic_trigger & 0xfff00000) | 0x00C500;
+  *icr_high = (u32)i << 24;
+  *icr_low = (*icr_low & 0xfff00000) | 0x00C500;
 
-  wait_for_delivery(apic_trigger);
+  wait_for_delivery(icr_low);
 
-  *apic_select = (u32)i << 24;
-  *apic_trigger = (*apic_trigger & 0xfff00000) | 0x008500;
+  *icr_high = (u32)i << 24;
+  *icr_low = (*icr_low & 0xfff00000) | 0x008500;
 
-  wait_for_delivery(apic_trigger);
+  wait_for_delivery(icr_low);
 
   bool legacy = init_needs_delay();
   if (legacy) {
@@ -168,16 +166,16 @@ static void enable_core(int core) {
   }
   // send STARTUP IPI (twice)
   for (int j = 0; j < 2; j++) {
-    *apic_errors = 0;
+    *esr = 0;
     // Plain assignment, not OR: bits 24-31 are the whole destination
     // field, so OR-ing core 2 onto a leftover core 1 addresses APIC id 3.
     // apic_errors/apic_trigger are separate registers and keep their own
     // read-modify-write.
-    *apic_select = (u32)i << 24;
-    *apic_trigger = (*apic_trigger & 0xfff0f800) | 0x000608;
+    *icr_high = (u32)i << 24;
+    *icr_low = (*icr_low & 0xfff0f800) | 0x000608;
 
     udelay(legacy ? 200 : 10);
-    wait_for_delivery(apic_trigger);
+    wait_for_delivery(icr_low);
   }
 }
 
@@ -256,9 +254,6 @@ void ap_startup(void) {
 void smp_init(struct multiboot_tag *tags) {
   struct MADT *madt;
   if (acpi_find_table(tags, "APIC", (void **)&madt)) {
-    lapic_ptr = mmu_map_frames(madt->local_apic_address, 0x1000,
-                               MMU_FLAG_PCD | MMU_FLAG_RW | MMU_FLAG_PRESENT);
-
     // One advance per entry, in the increment clause. Advancing inside the
     // if-block as well reads apic_processor_id out of the *following* MADT
     // record - a different entry type with a different layout and
