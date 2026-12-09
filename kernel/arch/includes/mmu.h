@@ -121,7 +121,7 @@ void *mmu_map_frames(paddr_t src, size_t length, u64 flags);
 void *mmu_map_frame_array(const paddr_t *frames, u64 count, u64 flags);
 void *mmu_map_frame_array_to_region(const paddr_t *frames, u64 count,
                                     void *virtual, u64 flags);
-WARN_UNUSED bool mmu_zero_frames(const paddr_t *frames, u64 count);
+void mmu_zero_frames(const paddr_t *frames, u64 count);
 void mmu_update_stack(void (*function)(void));
 // The BSP's boot stack top, which becomes pid 0's kernel stack. An AP
 // has no equivalent: it stays on the ap_stacks[] entry (smp.c) its

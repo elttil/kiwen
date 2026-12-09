@@ -65,13 +65,7 @@ static WARN_UNUSED err_t populate(struct object *obj, u64 first, u64 count) {
     kfree(fresh);
     return ERROR_NO_MEMORY;
   }
-  if (!mmu_zero_frames(fresh, missing)) {
-    for (u64 i = 0; i < missing; i++) {
-      frame_free(fresh[i]);
-    }
-    kfree(fresh);
-    return ERROR_NO_MEMORY;
-  }
+  mmu_zero_frames(fresh, missing);
 
   u64 next = 0;
   for (u64 i = first; i < first + count; i++) {

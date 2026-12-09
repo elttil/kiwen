@@ -1342,9 +1342,7 @@ static volatile u64 *temp_pte(u64 slot) {
 // can reach for the same slot.
 static void *temp_map(u64 slot, paddr_t frame) {
   volatile u64 *pte = temp_pte(slot);
-  if (*pte & MMU_FLAG_PRESENT) {
-    return NULL;
-  }
+  sa_assert_check(!(*pte & MMU_FLAG_PRESENT));
   pte_write(pte, (frame & ~(u64)0xFFF) | MMU_FLAG_RW | MMU_FLAG_PRESENT);
   return temp_slot(slot);
 }
@@ -1357,34 +1355,27 @@ static void temp_unmap(u64 count) {
   }
 }
 
-static bool copy_frame(paddr_t to, paddr_t from) {
+static void copy_frame(paddr_t to, paddr_t from) {
   bool was_enabled = flags_interrupts_enabled();
   interrupts_disable();
   void *dst = temp_map(0, to);
-  void *src = dst ? temp_map(1, from) : NULL;
-  if (src) {
-    memcpy(dst, src, PAGE_SIZE);
-  }
-  temp_unmap(src ? 2 : dst ? 1 : 0);
+  void *src = temp_map(1, from);
+  memcpy(dst, src, PAGE_SIZE);
+  temp_unmap(2);
   if (was_enabled) {
     interrupts_enable();
   }
-  return NULL != src;
 }
 
 // Zeroes `frames`, or the run from `run` if it is NULL.
-static bool zero_frames(const paddr_t *frames, paddr_t run, u64 count) {
+static void zero_frames(const paddr_t *frames, paddr_t run, u64 count) {
   bool was_enabled = flags_interrupts_enabled();
   interrupts_disable();
-  bool ok = true;
-  for (u64 done = 0; ok && done < count;) {
+  for (u64 done = 0; done < count;) {
     u64 n = 0;
     for (; n < TEMP_SLOTS && done + n < count; n++) {
       paddr_t frame = frames ? frames[done + n] : run + (done + n) * PAGE_SIZE;
-      if (!temp_map(n, frame)) {
-        ok = false;
-        break;
-      }
+      temp_map(n, frame);
     }
     for (u64 slot = 0; slot < n; slot++) {
       memset(temp_slot(slot), 0, PAGE_SIZE);
@@ -1395,7 +1386,6 @@ static bool zero_frames(const paddr_t *frames, paddr_t run, u64 count) {
   if (was_enabled) {
     interrupts_enable();
   }
-  return ok;
 }
 
 paddr_t mmu_dma_alloc(size_t size, struct object *alloc) {
@@ -1407,13 +1397,8 @@ paddr_t mmu_dma_alloc(size_t size, struct object *alloc) {
   if (!frame_alloc_contiguous(num_frames, alloc, &physical)) {
     return 0;
   }
-  // dma_mmap() maps these frames straight into userland, so zero them.
-  if (!zero_frames(NULL, physical, num_frames)) {
-    // Unzeroed frames must never reach userland through dma_mmap(), and
-    // these are already charged, so they go back rather than leak.
-    mmu_dma_free(physical, num_frames * PAGE_SIZE);
-    return 0;
-  }
+  // dma_mmap() maps these frames straight into userland.
+  zero_frames(NULL, physical, num_frames);
   return physical;
 }
 
@@ -1437,8 +1422,8 @@ void *mmu_map_frame_array(const paddr_t *frames, u64 count, u64 flags) {
   return r;
 }
 
-bool mmu_zero_frames(const paddr_t *frames, u64 count) {
-  return zero_frames(frames, 0, count);
+void mmu_zero_frames(const paddr_t *frames, u64 count) {
+  zero_frames(frames, 0, count);
 }
 
 // Guards the check-then-allocate sequence below: picking a free address
@@ -2170,10 +2155,7 @@ static bool break_shared_frame(const struct mmu_user_held *user, void *address,
   if (!frame_alloc(&copy, 1, alloc)) {
     return false;
   }
-  if (!copy_frame(copy, frame)) {
-    frame_free(copy);
-    return false;
-  }
+  copy_frame(copy, frame);
   assert_not_writable_fake(copy | (entry & 0xFFF) | MMU_FLAG_RW);
   *pte = copy | (entry & 0xFFF) | MMU_FLAG_RW;
   void *page = (void *)((vaddr_t)address & ~(vaddr_t)0xFFF);
@@ -2247,11 +2229,7 @@ static bool check_fake_allocation(void *address, bool allocate,
   // A sibling on another core may read the page the moment it is mapped,
   // so it is zeroed before, not through the new translation.
   if (get_current_task()->process->ever_multithreaded) {
-    if (!mmu_zero_frames(&new_frame, 1)) {
-      frame_free(new_frame);
-      user_write_unlock(&user);
-      return false;
-    }
+    mmu_zero_frames(&new_frame, 1);
     *ptr = mod;
     flush_tlb();
     // Siblings may hold the unbacked page's read-only translation.
@@ -2535,10 +2513,9 @@ static bool fork_entry(u64 *from, u64 *to, enum mmu_fork_mode mode,
   if (!frame_alloc(&copy, 1, alloc)) {
     return false;
   }
-  // Written before the copy, so mmu_fork_abort() finds the frame and gives
-  // it back.
   pte_write(to, copy | flags);
-  return copy_frame(copy, frame);
+  copy_frame(copy, frame);
+  return true;
 }
 
 bool mmu_fork_range(const struct mmu_user_held *parent,
@@ -2766,9 +2743,10 @@ int mmu_init(paddr_t multiboot_header) {
   frame_init_tables();
 
   paddr_t fake;
-  if (!frame_alloc(&fake, 1, &kernel_allocator) || !mmu_zero_frames(&fake, 1)) {
+  if (!frame_alloc(&fake, 1, &kernel_allocator)) {
     return 0;
   }
+  mmu_zero_frames(&fake, 1);
   frame_pin(fake);
   fake_allocation_frame = fake;
 
