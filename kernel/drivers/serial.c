@@ -16,9 +16,6 @@
 #include <sys/stat.h>
 #include <task.h>
 
-// u16 *text_mode_ptr = (u16 *)0xB8000;
-// uptr index = 0;
-
 #define PORT 0x3f8 // COM1
 
 bool serial_init(void) {
@@ -208,10 +205,7 @@ static void append(const char *s, size_t length) {
   }
 }
 
-// Speaks the same fs_request/fs_reply wire protocol userspace fs servers
-// do; serial is write-only over it. Served synchronously by
-// channel_serviced_object_create, so there is no dispatch loop and the write
-// happens inline before the reply goes back.
+// Speaks fs_request/fs_reply: FS_OP_WRITE and FS_OP_STAT only.
 static WARN_UNUSED err_t serial_service(void *ctx, const void *request,
                                         size_t request_length, void *reply,
                                         size_t *reply_length) {
@@ -253,8 +247,6 @@ static WARN_UNUSED err_t serial_service(void *ctx, const void *request,
     rep->length = sizeof(st);
     reply_data_len = sizeof(st);
   } else {
-    // Serial is write-only over this wire protocol, plus the stat case
-    // above.
     rep->status = ERROR_OPERATION_NOT_SUPPORTED;
   }
 

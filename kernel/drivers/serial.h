@@ -26,8 +26,6 @@ void serial_panic_force_unlock(void);
 void serial_history_read(u64 position, char *buf, u64 capacity,
                          u64 *out_position, u64 *out_length);
 
-// Mints a kernel-serviced IPC channel (see channel.h) that speaks
-// fs_request/fs_reply FS_OP_WRITE for serial output - the IPC
-// replacement for opening the classic /dev/serial vfs node.
+// A serviced channel that writes FS_OP_WRITE requests to the console.
 WARN_UNUSED err_t serial_channel_object_create(struct object **out);
 #endif // SERIAL_H
