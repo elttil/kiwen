@@ -6,6 +6,7 @@
 #include <kprintf.h>
 #include <lock.h>
 #include <mmu.h>
+#include <panic.h>
 #include <pci.h>
 #include <timer.h>
 #include <uacpi/kernel_api.h>
@@ -273,6 +274,10 @@ void uacpi_kernel_unlock_spinlock(uacpi_handle handle, uacpi_cpu_flags flags) {
 }
 
 uacpi_status uacpi_kernel_handle_firmware_request(uacpi_firmware_request *req) {
+  if (UACPI_FIRMWARE_REQUEST_TYPE_FATAL == req->type) {
+    panic("ACPI: AML Fatal, type %x code %x arg %lx", (u32)req->fatal.type,
+          req->fatal.code, (u64)req->fatal.arg);
+  }
   kprintf("[uACPI] firmware request %d ignored\n", (int)req->type);
   return UACPI_STATUS_OK;
 }
