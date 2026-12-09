@@ -12,10 +12,7 @@ void framebuffer_drawfont(u32 px, u32 py, const u8 c);
 
 // An mmap-able capability on the boot framebuffer, or NULL if there is
 // none. Minted once, at boot, for "/hw/framebuffer".
-WARN_UNUSED struct object *framebuffer_object_create(struct object *alloc,
-                                                     u32 *out_width,
-                                                     u32 *out_height,
-                                                     u8 *out_bpp);
+WARN_UNUSED struct object *framebuffer_object_create(struct object *alloc);
 
 // Not gated: holding the object already is the whole capability, and this
 // just lets whoever ends up holding it learn the mode it backs.

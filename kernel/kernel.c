@@ -119,7 +119,7 @@ static void install_hardware(struct object *alloc, struct sb *mounts) {
       {"/hw/ps2_status", io_port_object_create(PS2_STATUS_PORT, 1, alloc)},
       {"/hw/ps2_keyboard_irq", isa_irq_object_create(PS2_KEYBOARD_IRQ, alloc)},
       {"/hw/ps2_mouse_irq", isa_irq_object_create(PS2_MOUSE_IRQ, alloc)},
-      {"/hw/framebuffer", framebuffer_object_create(alloc, NULL, NULL, NULL)},
+      {"/hw/framebuffer", framebuffer_object_create(alloc)},
   };
   for (size_t i = 0; i < sizeof(hardware) / sizeof(hardware[0]); i++) {
     if (hardware[i].obj) {

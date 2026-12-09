@@ -104,8 +104,7 @@ WARN_UNUSED err_t framebuffer_mmap(struct object *obj, void *addr,
 // the one real hardware framebuffer, not something to return to a
 // frame allocator - so OBJECT_TYPE_FRAMEBUFFER has nothing to do in
 // object_release()'s switch at all.
-struct object *framebuffer_object_create(struct object *alloc, u32 *out_width,
-                                         u32 *out_height, u8 *out_bpp) {
+struct object *framebuffer_object_create(struct object *alloc) {
   if (!vbe_info.framebuffer) {
     return NULL;
   }
@@ -114,9 +113,6 @@ struct object *framebuffer_object_create(struct object *alloc, u32 *out_width,
     return NULL;
   }
   obj->as.framebuffer = &vbe_info;
-  ASSIGN_PTR(out_width, vbe_info.framebuffer_width);
-  ASSIGN_PTR(out_height, vbe_info.framebuffer_height);
-  ASSIGN_PTR(out_bpp, vbe_info.bpp);
   return obj;
 }
 
