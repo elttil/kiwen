@@ -6,7 +6,7 @@
 
 #define CPUID_RDRAND (1 << 30)
 
-bool rdrand_is_avaiable = false;
+static bool rdrand_is_available = false;
 
 static bool has_rdrand(void) {
   struct cpuid_values values;
@@ -15,14 +15,14 @@ static bool has_rdrand(void) {
 }
 
 bool hwrng_init(void) {
-  return (rdrand_is_avaiable = has_rdrand());
+  return (rdrand_is_available = has_rdrand());
 }
 
 bool hwrng_get(u64 *output) {
   if (!output) {
     return false;
   }
-  if (rdrand_is_avaiable) {
+  if (rdrand_is_available) {
     return rdrand(output);
   }
   return false;
