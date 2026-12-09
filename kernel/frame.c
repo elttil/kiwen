@@ -399,8 +399,13 @@ bool frame_share(paddr_t frame) {
 
 bool frame_is_shared(paddr_t frame) {
   u64 index = frame_index(frame);
-  return frame_sharers && index < frame_owner_slots &&
-         0 != __atomic_load_n(&frame_sharers[index], __ATOMIC_ACQUIRE);
+  if (!frame_sharers) {
+    return false;
+  }
+  if (index >= frame_owner_slots) {
+    return false;
+  }
+  return 0 != __atomic_load_n(&frame_sharers[index], __ATOMIC_ACQUIRE);
 }
 
 // A reserve's frame goes back to its run when freed, so it never moves.
@@ -422,9 +427,11 @@ bool frame_owner_move(paddr_t frame, struct object *alloc) {
     return false;
   }
 
-  if (was && reserve_owns(was, frame)) {
-    lock_release(&frame_lock);
-    return false;
+  if (was) {
+    if (reserve_owns(was, frame)) {
+      lock_release(&frame_lock);
+      return false;
+    }
   }
 
   if (!alloc_charge_frames(alloc, 1)) {
