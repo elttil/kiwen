@@ -288,7 +288,7 @@ WARN_UNUSED static err_t allocate(struct memory_mapping *map, void *addr,
   }
 
   void *r = NULL;
-  // What the object mapped, not what was asked: raw_task_munmap() unmaps
+  // What the object mapped, not what was asked: task_munmap() unmaps
   // map->length, so a shorter one leaves PTEs behind.
   size_t mapped = length;
   err_t e =
