@@ -131,12 +131,8 @@ struct channel {
   lock_t lock;
   int references;
 
-  // Serviced channels only: a send is answered by this instead of queued.
-  channel_service_fn service;
-  void *service_ctx;
-
   // Pays for struct channel and every queued message, with a reference
-  // held. NULL for a serviced channel.
+  // held.
   struct object *allocator;
 
   struct ipc_queue queue;
@@ -193,9 +189,7 @@ static void channel_free(struct channel *c) {
   // nest inside c->lock.
   struct object *alloc = c->allocator;
   kfree(c);
-  if (alloc) {
-    alloc_release(alloc);
-  }
+  alloc_release(alloc);
 }
 
 void channel_close(struct object *obj) {
@@ -292,61 +286,6 @@ WARN_UNUSED err_t channel_ipc_send(struct object *obj, struct ubuf buffer,
 
   struct channel *c = obj->as.channel.c;
   sa_assert_check(obj == writer_end(c));
-
-  if (c->service) {
-    lock_acquire(&c->lock);
-    // The reply goes to the first attached object, a writer; the rest are
-    // ignored.
-    struct object *reply_to = (0 < object_count) ? objects[0] : NULL;
-    if (!reply_to || OBJECT_TYPE_CHANNEL_WRITER != reply_to->type) {
-      lock_release(&c->lock);
-      return ERROR_INVALID_ARGUMENT;
-    }
-
-    // IPC_MAX_MSG_SIZE is too large for the kernel stack.
-    struct object *reply_alloc = channel_allocator(reply_to);
-    if (!reply_alloc) {
-      lock_release(&c->lock);
-      return ERROR_NO_ALLOCATOR;
-    }
-    u8 *reply_buf = kmalloc_from(reply_alloc, IPC_MAX_MSG_SIZE);
-    if (!reply_buf) {
-      lock_release(&c->lock);
-      return ERROR_NO_MEMORY;
-    }
-    // The service reads a kernel copy, never the caller's memory.
-    u8 *request = kmalloc_from(reply_alloc, length ? length : 1);
-    if (!request) {
-      kfree(reply_buf);
-      lock_release(&c->lock);
-      return ERROR_NO_MEMORY;
-    }
-    err_t err = copyin(request, buffer, length);
-    size_t reply_length = 0;
-    if (ERROR_SUCCESS == err) {
-      err =
-          c->service(c->service_ctx, request, length, reply_buf, &reply_length);
-    }
-    kfree(request);
-    if (ERROR_SUCCESS != err) {
-      kfree(reply_buf);
-      lock_release(&c->lock);
-      return err;
-    }
-
-    // Not under c->lock: this send can block.
-    lock_release(&c->lock);
-    size_t sent;
-    u64 reply_timeout = TIMEOUT_IPC_DEFAULT;
-    err = object_ipc_send(reply_to, ubuf_kernel(reply_buf, reply_length), NULL,
-                          0, &sent, &reply_timeout);
-    kfree(reply_buf);
-    if (ERROR_SUCCESS != err) {
-      return err;
-    }
-    ASSIGN_PTR(rc, length);
-    return ERROR_SUCCESS;
-  }
 
   if (0 == count_readers(objects, object_count)) {
     return channel_enqueue(c, buffer, objects, object_count, rc);
@@ -462,8 +401,6 @@ WARN_UNUSED err_t channel_object_create(struct object *alloc,
     return ERROR_NO_MEMORY;
   }
 
-  c->service = NULL;
-  c->service_ctx = NULL;
   c->allocator = alloc;
   alloc_hold(alloc);
   lock_init(&c->lock);
@@ -478,30 +415,5 @@ WARN_UNUSED err_t channel_object_create(struct object *alloc,
 
   *out_reader = reader;
   *out_writer = writer;
-  return ERROR_SUCCESS;
-}
-
-WARN_UNUSED err_t channel_serviced_object_create(struct object **out,
-                                                 channel_service_fn service,
-                                                 void *ctx) {
-  struct channel *c = kmalloc_from(&kernel_allocator, sizeof(*c));
-  if (!c) {
-    return ERROR_NO_MEMORY;
-  }
-
-  c->service = service;
-  c->service_ctx = ctx;
-  // Not kernel_allocator: a process naming this endpoint as its allocator
-  // would then be charging the kernel.
-  c->allocator = NULL;
-  lock_init(&c->lock);
-  queue_init(&c->queue);
-  reader_end(c)->type = OBJECT_TYPE_NONE;
-  struct object *writer =
-      channel_end(c, writer_end(c), OBJECT_TYPE_CHANNEL_WRITER);
-  writer->ready.can_write = true;
-  atomic_store_i32(&c->references, 1);
-
-  *out = writer;
   return ERROR_SUCCESS;
 }

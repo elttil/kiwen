@@ -24,18 +24,8 @@ WARN_UNUSED err_t channel_object_create(struct object *alloc,
                                         struct object **out_writer);
 
 // Which allocator pays for `obj`, an OBJECT_TYPE_CHANNEL_READER or
-// _WRITER, or NULL for any other type and for a serviced channel.
+// _WRITER, or NULL for any other type.
 struct object *channel_allocator(struct object *obj);
-
-// A channel with only a writer end: `service` answers each send
-// synchronously, replying over the writer the sender attached.
-typedef err_t (*channel_service_fn)(void *ctx, const void *request,
-                                    size_t request_length, void *reply,
-                                    size_t *reply_length);
-
-WARN_UNUSED err_t channel_serviced_object_create(struct object **out,
-                                                 channel_service_fn service,
-                                                 void *ctx);
 
 // For object.c's dispatchers only.
 WARN_UNUSED err_t channel_ipc_send(struct object *obj, struct ubuf buffer,
