@@ -565,9 +565,10 @@ static u32 config_read(struct requester at, u16 offset) {
 }
 
 // Walks the path through the bridges as they are programmed now.
-static bool resolve_scope(const struct dmar_scope *s, struct scope *out) {
+static void resolve_scope(const struct dmar_scope *s, struct scope *out) {
   if (s->length < sizeof(*s) + 2) {
-    return false;
+    panic("IOMMU: DMAR device scope of type %u has no path (length %u)",
+          s->type, s->length);
   }
   u32 hops = (s->length - (u32)sizeof(*s)) / 2;
   struct requester at = {.bus = s->start_bus};
@@ -585,7 +586,6 @@ static bool resolve_scope(const struct dmar_scope *s, struct scope *out) {
     out->secondary = (u8)config_read(at, CONFIG_SECONDARY_BUS);
     out->subordinate = (u8)config_read(at, CONFIG_SUBORDINATE_BUS);
   }
-  return true;
 }
 
 // The next endpoint or bridge scope in [*p, end), advancing *p past it.
@@ -593,21 +593,25 @@ static bool next_scope(const u8 **p, const u8 *end, struct scope *out) {
   while (*p + sizeof(struct dmar_scope) <= end) {
     const struct dmar_scope *s = (const struct dmar_scope *)*p;
     if (s->length < sizeof(*s) || *p + s->length > end) {
-      return false;
+      panic("IOMMU: DMAR device scope of type %u has length %u, %lu bytes "
+            "left",
+            s->type, s->length, (u64)(end - *p));
     }
     *p += s->length;
     if (SCOPE_ENDPOINT != s->type && SCOPE_BRIDGE != s->type) {
       continue;
     }
-    if (resolve_scope(s, out)) {
-      return true;
-    }
+    resolve_scope(s, out);
+    return true;
   }
   return false;
 }
 
 static void parse_drhd(const struct dmar_drhd *e) {
-  if (0 != e->segment || num_units >= MAX_UNITS || e->e.length < sizeof(*e)) {
+  if (e->e.length < sizeof(*e)) {
+    panic("IOMMU: DMAR DRHD of length %u", e->e.length);
+  }
+  if (0 != e->segment || num_units >= MAX_UNITS) {
     return;
   }
   struct unit *u = &units[num_units++];
@@ -626,13 +630,16 @@ static void parse_drhd(const struct dmar_drhd *e) {
 }
 
 static void parse_rmrr(const struct dmar_rmrr *e) {
-  if (0 != e->segment || num_rmrrs >= MAX_RMRRS || e->e.length < sizeof(*e)) {
+  if (e->e.length < sizeof(*e)) {
+    panic("IOMMU: DMAR RMRR of length %u", e->e.length);
+  }
+  if (0 != e->segment || num_rmrrs >= MAX_RMRRS) {
     return;
   }
   if (0 != e->base % PAGE_SIZE || 0 != (e->limit + 1) % PAGE_SIZE ||
       e->limit < e->base) {
-    klog(LOG_WARN, "IOMMU: ignoring unaligned RMRR %lx-%lx", e->base, e->limit);
-    return;
+    panic("IOMMU: RMRR %lx-%lx is not a page-aligned range", e->base,
+          e->limit);
   }
   struct rmrr *r = &rmrrs[num_rmrrs++];
   r->base = e->base;
@@ -657,7 +664,8 @@ static void parse_dmar(const struct dmar *dmar) {
        p + sizeof(struct dmar_entry) <= end;) {
     const struct dmar_entry *e = (const struct dmar_entry *)p;
     if (e->length < sizeof(*e) || p + e->length > end) {
-      return;
+      panic("IOMMU: DMAR structure of type %u has length %u, %lu bytes left",
+            e->type, e->length, (u64)(end - p));
     }
     if (DMAR_DRHD == e->type) {
       parse_drhd((const struct dmar_drhd *)e);
