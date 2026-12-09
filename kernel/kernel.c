@@ -329,7 +329,7 @@ void kmain(u32 magic, paddr_t arg, bool has_sse) {
 
   mmu_init(arg);
 
-  tags = (void *)(arg + 0xFFFFFF8000000000 + 8);
+  tags = (void *)(arg + KERNEL_VIRTUAL_BASE + 8);
   mmu_update_stack(kmain2);
   // Don't do anything after this.
 }

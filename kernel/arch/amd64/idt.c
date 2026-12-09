@@ -225,7 +225,7 @@ void dump_backtrace(u32 max_frames) {
       kprintf("(backtrace stopped: %p not mapped)\n", (void *)stk);
       break;
     }
-    if (stk->rip >= 0xffffff8000000000) {
+    if (stk->rip >= KERNEL_VIRTUAL_BASE) {
       kprintf("addr2line -e kernel/salsola.elf 0x%lx\n", stk->rip);
     } else {
       if (get_current_task()) {

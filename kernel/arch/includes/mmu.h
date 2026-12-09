@@ -12,6 +12,8 @@
 #include <task.h>
 #include <typedefs.h>
 
+#define KERNEL_VIRTUAL_BASE ((vaddr_t)0xFFFFFF8000000000ULL)
+
 #define MMU_FLAG_PRESENT ((u64)1 << 0)
 #define MMU_FLAG_RW ((u64)1 << 1)
 #define MMU_FLAG_USER ((u64)1 << 2)

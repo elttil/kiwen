@@ -99,7 +99,7 @@ static void enable_core(int core) {
 
   u64 cr3 = get_cr3();
 
-  volatile u32 *ptr = (u32 *)((vaddr_t)&trampoline_cr3 + 0xFFFFFF8000000000);
+  volatile u32 *ptr = (u32 *)((vaddr_t)&trampoline_cr3 + KERNEL_VIRTUAL_BASE);
 
   *ptr = (u32)cr3;
 
@@ -107,7 +107,7 @@ static void enable_core(int core) {
   // a core that is already starting.
   ap_stack_tops[core] = (vaddr_t)&ap_stacks[core][AP_STACK_SIZE];
   volatile u64 *tops_ptr =
-      (u64 *)((vaddr_t)&trampoline_stack_tops + 0xFFFFFF8000000000);
+      (u64 *)((vaddr_t)&trampoline_stack_tops + KERNEL_VIRTUAL_BASE);
   *tops_ptr = (vaddr_t)ap_stack_tops;
 
   if (core == bspid) {

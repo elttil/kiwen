@@ -164,8 +164,6 @@ extern struct PML4T PML4T;
 
 extern void *_kernel_end;
 
-#define KERNEL_VIRTUAL_BASE ((vaddr_t)0xFFFFFF8000000000ULL)
-
 // First address of the canonical hole: one bound rejects non-canonical and
 // kernel addresses at once.
 #define MMU_USER_SPACE_LIMIT ((vaddr_t)0x0000800000000000ULL)
