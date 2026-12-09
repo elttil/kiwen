@@ -184,7 +184,13 @@ WARN_UNUSED err_t usage_process_pid(int od, struct ubuf out_pid) {
   if (!(obj->as.process.rights & PROCESS_RIGHT_INSPECT)) {
     return ERROR_PERMISSION_DENIED;
   }
-  u64 pid = obj->as.process.process->pid;
+  // NULL while task_fork() is still filling in its handle.
+  struct process *p =
+      __atomic_load_n(&obj->as.process.process, __ATOMIC_RELAXED);
+  if (!p) {
+    return ERROR_NOT_A_PROCESS;
+  }
+  u64 pid = p->pid;
   return UBUF_PUT(out_pid, pid);
 }
 
@@ -233,7 +239,12 @@ WARN_UNUSED err_t usage_process_snapshot(int od, struct ubuf buf, u64 capacity,
   struct object *alloc;
   TRY(task_alloc_resolve(alloc_od, &alloc));
 
-  struct process *root = obj->as.process.process;
+  // NULL while task_fork() is still filling in its handle.
+  struct process *root =
+      __atomic_load_n(&obj->as.process.process, __ATOMIC_RELAXED);
+  if (!root) {
+    return ERROR_NOT_A_PROCESS;
+  }
   struct usage_process *records = NULL;
   u64 room = 0;
   u64 total;
