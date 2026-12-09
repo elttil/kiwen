@@ -119,9 +119,7 @@ static int waiter_wake_target(struct object *obj) {
   return task_wake_target(obj->waiter);
 }
 
-// True if it credited a task waiting in kpoll, which then wants a core
-// looking at the task list.
-static void notify_listeners(struct object *obj) {
+void object_notify_listeners(struct object *obj) {
   bool wake_any = false;
   u64 wake_cores = 0;
   lock_acquire(&obj->listeners_lock);
@@ -222,10 +220,6 @@ static void notify_listeners(struct object *obj) {
   }
 }
 
-void object_notify_listeners(struct object *obj) {
-  notify_listeners(obj);
-}
-
 WARN_UNUSED err_t object_add_listener(struct object *obj,
                                       struct listener *listener,
                                       struct object *alloc) {
@@ -265,7 +259,7 @@ void object_notify_can_read(struct object *obj, bool can_read) {
   if (!can_read) {
     return;
   }
-  notify_listeners(obj);
+  object_notify_listeners(obj);
   task_wake(target);
 }
 
@@ -278,7 +272,7 @@ void object_notify_can_write(struct object *obj, bool can_write) {
   if (!can_write) {
     return;
   }
-  notify_listeners(obj);
+  object_notify_listeners(obj);
   task_wake(target);
 }
 
@@ -288,7 +282,7 @@ void object_notify_is_closed(struct object *obj) {
   obj->ready.is_closed = true;
   int target = rose ? waiter_wake_target(obj) : TASK_WAKE_NONE;
   lock_release(&obj->listeners_lock);
-  notify_listeners(obj);
+  object_notify_listeners(obj);
   task_wake(target);
 }
 
