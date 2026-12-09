@@ -8,9 +8,6 @@
 
 #include <kprintf.h>
 
-// Logs every ADD_OD/DEL_OD so a DEL against a reused od is visible.
-#define KPOLL_REG_DIAG 0
-
 DEFINE_LIST_FUNCTIONS(list_listener, struct listener *)
 
 // Removes kpoll->updates[index] only if it still holds `listener`. Every
@@ -401,17 +398,10 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
             listener->identifier != ev->identifier) {
           continue;
         }
-        if (KPOLL_REG_DIAG) {
-          kprintf("[kpoll] DEL pid=%lu od=%lu id=%lu obj=%p sent=%d\n",
-                  (unsigned long)get_current_task()->tid, (unsigned long)ev->od,
-                  (unsigned long)ev->identifier, (void *)listener->obj,
-                  (int)listener->has_sent_update);
-        }
         mod_obj = listener->obj;
         listener->flags = ev->flags;
         listener->object = ev->object;
         listener->object_type = ev->object_type;
-        continue;
       }
       // A listener not yet queued would otherwise ignore readiness its new
       // flags already match until the object's next change.
@@ -435,12 +425,6 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
         if (!listener || listener->od != ev->od ||
             listener->identifier != ev->identifier) {
           continue;
-        }
-        if (KPOLL_REG_DIAG) {
-          kprintf("[kpoll] DEL pid=%lu od=%lu id=%lu obj=%p sent=%d\n",
-                  (unsigned long)get_current_task()->tid, (unsigned long)ev->od,
-                  (unsigned long)ev->identifier, (void *)listener->obj,
-                  (int)listener->has_sent_update);
         }
         // kpoll->list is this kpoll's own state, still protected by
         // kpoll->lock (held here) same as always.
@@ -481,36 +465,6 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
       }
 
       lock_release(&listener->lock);
-
-      // Temporary diagnostic: whether this exact (od, identifier) pair is
-      // already claimed by a LIVE listener as a new one is registered on
-      // it, which would mean the previous listener was never torn down.
-      // Keyed on identifier too - two listeners legitimately coexisting on
-      // one od with different identifiers is not this bug.
-      {
-        struct task *cur = get_current_task();
-        if (cur && sv_eq(cur->process->program_name, C_TO_SV("newhttpd"))) {
-          for (u32 pi = 0;; pi++) {
-            struct listener *prior;
-            if (!list_listener_get(&kpoll->list, pi, &prior)) {
-              break;
-            }
-            if (!prior || prior == listener) {
-              continue;
-            }
-            if (prior->od == ev->od && prior->identifier == ev->identifier &&
-                LISTENER_MAGIC_LIVE == prior->magic) {
-              kprintf("[kpoll ADD_OD] STALE LISTENER STILL LIVE: od=%d "
-                      "prior_listener=%p prior_object=%p "
-                      "prior_object_type=%u new_object=%p "
-                      "new_object_type=%u\n",
-                      ev->od, (void *)prior, prior->object,
-                      (unsigned)prior->object_type, ev->object,
-                      (unsigned)ev->object_type);
-            }
-          }
-        }
-      }
 
       listener->poll = kpoll;
       listener->obj = obj;
@@ -593,11 +547,6 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
         continue;
       }
       lock_acquire(&kpoll->lock);
-      if (KPOLL_REG_DIAG) {
-        kprintf("[kpoll] ADD pid=%lu od=%lu id=%lu obj=%p\n",
-                (unsigned long)get_current_task()->tid, (unsigned long)ev->od,
-                (unsigned long)ev->identifier, (void *)obj);
-      }
       ev->mod = KEVENT_KERNEL_RETURN;
     }
   }
@@ -645,27 +594,11 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
   // else changes. Yielding only when updates is empty therefore returns to
   // userland with nevents=0 without ever sleeping, and the caller's loop
   // spins.
-  // Temporary diagnostic (listener-wake/scheduling investigation):
-  // whether this yield gets picked back up promptly or sits starved past
-  // the caller's own timeout. Gated on program_name to bound the volume.
-  struct sv diag_name = get_current_task()->process->program_name;
-  bool diag = sv_eq(diag_name, C_TO_SV("httpd"));
-  u64 diag_loop_start_ms = diag ? timer_get_ms() : 0;
-  int diag_yields = 0;
-  u64 diag_max_gap_ms = 0;
   for (;;) {
-    u64 diag_before_yield_ms = diag ? timer_get_ms() : 0;
     lock_release(&kpoll->lock);
     task_legacy_switch();
     __asm__("cli");
     lock_acquire(&kpoll->lock);
-    if (diag) {
-      u64 gap = timer_get_ms() - diag_before_yield_ms;
-      if (gap > diag_max_gap_ms) {
-        diag_max_gap_ms = gap;
-      }
-      diag_yields++;
-    }
 
     err = kpoll_final(kpoll, events, nevents, &c);
     if (ERROR_SUCCESS != err || c > 0) {
@@ -680,16 +613,6 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
     // ERROR_RESTART is needed.
     if (task_kill_pending() || task_signal_claim()) {
       break;
-    }
-  }
-  if (diag) {
-    u64 total_ms = timer_get_ms() - diag_loop_start_ms;
-    if (total_ms > 100 || diag_max_gap_ms > 100) {
-      kprintf("[kpoll DIAG] httpd wait loop: total=%lums yields=%d "
-              "max_single_yield_gap=%lums requested_timeout=%luns c=%lu\n",
-              (unsigned long)total_ms, diag_yields,
-              (unsigned long)diag_max_gap_ms, (unsigned long)timeout_ns,
-              (unsigned long)c);
     }
   }
   get_current_task()->active_kpoll = NULL;
