@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
-// FIXME: This is mostlikely incredibly inefficent and insecure.
 #include <arch/amd64/idt.h>
 #include <arch/amd64/msr.h>
 #include <arch/amd64/smp.h>
