@@ -116,8 +116,10 @@ WARN_UNUSED err_t irq_subscribe(u8 ioapic_id, u8 pin, bool active_low,
                                 bool level, struct object *alloc,
                                 struct object **out) {
   u32 gsi;
-  if (!ioapic_gsi(ioapic_id, pin, &gsi) || gsi >= IRQ_LINES ||
-      IRQ_CASCADE == gsi) {
+  if (!ioapic_gsi(ioapic_id, pin, &gsi)) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  if (gsi >= IRQ_LINES || IRQ_CASCADE == gsi) {
     return ERROR_INVALID_ARGUMENT;
   }
   u8 vector = (u8)(IRQ_VECTOR_BASE + gsi);
