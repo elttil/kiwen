@@ -202,6 +202,8 @@ WARN_UNUSED err_t elf_parse_memory(const void *blob, size_t length,
   return ERROR_SUCCESS;
 }
 
+// TODO: `base` is discarded, as the re-parse picks a fresh ET_DYN base, and
+// no caller reads `ds`.
 WARN_UNUSED err_t elf_load_memory(const void *blob, size_t length, void **ds,
                                   void **entry, size_t base,
                                   struct object *alloc) {
