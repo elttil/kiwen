@@ -91,7 +91,7 @@ static void init_mount(struct object *alloc, struct sb *mounts,
                        const char *path, struct object *obj) {
   err_t e;
   if (ERROR_SUCCESS != (e = mount_install(alloc, mounts, path, obj))) {
-    panic("init mount %s failed: err_t %d", path, e);
+    panic("init mount %s failed: %s (%d)", path, error_name(e), e);
   }
 }
 
@@ -99,7 +99,7 @@ static struct object *isa_irq_object_create(u8 isa_irq, struct object *alloc) {
   struct object *obj;
   err_t e;
   if (ERROR_SUCCESS != (e = irq_subscribe_isa(isa_irq, alloc, &obj))) {
-    kprintf("ISA IRQ%u unavailable: err_t %d\n", isa_irq, e);
+    kprintf("ISA IRQ%u unavailable: %s (%d)\n", isa_irq, error_name(e), e);
     return NULL;
   }
   return obj;
@@ -147,7 +147,7 @@ static void init_task(void *arg) {
   struct object *root;
   err_t e;
   if (ERROR_SUCCESS != (e = alloc_root_object_create(&root))) {
-    panic("init has no root allocator: err_t %d", e);
+    panic("init has no root allocator: %s (%d)", error_name(e), e);
   }
 
   // init carries what it needs to reach the disk inside its own ELF, so the
