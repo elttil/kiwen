@@ -91,9 +91,11 @@ static WARN_UNUSED err_t elf_relocate(const void *blob, size_t length,
     if (0 == relasz) {
       continue;
     }
+    if (sizeof(Elf64_Rela) != relaent || 0 != relasz % relaent) {
+      return ERROR_INVALID_ELF_HEADER;
+    }
     u64 table;
-    if (sizeof(Elf64_Rela) != relaent || 0 != relasz % relaent ||
-        !file_offset_of(blob, length, header, rela, relasz, &table)) {
+    if (!file_offset_of(blob, length, header, rela, relasz, &table)) {
       return ERROR_INVALID_ELF_HEADER;
     }
 
@@ -105,9 +107,11 @@ static WARN_UNUSED err_t elf_relocate(const void *blob, size_t length,
       }
       // File-backed only: elf_load_memory() commits those pages before
       // ring 0 writes here, and a refused fault in ring 0 is a panic.
+      if (R_X86_64_RELATIVE != ELF64_R_TYPE(r.r_info)) {
+        return ERROR_INVALID_ELF_HEADER;
+      }
       u64 unused;
-      if (R_X86_64_RELATIVE != ELF64_R_TYPE(r.r_info) ||
-          !file_offset_of(blob, length, header, r.r_offset, sizeof(u64),
+      if (!file_offset_of(blob, length, header, r.r_offset, sizeof(u64),
                           &unused)) {
         return ERROR_INVALID_ELF_HEADER;
       }
@@ -163,12 +167,11 @@ WARN_UNUSED err_t elf_parse_memory(const void *blob, size_t length,
     }
 
     vaddr_t p_vaddr = program_header->p_vaddr + b;
-    // The blob is the caller's own bytes, so p_vaddr is a user-chosen
-    // address. Without this the loader maps and fills whatever the segment
-    // names, kernel space included - and it is also what keeps the
-    // align-up of p_vaddr + p_memsz from wrapping.
-    if (p_vaddr < MMU_USER_SPACE_FLOOR ||
-        !mmu_is_user_range((void *)p_vaddr, program_header->p_memsz)) {
+    // Also keeps the align-up of p_vaddr + p_memsz from wrapping.
+    if (p_vaddr < MMU_USER_SPACE_FLOOR) {
+      return ERROR_INVALID_ELF_HEADER;
+    }
+    if (!mmu_is_user_range((void *)p_vaddr, program_header->p_memsz)) {
       return ERROR_INVALID_ELF_HEADER;
     }
 
