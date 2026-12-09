@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
-#include <crypto/SHA1/sha1.h>
 #include <csprng.h>
 #include <elf.h>
 #include <mmu.h>
@@ -238,8 +237,6 @@ WARN_UNUSED err_t elf_load_memory(const void *blob, size_t length, void **ds,
     u64 eager_bytes = file_end - p_vaddr_aligned;
     u64 lazy_bytes = (p_vaddr_aligned + pages_to_allocate * 0x1000) - file_end;
 
-    // The aligned start: mmu_allocate_region() rounds an unaligned one's
-    // length up by a whole page, into the next segment.
     if (eager_bytes > 0) {
       if (!mmu_allocate_region((void *)p_vaddr_aligned, eager_bytes,
                                MMU_FLAG_RW | MMU_FLAG_USER, alloc)) {
