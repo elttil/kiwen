@@ -4,6 +4,7 @@
 #include <arch/amd64/gdt.h>
 #include <arch/amd64/smp.h>
 #include <mmu.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <typedefs.h>
@@ -12,8 +13,7 @@ struct GDTR {
   u16 limit;
   u64 address;
 } __attribute__((packed));
-
-u64 num_gdt_entries = 3 + 2 + 1 + 1;
+_Static_assert(sizeof(struct GDTR) == 10, "lgdt operand");
 
 #define GDT_ENTRY_SIZE 0x8
 #define GDT_NULL_SEGMENT 0x0
@@ -23,6 +23,10 @@ u64 num_gdt_entries = 3 + 2 + 1 + 1;
 #define GDT_USERMODE_CODE_SEGMENT 0x4
 #define GDT_TSS_SEGMENT 0x5
 #define GDT_TSS2_SEGMENT 0x6
+#define GDT_ENTRIES (GDT_TSS2_SEGMENT + 1)
+_Static_assert(GDT_KERNEL_CODE_SEGMENT * GDT_ENTRY_SIZE ==
+                   GDT_KERNEL_CODE_SELECTOR,
+               "kernel code selector");
 
 struct GDT_Entry {
   u16 limit_low;
@@ -41,6 +45,7 @@ struct GDT_Entry {
   u32 gran : 1; // 1 to use 4k page addressing, 0 for byte addressing
   u8 base_high;
 } __attribute__((packed));
+_Static_assert(sizeof(struct GDT_Entry) == GDT_ENTRY_SIZE, "GDT descriptor");
 
 struct tss_entry {
   u32 reserved_0;
@@ -51,21 +56,19 @@ struct tss_entry {
   u16 reserved_3;
   u16 iopb;
 } __attribute__((packed));
+_Static_assert(sizeof(struct tss_entry) == 104, "64-bit TSS");
+_Static_assert(offsetof(struct tss_entry, rsp) == 4, "TSS rsp0");
+_Static_assert(offsetof(struct tss_entry, ist) == 36, "TSS ist1");
+_Static_assert(offsetof(struct tss_entry, iopb) == 102, "TSS iopb");
 
-// Per core, not one shared global. The GDT's code and data entries are
-// identical constants and would be fine to share, but a TSS is not: its
-// ist[] fields are what the IST mechanism picks a stack from on exception
-// entry, and #PF is routed through IST, so a core taking a page fault
-// unconditionally resets RSP to its TSS's ist[2]. One shared TSS means
-// every core's #PF entry lands on the same address, and two concurrent
-// page faults corrupt each other's in-progress handler state.
+// Per core: a TSS's ist[] is the stack each core's faults switch to.
 struct tss_entry tss_entry[MAX_CORES];
 
 typedef union {
   struct GDT_Entry s;
   u64 raw;
 } GDT_Entry;
-GDT_Entry gdt_entries[MAX_CORES][5 + 1 + 1];
+GDT_Entry gdt_entries[MAX_CORES][GDT_ENTRIES];
 
 extern void *trampoline_gdt;
 
@@ -207,7 +210,7 @@ void gdt_init(void) {
   gdt_set_ist(3, (u64)pf_top);
   gdt_set_ist(4, paranoid_ist_top(gdt_nmi_stack_top(), core));
 
-  gdtr[core].limit = (u16)(num_gdt_entries * sizeof(u64) - 1);
+  gdtr[core].limit = (u16)(sizeof(gdt_entries[core]) - 1);
   gdtr[core].address = (u64)entries;
 
   load_gdt(&gdtr[core]);
