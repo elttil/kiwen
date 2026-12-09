@@ -57,7 +57,7 @@ void framebuffer_drawfont(u32 px, u32 py, const u8 c) {
   if (py + 8 > vbe_info.framebuffer_height) {
     return;
   }
-  const unsigned char *bitmap = font8x8_basic[c];
+  const unsigned char *bitmap = font8x8_basic[c < 128 ? c : '?'];
   for (int i = 0; i < 8 * 8; i++) {
     u32 pos = x + y * (vbe_info.framebuffer_pitch / 4);
     if (get_bitmap_value(bitmap, i)) {
