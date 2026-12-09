@@ -460,18 +460,26 @@ static struct iommu_domain *domain_create(struct unit *u, struct requester at,
   return d;
 }
 
-static u64 *context_entry(struct unit *u, struct requester at, bool create) {
+// For a requester context_entry_ensure() has already succeeded for.
+static u64 *context_entry_existing(struct unit *u, struct requester at) {
+  sa_assert_check(u->context[at.bus]);
+  return &u->context[at.bus][at.devfn * 2];
+}
+
+static bool context_entry_ensure(struct unit *u, struct requester at,
+                                 u64 **out) {
   if (!u->context[at.bus]) {
     struct table t;
-    if (!create || !table_init(u, &t, true, &kernel_allocator)) {
-      return NULL;
+    if (!table_init(u, &t, true, &kernel_allocator)) {
+      return false;
     }
     u->context[at.bus] = t.entries;
     u->root.entries[at.bus * 2 + 1] = 0;
     u->root.entries[at.bus * 2] = t.physical | CONTEXT_PRESENT;
     publish(u, &u->root.entries[at.bus * 2], 16);
   }
-  return &u->context[at.bus][at.devfn * 2];
+  *out = &u->context[at.bus][at.devfn * 2];
+  return true;
 }
 
 // NULL blocks the requester. A present entry goes through not-present,
@@ -780,9 +788,13 @@ static void create_boot_domains(void) {
         continue;
       }
       struct iommu_domain *d = domain_create(u, at, &kernel_allocator);
-      u64 *entry = d ? context_entry(u, at, true) : NULL;
-      if (!entry) {
+      if (!d) {
         panic("IOMMU: no memory for the RMRR domain of %x:%x.%x", (u32)at.bus,
+              (u32)slot_of(at.devfn), (u32)func_of(at.devfn));
+      }
+      u64 *entry;
+      if (!context_entry_ensure(u, at, &entry)) {
+        panic("IOMMU: no memory for the RMRR context of %x:%x.%x", (u32)at.bus,
               (u32)slot_of(at.devfn), (u32)func_of(at.devfn));
       }
       context_set(u, entry, d);
@@ -840,11 +852,13 @@ WARN_UNUSED err_t iommu_attach(u8 bus, u8 devfn, struct object *alloc,
   }
   lock_acquire(&iommu_lock);
   struct iommu_domain *d = domain_create(u, at, alloc);
-  u64 *entry = d ? context_entry(u, at, true) : NULL;
-  if (!entry) {
-    if (d) {
-      domain_free(d);
-    }
+  if (!d) {
+    lock_release(&iommu_lock);
+    return ERROR_NO_MEMORY;
+  }
+  u64 *entry;
+  if (!context_entry_ensure(u, at, &entry)) {
+    domain_free(d);
     lock_release(&iommu_lock);
     return ERROR_NO_MEMORY;
   }
@@ -857,7 +871,7 @@ WARN_UNUSED err_t iommu_attach(u8 bus, u8 devfn, struct object *alloc,
 void iommu_detach(struct iommu_domain *d) {
   lock_acquire(&iommu_lock);
   struct unit *u = d->unit;
-  context_set(u, context_entry(u, d->at, false), boot_domain(d->at));
+  context_set(u, context_entry_existing(u, d->at), boot_domain(d->at));
   domain_free(d);
   lock_release(&iommu_lock);
 }
