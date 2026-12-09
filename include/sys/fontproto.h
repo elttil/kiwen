@@ -5,6 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#include <error.h>
 #include <stdbool.h>
 #include <typedefs.h>
 
@@ -65,18 +66,21 @@ static inline bool font_atlas_valid(const struct font_atlas *a) {
          0 != a->pixel_height && a->glyph_count <= FONT_GLYPH_MAX;
 }
 
-static inline const struct font_glyph *font_find(const struct font_atlas *a,
-                                                 u32 codepoint) {
+// ERROR_NO_FILE if the atlas has no `codepoint`, ERROR_INVALID_FORMAT if
+// glyph_count is past the table.
+static inline err_t font_find(const struct font_atlas *a, u32 codepoint,
+                              const struct font_glyph **out) {
   u32 n = a->glyph_count;
   if (n > FONT_GLYPH_MAX) {
-    n = FONT_GLYPH_MAX;
+    return ERROR_INVALID_FORMAT;
   }
   for (u32 i = 0; i < n; i++) {
     if (a->glyphs[i].codepoint == codepoint) {
-      return &a->glyphs[i];
+      *out = &a->glyphs[i];
+      return ERROR_SUCCESS;
     }
   }
-  return NULL;
+  return ERROR_NO_FILE;
 }
 
 // Opening "<face>/<pixels>" on fontd mints a control channel; opening "atlas"

@@ -43,16 +43,20 @@ int ui_font_height(const struct ui_font *f) {
 }
 
 // The write returns only once fontd has added the glyph to the region.
-static const struct font_glyph *glyph_for(struct ui_font *f, u32 cp) {
-  const struct font_glyph *g = font_find(f->atlas, cp);
-  if (g || -1 == f->ctl_od) {
-    return g;
+static err_t glyph_for(struct ui_font *f, u32 cp,
+                       const struct font_glyph **out) {
+  err_t e;
+  if (ERROR_NO_FILE != (e = font_find(f->atlas, cp, out))) {
+    return e;
+  }
+  if (-1 == f->ctl_od) {
+    return e;
   }
   struct font_request req = {.type = FONT_REQ_GLYPH, .codepoint = cp};
   if (write(f->ctl_od, &req, sizeof(req)) != (ssize_t)sizeof(req)) {
-    return NULL;
+    return e;
   }
-  return font_find(f->atlas, cp);
+  return font_find(f->atlas, cp, out);
 }
 
 int ui_text_width(struct ui_ctx *ui, const char *s) {
@@ -62,8 +66,14 @@ int ui_text_width(struct ui_ctx *ui, const char *s) {
   }
   int w = 0;
   for (int i = 0; s[i]; i++) {
-    const struct font_glyph *g = glyph_for(f, (u8)s[i]);
-    w += g ? g->advance : 0;
+    const struct font_glyph *g;
+    err_t e = glyph_for(f, (u8)s[i], &g);
+    if (ERROR_INVALID_FORMAT == e) {
+      return w;
+    }
+    if (ERROR_SUCCESS == e) {
+      w += g->advance;
+    }
   }
   return w;
 }
@@ -75,8 +85,12 @@ void ui_text(struct ui_ctx *ui, int x, int y, const char *s, ui_color c) {
   int pen = x;
 
   for (int i = 0; s[i]; i++) {
-    const struct font_glyph *g = glyph_for(f, (u8)s[i]);
-    if (!g) {
+    const struct font_glyph *g;
+    err_t e = glyph_for(f, (u8)s[i], &g);
+    if (ERROR_INVALID_FORMAT == e) {
+      return;
+    }
+    if (ERROR_SUCCESS != e) {
       pen += (int)a->fixed_advance;
       continue;
     }

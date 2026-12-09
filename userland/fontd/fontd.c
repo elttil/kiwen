@@ -424,9 +424,12 @@ static size_t atlas_sheet_bytes(u32 pixel_height) {
 
 static bool atlas_append(struct atlas *a, u32 codepoint) {
   struct font_atlas *r = a->region;
-  if (font_find(r, codepoint)) {
+  const struct font_glyph *found;
+  err_t e;
+  if (ERROR_SUCCESS == (e = font_find(r, codepoint, &found))) {
     return true;
   }
+  sa_assert_check(ERROR_NO_FILE == e);
   if (r->glyph_count >= FONT_GLYPH_MAX) {
     return false;
   }
