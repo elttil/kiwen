@@ -52,6 +52,7 @@ struct stat {
   uid_t st_uid;
   gid_t st_gid;
   dev_t st_rdev;
+  u16 st_reserved[3];
   off_t st_size;
   time_t st_atime;
   time_t st_mtime;
@@ -59,6 +60,10 @@ struct stat {
   blksize_t st_blksize;
   blkcnt_t st_blocks;
 };
+#ifndef __cplusplus
+_Static_assert(24 == offsetof(struct stat, st_size), "struct stat is ABI");
+_Static_assert(72 == sizeof(struct stat), "struct stat is ABI");
+#endif
 #ifndef KERNEL
 int stat(const char *path, struct stat *buf);
 int fstat(int od, struct stat *buf);
