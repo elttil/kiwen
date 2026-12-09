@@ -7,6 +7,7 @@ extern "C" {
 #endif
 #include <error.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <typedefs.h>
 
 // Glyphs fontd rasterises once and shares with every program that draws text.
@@ -29,6 +30,8 @@ struct font_glyph {
   u16 advance;
   u16 reserved;
 };
+_Static_assert(16 == offsetof(struct font_glyph, advance), "font_glyph is ABI");
+_Static_assert(20 == sizeof(struct font_glyph), "font_glyph is ABI");
 
 // The region: this header, the glyph table, then `sheet_bytes` of 8-bit
 // coverage. fontd writes a glyph's pixels and entry, then glyph_count, then
@@ -56,6 +59,11 @@ struct font_atlas {
 
   struct font_glyph glyphs[FONT_GLYPH_MAX];
 };
+_Static_assert(32 == offsetof(struct font_atlas, glyph_count),
+               "font_atlas is ABI");
+_Static_assert(60 == offsetof(struct font_atlas, glyphs), "font_atlas is ABI");
+_Static_assert(60 + FONT_GLYPH_MAX * 20 == sizeof(struct font_atlas),
+               "font_atlas is ABI");
 
 static inline const u8 *font_sheet(const struct font_atlas *a) {
   return (const u8 *)a + a->sheet_offset;
@@ -92,6 +100,7 @@ struct font_request {
   u32 type;
   u32 codepoint;
 };
+_Static_assert(8 == sizeof(struct font_request), "font_request is ABI");
 
 #ifdef __cplusplus
 }
