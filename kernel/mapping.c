@@ -41,7 +41,8 @@ bool task_mappings_lock_for_fault(struct process *p) {
 
 static struct memory_mapping *order_map(const struct process *p, u64 i) {
   struct memory_mapping *map = NULL;
-  UNUSED(list_memory_get(&p->mappings, p->mapping_order[i], &map));
+  bool found = list_memory_get(&p->mappings, p->mapping_order[i], &map);
+  sa_assert_check(found);
   return map;
 }
 
