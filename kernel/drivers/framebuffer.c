@@ -95,10 +95,6 @@ WARN_UNUSED err_t framebuffer_mmap(struct object *obj, void *addr,
   return ERROR_SUCCESS;
 }
 
-// Unlike dma_alloc's object, this one is never freed on close - it's
-// the one real hardware framebuffer, not something to return to a
-// frame allocator - so OBJECT_TYPE_FRAMEBUFFER has nothing to do in
-// object_release()'s switch at all.
 struct object *framebuffer_object_create(struct object *alloc) {
   if (!boot_display.framebuffer) {
     return NULL;
@@ -135,10 +131,6 @@ bool display_driver_init(struct multiboot_tag_framebuffer_common *mbi) {
   }
   boot_display.framebuffer_width = mbi->framebuffer_width;
   boot_display.framebuffer_height = mbi->framebuffer_height;
-  //  boot_display.framebuffer_width = 1280;
-  //  boot_display.framebuffer_width = 1920;
-  //  boot_display.framebuffer_height = 853;
-
   boot_display.framebuffer_pitch = mbi->framebuffer_pitch;
   // mmu_map_frames() only maps whole pages
   boot_display.framebuffer_size =
