@@ -489,8 +489,8 @@ bool pci_dma_unmap(struct object *device, u64 address, u64 size) {
   return true;
 }
 
-static WARN_UNUSED err_t resolve(int od, enum object_type type,
-                                 struct object **out) {
+static WARN_UNUSED err_t get_typed_od(int od, enum object_type type,
+                                      struct object **out) {
   struct object *obj;
   GET_OD(od, &obj);
   if (type != obj->type) {
@@ -500,8 +500,8 @@ static WARN_UNUSED err_t resolve(int od, enum object_type type,
   return ERROR_SUCCESS;
 }
 
-static WARN_UNUSED err_t install(struct object *alloc, struct object *obj,
-                                 int *out_od) {
+static WARN_UNUSED err_t install_or_release(struct object *alloc,
+                                            struct object *obj, int *out_od) {
   err_t e;
   if (ERROR_SUCCESS != (e = task_od_install(alloc, obj, out_od))) {
     object_release(obj);
@@ -510,7 +510,7 @@ static WARN_UNUSED err_t install(struct object *alloc, struct object *obj,
   return ERROR_SUCCESS;
 }
 
-static void derive(struct object *device, struct object **field) {
+static void hold_device(struct object *device, struct object **field) {
   atomic_fetch_add_u32(&device->references, 1);
   *field = device;
 }
@@ -518,7 +518,7 @@ static void derive(struct object *device, struct object **field) {
 WARN_UNUSED err_t pci_sys_list(int bus_od, struct ubuf buf, u64 capacity,
                                struct ubuf out_total) {
   struct object *bus;
-  TRY(resolve(bus_od, OBJECT_TYPE_PCI_BUS, &bus));
+  TRY(get_typed_od(bus_od, OBJECT_TYPE_PCI_BUS, &bus));
   u64 count = capacity < num_functions ? capacity : num_functions;
   for (u64 i = 0; i < count; i++) {
     struct pci_listing l;
@@ -538,7 +538,7 @@ WARN_UNUSED err_t pci_sys_list(int bus_od, struct ubuf buf, u64 capacity,
 WARN_UNUSED err_t pci_sys_open(int bus_od, u64 bus, u64 slot, u64 func,
                                struct ubuf out_od, int alloc_od) {
   struct object *bus_obj;
-  TRY(resolve(bus_od, OBJECT_TYPE_PCI_BUS, &bus_obj));
+  TRY(get_typed_od(bus_od, OBJECT_TYPE_PCI_BUS, &bus_obj));
   struct object *alloc;
   TRY(task_alloc_resolve(alloc_od, &alloc));
 
@@ -591,7 +591,7 @@ WARN_UNUSED err_t pci_sys_open(int bus_od, u64 bus, u64 slot, u64 func,
 
 WARN_UNUSED err_t pci_sys_describe(int od, struct ubuf out) {
   struct object *obj;
-  TRY(resolve(od, OBJECT_TYPE_PCI_FUNCTION, &obj));
+  TRY(get_typed_od(od, OBJECT_TYPE_PCI_FUNCTION, &obj));
   return UBUF_PUT(out, obj->as.pci.function->description);
 }
 
@@ -606,7 +606,7 @@ static WARN_UNUSED err_t check_access(u64 offset, u64 width) {
 WARN_UNUSED err_t pci_sys_config_read(int od, u64 offset, u64 width,
                                       struct ubuf out) {
   struct object *obj;
-  TRY(resolve(od, OBJECT_TYPE_PCI_FUNCTION, &obj));
+  TRY(get_typed_od(od, OBJECT_TYPE_PCI_FUNCTION, &obj));
   TRY(check_access(offset, width));
   lock_acquire(&pci_lock);
   u32 value = config_read(obj->as.pci.function, (u16)offset, (u8)width);
@@ -641,7 +641,7 @@ static WARN_UNUSED err_t config_write_checked(const struct object *obj,
 WARN_UNUSED err_t pci_sys_config_write(int od, u64 offset, u64 width,
                                        u64 value) {
   struct object *obj;
-  TRY(resolve(od, OBJECT_TYPE_PCI_FUNCTION, &obj));
+  TRY(get_typed_od(od, OBJECT_TYPE_PCI_FUNCTION, &obj));
   TRY(check_access(offset, width));
   if (width < 4 && 0 != value >> (8 * width)) {
     return ERROR_INVALID_ARGUMENT;
@@ -657,7 +657,7 @@ WARN_UNUSED err_t pci_sys_config_write(int od, u64 offset, u64 width,
 
 WARN_UNUSED err_t pci_sys_narrow(int od, u64 level) {
   struct object *obj;
-  TRY(resolve(od, OBJECT_TYPE_PCI_FUNCTION, &obj));
+  TRY(get_typed_od(od, OBJECT_TYPE_PCI_FUNCTION, &obj));
   if (PCI_WRITE_COMMAND != level && PCI_WRITE_DEVICE != level) {
     return ERROR_INVALID_ARGUMENT;
   }
@@ -676,7 +676,7 @@ WARN_UNUSED err_t pci_sys_open_bar(int od, u64 bar, u64 offset, u64 length,
                                    u64 cache, struct ubuf out_od,
                                    int alloc_od) {
   struct object *device;
-  TRY(resolve(od, OBJECT_TYPE_PCI_FUNCTION, &device));
+  TRY(get_typed_od(od, OBJECT_TYPE_PCI_FUNCTION, &device));
   struct object *alloc;
   TRY(task_alloc_resolve(alloc_od, &alloc));
   if (bar >= 6 || PCI_CACHE_UNCACHED != cache || 0 == length) {
@@ -699,7 +699,7 @@ WARN_UNUSED err_t pci_sys_open_bar(int od, u64 bar, u64 offset, u64 length,
     struct object *obj;
     TRY(mmio_object_create(address + offset, page_up(length),
                            MMIO_CACHE_UNCACHED, alloc, &obj));
-    derive(device, &obj->as.mmio.device);
+    hold_device(device, &obj->as.mmio.device);
     return task_od_publish(alloc, obj, out_od);
   }
 
@@ -712,7 +712,7 @@ WARN_UNUSED err_t pci_sys_open_bar(int od, u64 bar, u64 offset, u64 length,
     if (!obj) {
       return ERROR_NO_MEMORY;
     }
-    derive(device, &obj->as.io_port.device);
+    hold_device(device, &obj->as.io_port.device);
     return task_od_publish(alloc, obj, out_od);
   }
   return ERROR_INVALID_ARGUMENT;
@@ -765,7 +765,7 @@ static bool route_irq(u8 bus, u8 slot, u8 pin, struct irq_route *out) {
 
 WARN_UNUSED err_t pci_sys_open_irq(int od, struct ubuf out_od, int alloc_od) {
   struct object *device;
-  TRY(resolve(od, OBJECT_TYPE_PCI_FUNCTION, &device));
+  TRY(get_typed_od(od, OBJECT_TYPE_PCI_FUNCTION, &device));
   struct object *alloc;
   TRY(task_alloc_resolve(alloc_od, &alloc));
 
@@ -781,7 +781,7 @@ WARN_UNUSED err_t pci_sys_open_irq(int od, struct ubuf out_od, int alloc_od) {
   struct object *obj;
   TRY(irq_subscribe(route.ioapic_id, route.ioapic_pin, route.active_low,
                     route.level, alloc, &obj));
-  derive(device, &obj->as.irq.device);
+  hold_device(device, &obj->as.irq.device);
   return task_od_publish(alloc, obj, out_od);
 }
 
@@ -815,7 +815,7 @@ static void msi_enable(const struct pci_function *f, u64 address, u32 data) {
 WARN_UNUSED err_t pci_sys_open_msi(int od, u64 index, struct ubuf out_od,
                                    struct ubuf out_message, int alloc_od) {
   struct object *device;
-  TRY(resolve(od, OBJECT_TYPE_PCI_FUNCTION, &device));
+  TRY(get_typed_od(od, OBJECT_TYPE_PCI_FUNCTION, &device));
   struct object *alloc;
   TRY(task_alloc_resolve(alloc_od, &alloc));
 
@@ -845,7 +845,7 @@ WARN_UNUSED err_t pci_sys_open_msi(int od, u64 index, struct ubuf out_od,
 
   struct object *obj;
   TRY(irq_msi_subscribe(vector, alloc, &obj));
-  derive(device, &obj->as.irq.device);
+  hold_device(device, &obj->as.irq.device);
   err_t err;
   if (ERROR_SUCCESS !=
       (err = copyout(out_message, &message, sizeof(message)))) {
@@ -859,7 +859,7 @@ WARN_UNUSED err_t pci_sys_dma_alloc(int od, u64 size, u64 addr_limit,
                                     struct ubuf out_od, struct ubuf out_cpu,
                                     struct ubuf out_device, int alloc_od) {
   struct object *device;
-  TRY(resolve(od, OBJECT_TYPE_PCI_FUNCTION, &device));
+  TRY(get_typed_od(od, OBJECT_TYPE_PCI_FUNCTION, &device));
   struct object *alloc;
   TRY(task_alloc_resolve(alloc_od, &alloc));
   if (0 == size) {
@@ -884,18 +884,24 @@ WARN_UNUSED err_t pci_sys_dma_alloc(int od, u64 size, u64 addr_limit,
     return ERROR_NO_MEMORY;
   }
   obj->as.dma.device_address = device_address;
-  derive(device, &obj->as.dma.device);
+  hold_device(device, &obj->as.dma.device);
 
   int new_od;
-  TRY(install(alloc, obj, &new_od));
-  // The mapping last: task_mmap() removes it again if out_cpu cannot be
-  // written, and the od goes on any failure.
+  TRY(install_or_release(alloc, obj, &new_od));
   err_t err;
-  if (ERROR_SUCCESS != (err = UBUF_PUT(out_od, new_od)) ||
-      ERROR_SUCCESS != (err = UBUF_PUT(out_device, device_address)) ||
-      ERROR_SUCCESS !=
-          (err = task_mmap(NULL, obj->as.dma.size, PROT_READ | PROT_WRITE,
-                           MAP_SHARED, (int)new_od, 0, out_cpu, alloc_od))) {
+  if (ERROR_SUCCESS != (err = UBUF_PUT(out_od, new_od))) {
+    task_od_uninstall(new_od, obj);
+    return err;
+  }
+  if (ERROR_SUCCESS != (err = UBUF_PUT(out_device, device_address))) {
+    task_od_uninstall(new_od, obj);
+    return err;
+  }
+  // The mapping last: task_mmap() removes it again if out_cpu cannot be
+  // written.
+  if (ERROR_SUCCESS !=
+      (err = task_mmap(NULL, obj->as.dma.size, PROT_READ | PROT_WRITE,
+                       MAP_SHARED, (int)new_od, 0, out_cpu, alloc_od))) {
     task_od_uninstall(new_od, obj);
     return err;
   }
