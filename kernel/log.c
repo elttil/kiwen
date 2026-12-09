@@ -69,9 +69,9 @@ void log_print(const char *s, size_t length) {
   }
 }
 
-void klog(int code, const char *fmt, ...) {
+void klog(enum log_level level, const char *fmt, ...) {
   const char *prefix;
-  switch (code) {
+  switch (level) {
   case LOG_SUCCESS:
     prefix = "[SUCCESS] ";
     break;
@@ -81,10 +81,11 @@ void klog(int code, const char *fmt, ...) {
   case LOG_WARN:
     prefix = "[WARN] ";
     break;
-  default:
   case LOG_ERROR:
     prefix = "[ERROR] ";
     break;
+  default:
+    panic("klog: unknown level %d", (int)level);
   }
   va_list list;
   va_start(list, fmt);
