@@ -846,10 +846,7 @@ WARN_UNUSED err_t iommu_attach(u8 bus, u8 devfn, struct object *alloc,
                                struct iommu_domain **out) {
   struct requester at = requester(bus, devfn);
   struct unit *u = unit_for(at);
-  *out = NULL;
-  if (!u || !u->translating) {
-    return ERROR_SUCCESS;
-  }
+  sa_assert_check(u && u->translating);
   lock_acquire(&iommu_lock);
   struct iommu_domain *d = domain_create(u, at, alloc);
   if (!d) {

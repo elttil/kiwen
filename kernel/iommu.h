@@ -15,7 +15,7 @@ struct object;
 void iommu_init(struct multiboot_tag *tags);
 bool iommu_translates(u8 bus, u8 devfn);
 // A domain holding only the requester's RMRR ranges, which its context
-// entry now points at. NULL in *out when its unit does not translate.
+// entry now points at. Only for a requester iommu_translates().
 WARN_UNUSED err_t iommu_attach(u8 bus, u8 devfn, struct object *alloc,
                                struct iommu_domain **out);
 // Puts the requester back to what iommu_init() left it as. Nothing may be
