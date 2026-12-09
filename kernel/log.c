@@ -59,6 +59,7 @@ void log_print(const char *s, size_t length) {
     if ('\n' == s[i]) {
       x = 0;
       y += 8;
+      continue;
     }
     framebuffer_drawfont(x, y, (u8)s[i]);
     x += 8;
