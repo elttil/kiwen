@@ -5,6 +5,7 @@
 #include <arch/amd64/msr.h>
 #include <log.h>
 #include <mmu.h>
+#include <panic.h>
 
 #include <kprintf.h>
 
@@ -61,6 +62,10 @@ hpet_get_tsc_mhz(struct multiboot_tag *tags) {
 
   u64 cap = *(volatile u64 *)virtual;
   u32 COUNTER_CLK_PERIOD = (u32)(cap >> 32);
+  // In femtoseconds; the spec allows (0, 100 ns].
+  if (0 == COUNTER_CLK_PERIOD || COUNTER_CLK_PERIOD > 100000000) {
+    panic("HPET: counter period %u fs is outside the spec", COUNTER_CLK_PERIOD);
+  }
 
   *cfg &= ~((u64)(1 << 0));
 
@@ -80,6 +85,9 @@ hpet_get_tsc_mhz(struct multiboot_tag *tags) {
   volatile u64 d = rdtsc();
   u64 diff_tsc = d - s;
   u64 diff_nanoseconds = (end - start) * COUNTER_CLK_PERIOD / 1000000;
+  if (0 == diff_nanoseconds) {
+    panic("HPET: main counter went from %lx to %lx while enabled", start, end);
+  }
 
   u64 mhz = (diff_tsc * 1000) / diff_nanoseconds;
 
