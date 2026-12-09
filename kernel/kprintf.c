@@ -14,14 +14,59 @@
 #include <string.h>
 #include <typedefs.h>
 
-struct print_context {
-  void *data;
-  void (*write)(struct print_context *, const char *, int);
+#define KPRINTF_CHUNK 256
+
+struct kprintf_chunk {
+  char data[KPRINTF_CHUNK];
+  int length;
 };
+
+enum print_target {
+  PRINT_TO_CHUNK,
+  PRINT_TO_SB,
+};
+
+struct print_context {
+  enum print_target target;
+  union {
+    struct kprintf_chunk *chunk;
+    struct sb *sb;
+  };
+};
+
+static void chunk_write(struct kprintf_chunk *chunk, const char *s, int l) {
+  while (l > 0) {
+    if (KPRINTF_CHUNK == chunk->length) {
+      log_print(chunk->data, (size_t)chunk->length);
+      chunk->length = 0;
+    }
+    int n = KPRINTF_CHUNK - chunk->length;
+    if (n > l) {
+      n = l;
+    }
+    memcpy(chunk->data + chunk->length, s, (size_t)n);
+    chunk->length += n;
+    s += n;
+    l -= n;
+  }
+}
+
+static void print_write(struct print_context *ctx, const char *s, int l) {
+  switch (ctx->target) {
+  case PRINT_TO_CHUNK:
+    chunk_write(ctx->chunk, s, l);
+    return;
+  case PRINT_TO_SB:
+    sb_append_buffer(ctx->sb, s, (size_t)l);
+    return;
+  default:
+    panic("print_write: unknown target %d", (int)ctx->target);
+  }
+}
 
 #define WRITE(s, l, r)                                                         \
   {                                                                            \
-    ctx->write(ctx, s, l);                                                     \
+    print_write(ctx, s, l);                                                    \
     *(int *)(r) += l;                                                          \
   }
 
@@ -355,31 +400,6 @@ static int vkcprintf(struct print_context *ctx, const char *fmt, va_list ap) {
   return rc;
 }
 
-#define KPRINTF_CHUNK 256
-
-struct kprintf_chunk {
-  char data[KPRINTF_CHUNK];
-  int length;
-};
-
-static void chunk_write(struct print_context *ctx, const char *s, int l) {
-  struct kprintf_chunk *chunk = ctx->data;
-  while (l > 0) {
-    if (KPRINTF_CHUNK == chunk->length) {
-      log_print(chunk->data, (size_t)chunk->length);
-      chunk->length = 0;
-    }
-    int n = KPRINTF_CHUNK - chunk->length;
-    if (n > l) {
-      n = l;
-    }
-    memcpy(chunk->data + chunk->length, s, (size_t)n);
-    chunk->length += n;
-    s += n;
-    l -= n;
-  }
-}
-
 // For panic_begin() only, once the core-stop has settled and this is the
 // only core still running, so nobody is left to take the lock back.
 void kprintf_panic_force_unlock(void) {
@@ -388,13 +408,13 @@ void kprintf_panic_force_unlock(void) {
 
 int vkprintf_line(const char *prefix, const char *format, va_list ap) {
   struct kprintf_chunk chunk = {.length = 0};
-  struct print_context ctx = {.data = &chunk, .write = chunk_write};
+  struct print_context ctx = {.target = PRINT_TO_CHUNK, .chunk = &chunk};
   if (prefix) {
-    chunk_write(&ctx, prefix, (int)strlen(prefix));
+    chunk_write(&chunk, prefix, (int)strlen(prefix));
   }
   int rc = vkcprintf(&ctx, format, ap);
   if (prefix) {
-    chunk_write(&ctx, "\n", 1);
+    chunk_write(&chunk, "\n", 1);
   }
   log_print(chunk.data, (size_t)chunk.length);
   // No other core is left to send it.
@@ -418,18 +438,8 @@ int kprintf(const char *format, ...) {
   return rc;
 }
 
-static void sb_kprintf_write(struct print_context *_ctx, const char *s, int l) {
-  struct sb *ctx = (struct sb *)_ctx->data;
-  sa_assert_check(ctx);
-  sb_append_buffer(ctx, s, (size_t)l);
-}
-
 int vksbprintf(struct sb *ctx, const char *format, va_list ap) {
-  struct print_context context;
-
-  context.data = ctx;
-  context.write = sb_kprintf_write;
-
+  struct print_context context = {.target = PRINT_TO_SB, .sb = ctx};
   return vkcprintf(&context, format, ap);
 }
 
