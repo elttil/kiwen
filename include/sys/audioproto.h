@@ -6,6 +6,7 @@
 extern "C" {
 #endif
 #include <stdbool.h>
+#include <stddef.h>
 #include <typedefs.h>
 
 // The shared-memory region every link in an audio chain moves PCM over:
@@ -62,7 +63,15 @@ struct audio_region {
 
   // Consumer-incremented: periods it wanted data for and found none.
   volatile u32 underruns;
+  u32 reserved_end;
 };
+_Static_assert(32 == offsetof(struct audio_region, write_pos),
+               "audio_region is ABI");
+_Static_assert(48 == offsetof(struct audio_region, played_at_us),
+               "audio_region is ABI");
+_Static_assert(72 == offsetof(struct audio_region, underruns),
+               "audio_region is ABI");
+_Static_assert(80 == sizeof(struct audio_region), "audio_region is ABI");
 
 // Frame N is `channels` samples from N * channels.
 static inline i16 *audio_samples(struct audio_region *r) {
