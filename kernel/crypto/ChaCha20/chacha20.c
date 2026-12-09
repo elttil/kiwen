@@ -53,6 +53,7 @@ static void rekey(u32 state[16], const u8 *key_nonce) {
   state[COUNT] = 0;
 }
 
+// TODO: state word 15 is never set and stays zero.
 void chacha_seed(u32 state[16], const u8 key_nonce[KEY_NONCE_SIZE]) {
   memcpy(state, chacha_constants, sizeof(chacha_constants));
   rekey(state, key_nonce);
