@@ -84,13 +84,14 @@ static u64 carved_pages;
 // allocation in the system draws from it.
 static struct kheap kernel_kheap = {.alloc = &kernel_allocator};
 
-static int class_of(size_t size) {
+static bool class_of(size_t size, u64 *out) {
   for (u64 i = 0; i < KHEAP_CLASSES; i++) {
     if (size <= class_size[i]) {
-      return (int)i;
+      *out = i;
+      return true;
     }
   }
-  return -1;
+  return false;
 }
 
 static inline void *page_at(struct kheap_extent *e, u64 idx) {
@@ -255,7 +256,7 @@ static struct kheap *heap_for(struct object *alloc) {
   return h;
 }
 
-static void *heap_alloc(struct object *alloc, int c) {
+static void *heap_alloc(struct object *alloc, u64 c) {
   lock_acquire(&kheap_lock);
   struct kheap *h = heap_for(alloc);
   if (!h) {
@@ -335,8 +336,8 @@ static void *slab_forget(struct kheap_extent *e, u64 idx, struct kslab *s) {
 }
 
 void *kheap_alloc(struct object *alloc, size_t size) {
-  int c = class_of(size);
-  if (c < 0) {
+  u64 c;
+  if (!class_of(size, &c)) {
     return NULL; // the caller's own large tier
   }
   return heap_alloc(alloc, c);
@@ -359,7 +360,9 @@ void kheap_free(void *p) {
   // have done instead.
   sa_assert_check(bit_test(s->bitmap, slot));
 
-  int c = class_of(s->object_size);
+  u64 c;
+  bool known_class = class_of(s->object_size, &c);
+  sa_assert_check(known_class);
   struct kheap *h = s->owner;
   bool was_full = (s->used == slab_capacity(s));
   bit_clear(s->bitmap, slot);
