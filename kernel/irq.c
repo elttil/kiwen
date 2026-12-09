@@ -49,8 +49,10 @@ static void notify_listeners(struct irq_vector *v) {
 
 static void irq_handler(struct cpu_status *r) {
   struct irq_vector *v = vector_of((u8)r->vector_number);
+  sa_assert_check(v);
   lock_acquire(&irq_vectors_lock);
-  if (!v || !v->enabled) {
+  // A device can still raise a freed MSI vector.
+  if (!v->enabled) {
     apic_eoi();
     lock_release(&irq_vectors_lock);
     return;
@@ -224,11 +226,9 @@ WARN_UNUSED err_t irq_ack(struct object *obj) {
     return ERROR_INVALID_ARGUMENT;
   }
   struct irq_vector *v = vector_of(obj->as.irq.vector);
+  sa_assert_check(v);
   lock_acquire(&irq_vectors_lock);
-  if (!v || !v->enabled) {
-    lock_release(&irq_vectors_lock);
-    return ERROR_INVALID_ARGUMENT;
-  }
+  sa_assert_check(v->enabled);
   // Snapshot and clear before touching has_interrupt/EOI below, and still
   // under the lock: irq_handler() could otherwise set it back to true for
   // a genuinely new interrupt in the gap.
@@ -248,9 +248,7 @@ WARN_UNUSED err_t irq_ack(struct object *obj) {
 
 void irq_close(struct object *obj) {
   struct irq_vector *v = vector_of(obj->as.irq.vector);
-  if (!v) {
-    return;
-  }
+  sa_assert_check(v);
   lock_acquire(&irq_vectors_lock);
   for (u32 i = 0; i < v->listeners.length; i++) {
     struct object *o;
