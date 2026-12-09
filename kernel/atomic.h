@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #ifndef ATOMIC_H
 #define ATOMIC_H
+#include <stdbool.h>
 #include <typedefs.h>
 
 static inline void atomic_fence(void) {
@@ -14,6 +15,16 @@ static inline u32 atomic_fetch_add_u32(volatile u32 *ptr, u32 val) {
 
 static inline u64 atomic_fetch_add_u64(volatile u64 *ptr, u64 val) {
   return __atomic_fetch_add(ptr, val, __ATOMIC_SEQ_CST);
+}
+
+static inline u64 atomic_fetch_sub_u64(volatile u64 *ptr, u64 val) {
+  return __atomic_fetch_sub(ptr, val, __ATOMIC_SEQ_CST);
+}
+
+static inline bool atomic_compare_exchange_u64(volatile u64 *ptr, u64 *expected,
+                                               u64 desired) {
+  return __atomic_compare_exchange_n(ptr, expected, desired, false,
+                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
 
 static inline u64 atomic_load_u64(const volatile u64 *ptr) {

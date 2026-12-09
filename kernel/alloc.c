@@ -19,6 +19,25 @@ static u64 alloc_remaining(u64 limit, u64 spent) {
   return (limit > spent) ? limit - spent : 0;
 }
 
+// A spend counter is charged by every process paying with the allocator, under
+// different locks or none, so every update is atomic.
+static bool spend_take(volatile u64 *spent, u64 limit, u64 amount) {
+  u64 was = atomic_load_u64(spent);
+  for (;;) {
+    if (amount > alloc_remaining(limit, was)) {
+      return false;
+    }
+    if (atomic_compare_exchange_u64(spent, &was, was + amount)) {
+      return true;
+    }
+  }
+}
+
+static void spend_give(volatile u64 *spent, u64 amount) {
+  u64 was = atomic_fetch_sub_u64(spent, amount);
+  sa_assert_check(was >= amount);
+}
+
 static bool alloc_fits(u64 want, u64 limit, u64 spent) {
   u64 left = alloc_remaining(limit, spent);
   return (ALLOC_NO_LIMIT == left) || (ALLOC_NO_LIMIT != want && want <= left);
@@ -30,36 +49,32 @@ WARN_UNUSED err_t alloc_charge_virtual(struct object *alloc, u64 bytes) {
   if (bytes > ALLOC_MAX_RESERVATION) {
     return ERROR_NO_MEMORY;
   }
-  if (bytes > alloc_remaining(alloc->as.allocator.virtual_limit,
-                              alloc->as.allocator.virtual_spent)) {
+  if (!spend_take(&alloc->as.allocator.virtual_spent,
+                  alloc->as.allocator.virtual_limit, bytes)) {
     return ERROR_NO_MEMORY;
   }
-  alloc->as.allocator.virtual_spent += bytes;
   return ERROR_SUCCESS;
 }
 
 void alloc_credit_virtual(struct object *alloc, u64 bytes) {
   sa_assert_check(alloc);
-  u64 *spent = &alloc->as.allocator.virtual_spent;
-  *spent = (*spent > bytes) ? *spent - bytes : 0;
+  spend_give(&alloc->as.allocator.virtual_spent, bytes);
 }
 
-// In frames. Lockless: frame.c calls these under its lock.
+// In frames.
 static WARN_UNUSED err_t alloc_charge_resident(struct object *alloc,
                                                u64 frames) {
   sa_assert_check(alloc);
-  if (frames > alloc_remaining(alloc->as.allocator.resident_limit,
-                               alloc->as.allocator.resident_spent)) {
+  if (!spend_take(&alloc->as.allocator.resident_spent,
+                  alloc->as.allocator.resident_limit, frames)) {
     return ERROR_NO_MEMORY;
   }
-  alloc->as.allocator.resident_spent += frames;
   return ERROR_SUCCESS;
 }
 
 static void alloc_credit_resident(struct object *alloc, u64 frames) {
   sa_assert_check(alloc);
-  u64 *spent = &alloc->as.allocator.resident_spent;
-  *spent = (*spent > frames) ? *spent - frames : 0;
+  spend_give(&alloc->as.allocator.resident_spent, frames);
 }
 
 // Guards every allocator's children/sibling/minter; taken before frame.c's
@@ -102,6 +117,11 @@ static struct object *alloc_tree_unlink(struct object *obj) {
   return parent;
 }
 
+// An unlimited child comes only from an unlimited parent, and cost nothing.
+static u64 alloc_mint_charge(u64 limit) {
+  return (ALLOC_NO_LIMIT == limit) ? 0 : limit;
+}
+
 static WARN_UNUSED err_t alloc_mint(struct object *parent, u64 tier,
                                     u64 virtual_limit, u64 resident_limit,
                                     struct object **out) {
@@ -138,12 +158,10 @@ static WARN_UNUSED err_t alloc_mint(struct object *parent, u64 tier,
 
   // A spend, not a cut to the parent's limit: alloc_object_released() gives
   // back only the child's unspent part.
-  if (ALLOC_NO_LIMIT != resident_limit) {
-    parent->as.allocator.resident_spent += resident_limit;
-  }
-  if (ALLOC_NO_LIMIT != virtual_limit) {
-    parent->as.allocator.virtual_spent += virtual_limit;
-  }
+  atomic_fetch_add_u64(&parent->as.allocator.resident_spent,
+                       alloc_mint_charge(resident_limit));
+  atomic_fetch_add_u64(&parent->as.allocator.virtual_spent,
+                       alloc_mint_charge(virtual_limit));
 
   alloc_tree_link(parent, child);
 
@@ -171,19 +189,13 @@ WARN_UNUSED err_t task_alloc_mint(int parent_od, u64 tier, u64 virtual_limit,
   return task_od_publish(parent, child, out_od);
 }
 
-// An unlimited child comes only from an unlimited parent, and cost nothing.
-static u64 alloc_mint_charge(u64 limit) {
-  return (ALLOC_NO_LIMIT == limit) ? 0 : limit;
-}
-
-static void alloc_respend(u64 *spent, u64 old_limit, u64 new_limit) {
+static void alloc_respend(volatile u64 *spent, u64 old_limit, u64 new_limit) {
   u64 was = alloc_mint_charge(old_limit);
   u64 now = alloc_mint_charge(new_limit);
   if (now >= was) {
-    *spent += now - was;
+    atomic_fetch_add_u64(spent, now - was);
   } else {
-    sa_assert_check(*spent >= was - now);
-    *spent -= was - now;
+    spend_give(spent, was - now);
   }
 }
 
@@ -199,7 +211,10 @@ WARN_UNUSED err_t task_alloc_reduce(int od, u64 virtual_limit,
   u64 old_resident = a->as.allocator.resident_limit;
   u64 v = (virtual_limit < old_virtual) ? virtual_limit : old_virtual;
   u64 r = (resident_limit < old_resident) ? resident_limit : old_resident;
-  if (v < a->as.allocator.virtual_spent || r < a->as.allocator.resident_spent) {
+  if (v < atomic_load_u64(&a->as.allocator.virtual_spent)) {
+    return ERROR_NO_MEMORY;
+  }
+  if (r < atomic_load_u64(&a->as.allocator.resident_spent)) {
     return ERROR_NO_MEMORY;
   }
   // A reserve's resident limit is the run of frames it holds.
