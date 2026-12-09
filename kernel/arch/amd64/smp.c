@@ -208,8 +208,12 @@ void smp_init(struct multiboot_tag *tags) {
   struct MADT *madt;
   if (acpi_find_table(tags, "APIC", (void **)&madt)) {
     for (struct madt_entry *p = madt->entries;
-         ((vaddr_t)p - (vaddr_t)madt) < madt->h.length && p->record_length >= 2;
+         ((vaddr_t)p - (vaddr_t)madt) < madt->h.length;
          p = (struct madt_entry *)((vaddr_t)p + p->record_length)) {
+      if (p->record_length < 2) {
+        panic("MADT: record of type %u at offset %lx has length %u",
+              p->entry_type, (vaddr_t)p - (vaddr_t)madt, p->record_length);
+      }
       // Flags bit 0 is "enabled": firmware lists absent sockets too.
       if (0 == p->entry_type && (p->local_apic.flags & 1)) {
         enable_core(p->local_apic.apic_id);

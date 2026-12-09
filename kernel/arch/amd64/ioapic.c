@@ -7,6 +7,7 @@
 #include <kprintf.h>
 #include <lock.h>
 #include <mmu.h>
+#include <panic.h>
 
 #define IOAPICVER 0x01
 
@@ -192,8 +193,12 @@ void ioapic_init(struct multiboot_tag *tags, struct object *alloc) {
     return;
   }
   for (struct madt_entry *p = madt->entries;
-       ((vaddr_t)p - (vaddr_t)madt) < madt->h.length && p->record_length >= 2;
+       ((vaddr_t)p - (vaddr_t)madt) < madt->h.length;
        p = (struct madt_entry *)((vaddr_t)p + p->record_length)) {
+    if (p->record_length < 2) {
+      panic("MADT: record of type %u at offset %lx has length %u",
+            p->entry_type, (vaddr_t)p - (vaddr_t)madt, p->record_length);
+    }
     if (1 == p->entry_type) {
       struct processor_io_apic *t = &p->io_apic;
       sa_assert_check(ioapic_add(t, alloc));
