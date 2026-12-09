@@ -17,6 +17,7 @@
 #include <panic.h>
 #include <stddef.h>
 #include <string.h>
+#include <syscall.h>
 #include <timer.h>
 #include <typedefs.h>
 
@@ -166,7 +167,6 @@ u32 smp_cores_alive(void) {
   return atomic_load_u32(&cores_alive);
 }
 
-void setup_syscall(void);
 static void core_main(void) {
   gdt_init();
   idt_init();
