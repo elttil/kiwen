@@ -797,8 +797,6 @@ u64 syscall_handler(struct syscall_arguments *regs) {
   return result;
 }
 
-void setup_syscall(void);
-
 void syscall_init(void) {
   setup_syscall();
 }

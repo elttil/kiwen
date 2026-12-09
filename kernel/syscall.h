@@ -30,6 +30,7 @@ struct syscall_arguments {
   u64 rsp;
 } __attribute__((packed));
 
+void setup_syscall(void);
 void syscall_init(void);
 u64 syscall_handler(struct syscall_arguments *regs);
 #endif // SYSCALL_H
