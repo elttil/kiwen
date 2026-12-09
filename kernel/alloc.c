@@ -96,9 +96,8 @@ static struct object *alloc_tree_unlink(struct object *obj) {
   while (*pp && *pp != obj) {
     pp = &(*pp)->as.allocator.sibling;
   }
-  if (*pp == obj) {
-    *pp = obj->as.allocator.sibling;
-  }
+  sa_assert_check(*pp == obj);
+  *pp = obj->as.allocator.sibling;
   obj->as.allocator.sibling = NULL;
 
   struct object *child = obj->as.allocator.children;
