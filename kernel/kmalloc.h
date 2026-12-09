@@ -15,9 +15,6 @@ void *krecalloc_from(struct object *alloc, void *ptr, size_t nelem,
                      size_t elsize);
 void kfree(const void *p);
 void kmalloc_init(void);
-// Allocation-failure injection - see kmalloc.c. kmalloc_fault_at is the
-// ordinal to refuse, zero for none; kmalloc_ordinal_get() is how many
-// allocations have been made, which is the range a sweep picks from.
 extern u64 kmalloc_fault_at;
 extern u64 kmalloc_fault_count;
 u64 kmalloc_ordinal_get(void);

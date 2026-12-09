@@ -22,24 +22,14 @@ static inline bool is_multiplication_safe(size_t a, size_t b) {
 }
 
 void kmalloc_init(void) {
-  // TODO: This should not be here, but is required for virtual memory
-  // initialization (so it really really shouldn't be here).
+  // TODO: virtual memory initialization depends on this; it belongs there.
   ksbrk(0x1000, &kernel_allocator);
 }
 
-// Fault injection for the allocation-failure paths, which no boot
-// reaches on its own. Zero disables it; any other value is the ordinal of
-// the one int_kmalloc() call that will return NULL instead of memory.
-//
-// A variable rather than a #define so a sweep can set it from gdb
-// (`set var kmalloc_fault_at = N`) without a rebuild per N. Nothing in
-// userland can reach it.
-// How many consecutive allocations to refuse from kmalloc_fault_at. One
-// is a transient failure; a large number is real exhaustion, and is what
-// it takes to reach an error path that allocates on its own - pci.c's
-// assert(list_object_add(...)) needs the _init() before it to have failed
-// too, because _add() only allocates when it has to grow.
+// Ordinal of the first int_kmalloc() call to refuse, 0 for none. A variable
+// so a sweep can set it from gdb without a rebuild.
 u64 kmalloc_fault_at = 0;
+// How many consecutive allocations to refuse from kmalloc_fault_at.
 u64 kmalloc_fault_count = 1;
 static u64 kmalloc_ordinal = 0;
 
@@ -48,16 +38,10 @@ u64 kmalloc_ordinal_get(void) {
 }
 
 void dump_backtrace(u32 max_frames);
-// `alloc` pays for whichever tier this lands in: kheap charges it per
-// page, and the guard-paged tier charges it per page through
-// mmu_allocate_region().
 static void *int_kmalloc(struct object *alloc, size_t s) {
   sa_assert_check(alloc);
 
   u64 ordinal = atomic_fetch_add_u64(&kmalloc_ordinal, 1) + 1;
-  // Says out loud what this build will refuse, so a sweep can tell a
-  // boot that tested the ordinal it asked for from one that booted a
-  // stale ISO and passed for the wrong reason.
   if (1 == ordinal && 0 != kmalloc_fault_at) {
     kprintf("[kmalloc fault] armed at %lu for %lu allocation(s)\n",
             (unsigned long)kmalloc_fault_at,
@@ -65,8 +49,7 @@ static void *int_kmalloc(struct object *alloc, size_t s) {
   }
   if (0 != kmalloc_fault_at && ordinal >= kmalloc_fault_at &&
       ordinal < kmalloc_fault_at + kmalloc_fault_count) {
-    // A backtrace rather than __builtin_return_address(), which only ever
-    // names the wrapper - kcalloc_from() reaches here several frames down.
+    // A backtrace: the caller is several wrapper frames up.
     kprintf("[kmalloc fault] refused allocation %lu of %lu bytes\n",
             (unsigned long)ordinal, (unsigned long)s);
     dump_backtrace(12);
