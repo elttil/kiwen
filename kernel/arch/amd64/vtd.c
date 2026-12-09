@@ -100,11 +100,13 @@ struct dmar {
   u8 flags;
   u8 reserved[10];
 } __attribute__((packed));
+_Static_assert(sizeof(struct dmar) == 48, "DMAR header");
 
 struct dmar_entry {
   u16 type;
   u16 length;
 } __attribute__((packed));
+_Static_assert(sizeof(struct dmar_entry) == 4, "DMAR remapping structure");
 
 struct dmar_drhd {
   struct dmar_entry e;
@@ -113,6 +115,7 @@ struct dmar_drhd {
   u16 segment;
   u64 base;
 } __attribute__((packed));
+_Static_assert(sizeof(struct dmar_drhd) == 16, "DMAR DRHD");
 
 struct dmar_rmrr {
   struct dmar_entry e;
@@ -121,6 +124,7 @@ struct dmar_rmrr {
   u64 base;
   u64 limit;
 } __attribute__((packed));
+_Static_assert(sizeof(struct dmar_rmrr) == 24, "DMAR RMRR");
 
 struct dmar_scope {
   u8 type;
@@ -130,6 +134,7 @@ struct dmar_scope {
   u8 start_bus;
   u8 path[];
 } __attribute__((packed));
+_Static_assert(sizeof(struct dmar_scope) == 6, "DMAR device scope");
 
 struct requester {
   u8 bus, devfn;
