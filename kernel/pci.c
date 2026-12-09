@@ -11,6 +11,7 @@
 #include <log.h>
 #include <mmio.h>
 #include <mmu.h>
+#include <panic.h>
 #include <pci.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -127,8 +128,10 @@ static u32 config_read(const struct pci_function *f, u16 offset, u8 width) {
     return (u8)inb(port);
   case 2:
     return inw(port);
-  default:
+  case 4:
     return inl(port);
+  default:
+    panic("PCI: config read of width %u", width);
   }
 }
 
@@ -143,9 +146,11 @@ static void config_write(const struct pci_function *f, u16 offset, u8 width,
   case 2:
     outw(port, (u16)value);
     break;
-  default:
+  case 4:
     outl(port, value);
     break;
+  default:
+    panic("PCI: config write of width %u", width);
   }
 }
 
