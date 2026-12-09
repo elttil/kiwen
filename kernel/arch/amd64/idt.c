@@ -303,7 +303,7 @@ static void page_fault(struct cpu_status *r) {
   // Ring 0 never resolves a fault on user memory: copyout() backs the page
   // and refreshes its translation before the write.
   if (from_user &&
-      (mmu_check_fake_allocation((void *)cr2, true) ||
+      (mmu_check_fake_allocation((void *)cr2) ||
        mmu_fault_was_stale_permission((void *)cr2, r->error_code))) {
     return;
   }

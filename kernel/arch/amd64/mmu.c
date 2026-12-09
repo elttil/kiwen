@@ -255,7 +255,7 @@ static bool mmu_user_range_accessible(const void *ptr, u64 length, bool write) {
     if (user_write_resolvable(pte)) {
       // Refused for a mapping without PROT_WRITE, or a sibling resolved it
       // first; either way the PTE read below is the answer.
-      (void)mmu_check_fake_allocation((void *)page, true);
+      (void)mmu_check_fake_allocation((void *)page);
       held = mmu_user_read_lock(dir);
       pte = mmu_lookup_user_pte(&held, (void *)page);
       mmu_user_read_unlock(&held);
@@ -2096,8 +2096,7 @@ size_t total_region_allocation = 0;
 
 // Takes the user write lock, which every change to a user-half table holds:
 // pt_ensure() publishes a table with two separate non-atomic writes.
-static bool check_fake_allocation(void *address, bool allocate,
-                                  struct object *user_alloc);
+static bool check_fake_allocation(void *address, struct object *user_alloc);
 
 static bool user_write_resolvable_now(void *address) {
   struct mmu_user_held held = mmu_user_read_lock(mmu_get_active_directory());
@@ -2106,11 +2105,11 @@ static bool user_write_resolvable_now(void *address) {
   return r;
 }
 
-bool mmu_check_fake_allocation(void *address, bool allocate) {
+bool mmu_check_fake_allocation(void *address) {
   // Before user_lock: the mapping list's lock is taken first, never after
   // it.
   struct task *task = get_current_task();
-  bool user = allocate && task && mmu_is_user_range(address, 1);
+  bool user = task && mmu_is_user_range(address, 1);
   for (;;) {
     struct object *user_alloc = NULL;
     bool unlock = false;
@@ -2119,7 +2118,7 @@ bool mmu_check_fake_allocation(void *address, bool allocate) {
       unlock = task_mappings_lock_for_fault(task->process);
       user_alloc = task_alloc_for_fault(task->process, address);
     }
-    bool r = check_fake_allocation(address, allocate, user_alloc);
+    bool r = check_fake_allocation(address, user_alloc);
     if (unlock) {
       task_mappings_unlock(task->process);
     }
@@ -2173,8 +2172,7 @@ static volatile u64 *user_pte(const struct mmu_user_held *writer,
   return pt ? &pt->page[pt_index((vaddr_t)address)] : NULL;
 }
 
-static bool check_fake_allocation(void *address, bool allocate,
-                                  struct object *user_alloc) {
+static bool check_fake_allocation(void *address, struct object *user_alloc) {
   if (!mmu_is_user_range(address, 1)) {
     return false;
   }
@@ -2194,7 +2192,7 @@ static bool check_fake_allocation(void *address, bool allocate,
   }
 
   if (!is_fake_allocation_frame(frame)) {
-    bool broken = allocate && user_alloc && user_write_resolvable(a) &&
+    bool broken = user_alloc && user_write_resolvable(a) &&
                   break_shared_frame(&user, address, ptr, user_alloc);
     user_write_unlock(&user);
     return broken;
@@ -2203,11 +2201,6 @@ static bool check_fake_allocation(void *address, bool allocate,
   if (!(flags & MMU_FLAG_FAKE_ALLOCATION)) {
     user_write_unlock(&user);
     return false;
-  }
-
-  if (!allocate) {
-    user_write_unlock(&user);
-    return true;
   }
 
   u64 mod = *ptr;

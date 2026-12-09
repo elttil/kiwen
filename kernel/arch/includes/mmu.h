@@ -213,7 +213,7 @@ void *mmu_map_frames_to_region(paddr_t src, size_t length, void *virtual,
 // Backs an unbacked user page, or gives a shared one its own frame. For a
 // ring-3 fault, or a range ring 0 is about to write: never for a ring-0
 // fault.
-bool mmu_check_fake_allocation(void *address, bool allocate);
+bool mmu_check_fake_allocation(void *address);
 void *mmu_alloc_kernel_with_guardpage(size_t length, struct object *alloc);
 // Picks `length` of kernel address space at random, aligned to
 // `alignment`, and takes it out of circulation so nothing else is handed
