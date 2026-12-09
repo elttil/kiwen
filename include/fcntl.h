@@ -54,7 +54,6 @@ int open(const char *file, int flags, ...);
 // through libc clears it.
 // There are no record locks: F_GETLK/F_SETLK/F_SETLKW fail with ENOLCK.
 int fcntl(int fd, int cmd, ...);
-int open_process(int pid);
 
 // Retries open() every retry_ms until it succeeds or timeout_ms has
 // passed - for a path that may not be openable yet. Returns the fd, or -1
