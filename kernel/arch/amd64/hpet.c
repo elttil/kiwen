@@ -59,34 +59,27 @@ hpet_get_tsc_mhz(struct multiboot_tag *tags) {
   u64 cap = *(volatile u64 *)virtual;
   u32 COUNTER_CLK_PERIOD = (u32)(cap >> 32);
 
-  // Disable
   *cfg &= ~((u64)(1 << 0));
 
-  *main_counter = hpet->minimum_tick; // TODO: Can this just be zero?
+  *main_counter = hpet->minimum_tick;
   volatile u64 start = *main_counter;
 
-  // Enable
   *cfg |= ((u64)(1 << 0));
 
-  // Quickly read
   volatile u64 s = rdtsc();
 
-  // Busywork to even out overhead.
   for (volatile int i = 0; i < 1000000; i++)
     ;
 
-  // Disable
   *cfg &= ~((u64)(1 << 0));
   volatile u64 end = *main_counter;
 
-  // Quickly read
   volatile u64 d = rdtsc();
   u64 diff_tsc = d - s;
   u64 diff_nanoseconds = (end - start) * COUNTER_CLK_PERIOD / 1000000;
 
   u64 mhz = (diff_tsc * 1000) / diff_nanoseconds;
 
-  mmu_unmap_frames((void *)(vaddr_t)virtual,
-                   PAGE_SIZE /*NOTE: See above TODO */, false);
+  mmu_unmap_frames((void *)(vaddr_t)virtual, PAGE_SIZE, false);
   return mhz;
 }
