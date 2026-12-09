@@ -4,6 +4,7 @@
 #include <arch/amd64/mptable.h>
 #include <log.h>
 #include <mmu.h>
+#include <panic.h>
 #include <string.h>
 
 struct mp_floating_pointer {
@@ -148,14 +149,14 @@ static size_t mp_entry_size(u8 type) {
   case MP_ENTRY_LOCAL_INTERRUPT:
     return 8;
   default:
-    return 0;
+    panic("mptable: base table entry of unknown type %u", type);
   }
 }
 
 #define FOR_EACH_MP_ENTRY(e)                                                   \
   for (u8 *e = (u8 *)(config + 1),                                             \
           *end_ = (u8 *)config + config->base_table_length;                    \
-       e < end_ && 0 != mp_entry_size(*e); e += mp_entry_size(*e))
+       e < end_; e += mp_entry_size(*e))
 
 bool mptable_init(void) {
   struct mp_floating_pointer *p = mp_find();
