@@ -48,24 +48,25 @@ static void wipe(void *p, size_t n) {
 }
 
 static void rekey(u32 state[16], const u8 *key_nonce) {
-  memcpy(state + KEY, key_nonce, KEY_SIZE);
-  memcpy(state + NONCE, key_nonce + KEY_SIZE, NONCE_SIZE);
-  state[COUNT] = 0;
+  memcpy(state + CHACHA20_KEY, key_nonce, CHACHA20_KEY_SIZE);
+  memcpy(state + CHACHA20_NONCE, key_nonce + CHACHA20_KEY_SIZE,
+         CHACHA20_NONCE_SIZE);
+  state[CHACHA20_COUNT] = 0;
 }
 
 // TODO: state word 15 is never set and stays zero.
-void chacha_seed(u32 state[16], const u8 key_nonce[KEY_NONCE_SIZE]) {
+void chacha_seed(u32 state[16], const u8 key_nonce[CHACHA20_KEY_NONCE_SIZE]) {
   memcpy(state, chacha_constants, sizeof(chacha_constants));
   rekey(state, key_nonce);
 }
 
 static void next_block(u32 state[16], u32 out[16]) {
   chacha_block(out, state);
-  if (COUNT_MAX == state[COUNT]) {
+  if (CHACHA20_COUNT_MAX == state[CHACHA20_COUNT]) {
     rekey(state, (u8 *)out);
     chacha_block(out, state);
   }
-  state[COUNT]++;
+  state[CHACHA20_COUNT]++;
 }
 
 // Every call ends by replacing key and nonce with keystream it never
@@ -76,22 +77,22 @@ void chacha_get_random_fast_key_erasure(u32 state[16], void *buffer, u64 len) {
   u64 unused = 0;
   while (len > 0) {
     next_block(state, keystream);
-    u64 n = (len < BLOCK_SIZE) ? len : BLOCK_SIZE;
+    u64 n = (len < CHACHA20_BLOCK_SIZE) ? len : CHACHA20_BLOCK_SIZE;
     memcpy(out, keystream, n);
     out += n;
     len -= n;
-    unused = BLOCK_SIZE - n;
+    unused = CHACHA20_BLOCK_SIZE - n;
   }
-  if (unused < KEY_NONCE_SIZE) {
+  if (unused < CHACHA20_KEY_NONCE_SIZE) {
     next_block(state, keystream);
-    unused = BLOCK_SIZE;
+    unused = CHACHA20_BLOCK_SIZE;
   }
-  rekey(state, (u8 *)keystream + BLOCK_SIZE - unused);
+  rekey(state, (u8 *)keystream + CHACHA20_BLOCK_SIZE - unused);
   wipe(keystream, sizeof(keystream));
 }
 
 void chacha_derive(u32 parent[16], u32 child[16]) {
-  u8 key_nonce[KEY_NONCE_SIZE];
+  u8 key_nonce[CHACHA20_KEY_NONCE_SIZE];
   chacha_get_random_fast_key_erasure(parent, key_nonce, sizeof(key_nonce));
   chacha_seed(child, key_nonce);
   wipe(key_nonce, sizeof(key_nonce));
@@ -102,7 +103,7 @@ void chacha_update_entropy(u32 state[16], const u8 *entropy, size_t length) {
   next_block(state, keystream);
   u8 *key_nonce = (u8 *)keystream;
   for (size_t i = 0; i < length; i++) {
-    key_nonce[i % KEY_NONCE_SIZE] ^= entropy[i];
+    key_nonce[i % CHACHA20_KEY_NONCE_SIZE] ^= entropy[i];
   }
   rekey(state, key_nonce);
   wipe(keystream, sizeof(keystream));

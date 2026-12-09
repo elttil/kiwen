@@ -147,7 +147,7 @@ void csprng_core_tick(void) {
 }
 
 void csprng_init(void) {
-  const u8 zero_key_nonce[KEY_NONCE_SIZE] = {0};
+  const u8 zero_key_nonce[CHACHA20_KEY_NONCE_SIZE] = {0};
   chacha_seed(master_state.block, zero_key_nonce);
   SHA1_Init(&input_pool);
 
