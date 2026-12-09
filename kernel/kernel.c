@@ -309,15 +309,14 @@ void kmain(u32 magic, paddr_t arg, bool has_sse) {
   // First, so every timestamp counts from kernel entry.
   timer_mark_boot();
   percpu_init(bspid_get());
+  // Too early for panic(): no IDT and no APIC yet.
   if (MULTIBOOT2_BOOTLOADER_MAGIC != magic) {
-    kprintf("Invalid magic: %x\n", magic);
-    return;
+    kprintf("Invalid multiboot magic: %x\n", magic);
+    panic_halt_forever();
   }
-
   if (!has_sse) {
-    kprintf("CPU does not support SSE. The OS does not support no SSE so we "
-            "don't boot :(\n");
-    return;
+    kprintf("CPU does not support SSE\n");
+    panic_halt_forever();
   }
 
   if (!hwrng_init()) {
