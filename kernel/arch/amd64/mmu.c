@@ -519,7 +519,7 @@ static vaddr_t place_random_kernel_region(const struct mmu_heap_held *heap,
     vaddr_t candidate =
         csprng_core_get_uniform(0xffffffffffffffff - kernel_region_start) +
         kernel_region_start;
-    sa_assert_check(!(candidate <= kernel_region_start));
+    sa_assert_check(candidate >= kernel_region_start);
     candidate &= ~(u64)0xFFF;
     if (mmu_is_region_free(heap, (void *)candidate, length)) {
       return candidate;
