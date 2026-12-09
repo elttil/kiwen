@@ -133,12 +133,6 @@ static WARN_UNUSED err_t alloc_mint(struct object *parent, u64 tier,
   child->as.allocator.tier = (enum alloc_tier)tier;
   child->as.allocator.virtual_limit = virtual_limit;
   child->as.allocator.resident_limit = resident_limit;
-  child->as.allocator.owner_id = 0;
-  child->as.allocator.children = NULL;
-  child->as.allocator.sibling = NULL;
-  child->as.allocator.reserve_base = 0;
-  child->as.allocator.reserve_bits = NULL;
-  child->as.allocator.reserve_frames = 0;
 
   // A spend, not a cut to the parent's limit: alloc_object_released() gives
   // back only the child's unspent part.
