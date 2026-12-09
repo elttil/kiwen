@@ -9,6 +9,7 @@
 #include <frame.h>
 #include <mmu.h>
 #include <multiboot2.h>
+#include <panic.h>
 #include <rwlock.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -2654,7 +2655,7 @@ static void release_boot_map(paddr_t multiboot_header, paddr_t image_end) {
   mmu_heap_lock_release(&heap);
 }
 
-int mmu_init(paddr_t multiboot_header) {
+void mmu_init(paddr_t multiboot_header) {
   struct mmu_directory *active_directory = &orig_active_directory;
   kernel_threads[core_id_get()].active_directory = active_directory;
 
@@ -2672,10 +2673,11 @@ int mmu_init(paddr_t multiboot_header) {
   // this range without asking whether it is free.
   struct mmu_heap_held heap = mmu_heap_lock_acquire();
   bool reserved =
-      va_reserve(&heap, (vaddr_t)PT_META_REGION_BASE, PT_META_REGION_BYTES) &&
-      va_reserve(&heap, TEMP_REGION_BASE, TEMP_REGION_BYTES);
-  mmu_heap_lock_release(&heap);
+      va_reserve(&heap, (vaddr_t)PT_META_REGION_BASE, PT_META_REGION_BYTES);
   sa_assert_check(reserved);
+  reserved = va_reserve(&heap, TEMP_REGION_BASE, TEMP_REGION_BYTES);
+  sa_assert_check(reserved);
+  mmu_heap_lock_release(&heap);
 
   vaddr_t addr = multiboot_header + KERNEL_VIRTUAL_BASE;
   frame_init((struct multiboot_tag *)(addr + 8));
@@ -2742,12 +2744,11 @@ int mmu_init(paddr_t multiboot_header) {
 
   paddr_t fake;
   if (!frame_alloc(&fake, 1, &kernel_allocator)) {
-    return 0;
+    panic("mmu_init: no frame for the fake allocation frame");
   }
   mmu_zero_frames(&fake, 1);
   frame_pin(fake);
   fake_allocation_frame = fake;
 
   flush_tlb();
-  return 1;
 }

@@ -327,7 +327,7 @@ void kmain(u32 magic, paddr_t arg, bool has_sse) {
   // Before anything that can fault: without an IDT a fault or NMI triple-faults
   idt_init();
 
-  sa_assert_check(mmu_init(arg));
+  mmu_init(arg);
 
   tags = (void *)(arg + 0xFFFFFF8000000000 + 8);
   mmu_update_stack(kmain2);
