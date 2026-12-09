@@ -2,6 +2,7 @@
 // Copyright (C) 2022-2026 Anton Kling <anton@kling.gg>
 #include "sha1.h"
 
+#include <error.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -73,6 +74,7 @@ static void pad_sha1_message(uint8_t *M, uint64_t l, uint64_t active_l,
 }
 
 static uint32_t sha1_f(uint8_t t, uint32_t x, uint32_t y, uint32_t z) {
+  sa_assert_check(t <= 79);
   if (t <= 19) {
     // Ch(x,y,z)
     return (x & y) ^ ((~x) & z);
@@ -81,14 +83,12 @@ static uint32_t sha1_f(uint8_t t, uint32_t x, uint32_t y, uint32_t z) {
     // Parity(x,y,z)
     return x ^ y ^ z;
   }
-  if (t <= 59) {
-    // Maj(x,y,z)
-    return (x & y) ^ (x & z) ^ (y & z);
-  }
-  return 0;
+  // Maj(x,y,z)
+  return (x & y) ^ (x & z) ^ (y & z);
 }
 
 static uint32_t sha1_get_k(uint8_t t) {
+  sa_assert_check(t <= 79);
   if (t <= 19) {
     return SHA1_CONSTANT_K1;
   }
@@ -98,10 +98,7 @@ static uint32_t sha1_get_k(uint8_t t) {
   if (t <= 59) {
     return SHA1_CONSTANT_K3;
   }
-  if (t <= 79) {
-    return SHA1_CONSTANT_K4;
-  }
-  return 0;
+  return SHA1_CONSTANT_K4;
 }
 
 static uint32_t ROTL(uint32_t value, uint8_t shift) {
