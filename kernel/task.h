@@ -10,6 +10,7 @@
 #include <object.h>
 #include <sb.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <sv.h>
 #include <sys/kpoll.h>
 #include <sys/types.h>
@@ -40,7 +41,6 @@ DEFINE_LIST_STRUCT(list_object, struct object *)
 // GET_ODs one syscall can make in a multithreaded process.
 #define TASK_HELD_MAX (IPC_MAX_ODS + 8)
 
-// switch_to_task() indexes these fields by offset.
 struct tcb {
   u64 rsp;
   u64 cr3;
@@ -156,7 +156,6 @@ void process_release(struct process *p);
 bool process_is_descendant(struct process *p, struct process *root);
 
 struct task {
-  // NOTE: Assembly code depends upon the TCB being at the start
   struct tcb tcb;
   u64 tid;
   struct task_anchor *anchor;
@@ -227,6 +226,11 @@ struct task {
 
   struct task *next;
 };
+
+// switch_to_task() reads tcb.rsp and tcb.cr3 at these offsets from a task.
+_Static_assert(0 == offsetof(struct task, tcb), "tcb must start struct task");
+_Static_assert(0 == offsetof(struct tcb, rsp), "switch_to_task reads rsp at 0");
+_Static_assert(8 == offsetof(struct tcb, cr3), "switch_to_task reads cr3 at 8");
 
 // Valid until the syscall returns, even if a sibling closes `od`.
 WARN_UNUSED err_t task_od_get(int od, struct object **out);
