@@ -2683,38 +2683,36 @@ int mmu_init(paddr_t multiboot_header) {
   paddr_t image_end =
       align_up_int((vaddr_t)&_kernel_end - KERNEL_VIRTUAL_BASE, PAGE_SIZE);
   for (size_t i = 0; i < 512; i++) {
-    vaddr_t pdpt_va = active_directory->pml4t->physical[i] + KERNEL_VIRTUAL_BASE;
-    if (!(pdpt_va & MMU_FLAG_PRESENT)) {
+    u64 pml4e = active_directory->pml4t->physical[i];
+    if (!(pml4e & MMU_FLAG_PRESENT)) {
       continue;
     }
-
-    struct PDPT *pdpt = (struct PDPT *)(pdpt_va & ~(u64)0xFFF);
+    struct PDPT *pdpt =
+        (struct PDPT *)((pml4e & ~(u64)0xFFF) + KERNEL_VIRTUAL_BASE);
     active_directory->pml4t->pdpt[i] = pdpt;
 
     for (size_t j = 0; j < 512; j++) {
-      paddr_t pdt_frame = pdpt->physical[j] & ~(u64)0xFFF;
-      frame_mark_used(pdt_frame, pdt_frame + PAGE_SIZE);
-
-      vaddr_t pdt_va = pdpt->physical[j] + KERNEL_VIRTUAL_BASE;
-      if (!(pdt_va & MMU_FLAG_PRESENT)) {
+      u64 pdpte = pdpt->physical[j];
+      if (!(pdpte & MMU_FLAG_PRESENT)) {
         continue;
       }
-      struct PDT *pdt = (struct PDT *)(pdt_va & ~(u64)0xFFF);
+      paddr_t pdt_frame = pdpte & ~(u64)0xFFF;
+      frame_mark_used(pdt_frame, pdt_frame + PAGE_SIZE);
+      struct PDT *pdt = (struct PDT *)(pdt_frame + KERNEL_VIRTUAL_BASE);
       pdpt->pdt[j] = pdt;
       for (size_t c = 0; c < 512; c++) {
-        paddr_t pt_frame = pdt->physical[c] & ~(u64)0xFFF;
-        frame_mark_used(pt_frame, pt_frame + PAGE_SIZE);
-
-        vaddr_t pt_va = pdt->physical[c] + KERNEL_VIRTUAL_BASE;
-        if (!(pt_va & MMU_FLAG_PRESENT)) {
+        u64 pdte = pdt->physical[c];
+        if (!(pdte & MMU_FLAG_PRESENT)) {
           continue;
         }
-        struct PT *pt = (struct PT *)(pt_va & ~(u64)0xFFF);
+        paddr_t pt_frame = pdte & ~(u64)0xFFF;
+        frame_mark_used(pt_frame, pt_frame + PAGE_SIZE);
+        struct PT *pt = (struct PT *)(pt_frame + KERNEL_VIRTUAL_BASE);
         pdt->pt[c] = pt;
+        if (511 == i) {
+          continue;
+        }
         for (int k = 0; k < 512; k++) {
-          if (i == 511) {
-            break;
-          }
           paddr_t page_frame = pt->page[k] & ~(u64)0xFFF;
           if (page_frame < image_end) {
             frame_mark_used(page_frame, page_frame + PAGE_SIZE);
