@@ -70,13 +70,7 @@ static bool apic_map_base(void) {
 #define APIC_LVT_TIMER_MODE_PERIODIC 0x20000
 #define APIC_LVT_MASKED 0x10000
 
-// The APIC timer's rate comes from the bus clock, which has no fixed
-// relationship to the TSC frequency timer.c calibrates. Measured against
-// the TSC by apic_calibrate_timer() below - a one-shot APIC timer counting
-// down across a known 10ms TSC window, masked so it cannot deliver an
-// interrupt mid-measurement - which the BSP calls once before smp_init().
-// Every AP's apic_timer_install() reuses the result: same machine, same
-// bus clock and divisor.
+// Measured once by the BSP; every AP has the same bus clock and divisor.
 static u32 calibrated_ticks_per_10ms = 0;
 
 static u32 apic_calibrate_ticks_per_10ms(void) {
@@ -96,14 +90,9 @@ static u32 apic_calibrate_ticks_per_10ms(void) {
   u32 remaining = apic_register_read(APIC_REGISTER_TIMER_CURRCNT);
   apic_register_write(APIC_REGISTER_TIMER_INITCNT, 0);
   u32 consumed = (0xFFFFFFFF - remaining) * 5;
-  return consumed ? consumed : 0x1000; // fall back to the old guess if
-                                       // the read came back nonsensical
+  return consumed ? consumed : 0x1000;
 }
 
-// The BSP, once, before any AP exists. On demand from apic_start_timer()
-// under an `if (0 == ...)` guard instead, every core takes the branch -
-// they are all released from core_main()'s task_head spin at the same
-// instant - and each spends 10ms hammering its own LAPIC.
 void apic_calibrate_timer(void) {
   calibrated_ticks_per_10ms = apic_calibrate_ticks_per_10ms();
   kprintf("apic: calibrated timer to %u ticks/10ms\n",
@@ -119,9 +108,6 @@ static void apic_start_timer(void) {
 
   sa_assert_check(0 != calibrated_ticks_per_10ms);
 
-  // Start timer as periodic on IRQ 0, divider 16, with the number of
-  // ticks we measured above actually correspond to 10ms - scaled down
-  // to APIC_TIMER_TICK_MS (see its own comment) if that's shorter.
   apic_register_write(APIC_REGISTER_LVT_TIMER,
                       32 | APIC_LVT_TIMER_MODE_PERIODIC);
   apic_register_write(APIC_REGISTER_TIMER_DIV, 0x3);
@@ -186,18 +172,9 @@ static void int_apic_clock(struct cpu_status *r) {
   task_legacy_switch();
 }
 
-// The directed wakeup: whoever makes a task runnable pokes a core that is
-// sitting idle, and that core re-enters the scheduler immediately. Without
-// it a woken task waits for some core to reach task_legacy_switch() on its
-// own - at worst a whole timer tick, and measurably longer under
-// contention.
 static void int_apic_reschedule(struct cpu_status *r) {
   apic_eoi();
-  // Exactly int_apic_clock()'s split, for exactly its reason: the
-  // interrupted kernel code may hold a spinlock, so switching away
-  // right here could leave another core spinning on it forever.
-  // Deferring sets the same flag syscall_handler() already drains.
-  if (0x08 == r->iret_cs) {
+  if (GDT_KERNEL_CODE_SELECTOR == r->iret_cs) {
     apic_need_resched[core_id_get()] = true;
     return;
   }
@@ -205,9 +182,7 @@ static void int_apic_reschedule(struct cpu_status *r) {
   task_legacy_switch();
 }
 
-// Destination field of the interrupt command register is the target's
-// local APIC id, which is exactly what core_id_get() returns - so no
-// core-index-to-apic-id mapping is needed anywhere.
+// The ICR destination is a local APIC id, which is what core_id_get() returns.
 void apic_send_reschedule_ipi(u8 target_apic_id) {
   apic_send_ipi(target_apic_id, APIC_VECTOR_RESCHEDULE);
 }
@@ -223,11 +198,6 @@ static void int_tlb_shootdown(struct cpu_status *r) {
   tlb_quiesce();
 }
 
-// Destination shorthand 0b11 is "all excluding self", which makes the
-// destination field in the high half irrelevant.
-
-// Delivery mode 100b. The vector field is ignored for NMI delivery and
-// left zero.
 #define APIC_ICR_DELIVERY_NMI (4u << 8)
 
 void apic_send_nmi_all_but_self(void) {
