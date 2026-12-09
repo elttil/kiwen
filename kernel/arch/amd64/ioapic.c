@@ -120,9 +120,7 @@ bool ioapic_gsi(u8 id, u8 num, u32 *gsi) {
 
 void ioapic_set_mask_irq(u8 id, u8 num, bool mask) {
   struct ioapic *p = get_from_id(id);
-  if (!p) {
-    return;
-  }
+  sa_assert_check(p);
   u64 t;
   lock_acquire(&p->lock);
   t = ioapic_read_irq(p->base, num);
