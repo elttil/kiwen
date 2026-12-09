@@ -182,9 +182,7 @@ static int print_octal(struct print_context *ctx, unsigned long long n,
 
 static void print_string(struct print_context *ctx, const char *s, int *rc,
                          int prefix, int right_padding, int precision) {
-  // A precision bounds every read of `s`, not just the write: "%.*s" is
-  // SV_FMT, and a struct sv's buffer is a length and a pointer with no NUL
-  // anywhere - strlen() on one walks off the end of the allocation.
+  // The precision bounds the read too: an SV_FMT string has no NUL.
   int l = 0;
   for (; (-1 == precision || l < precision) && s[l]; l++) {
   }
@@ -192,7 +190,7 @@ static void print_string(struct print_context *ctx, const char *s, int *rc,
   int c = 0;
   if (!right_padding) {
     if (prefix) {
-      sa_assert_check(-1 == precision); // FIXME: Is this correct?
+      sa_assert_check(-1 == precision);
     }
     for (; prefix - l > 0; prefix--) {
       WRITE(&t, 1, &c);
@@ -203,7 +201,7 @@ static void print_string(struct print_context *ctx, const char *s, int *rc,
     WRITE(&s[i], 1, &r);
   }
   if (right_padding) {
-    sa_assert_check(-1 == precision); // FIXME: Is this correct?
+    sa_assert_check(-1 == precision);
     for (; prefix - l > 0; prefix--) {
       WRITE(&t, 1, &c);
     }
