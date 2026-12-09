@@ -61,10 +61,6 @@ static u32 count_readers(struct object *const *objects, u32 object_count) {
 }
 
 // Links nothing until the payload is copied, so a failure queues nothing.
-//
-// `alloc` is the channel's own funder, so a client that queues messages a
-// server has not read yet spends its own budget on them rather than the
-// kernel's - which is the whole reason a channel names an allocator.
 static WARN_UNUSED err_t queue_append(struct ipc_queue *q, struct object *alloc,
                                       struct ubuf payload,
                                       struct object *const *objects,
@@ -130,28 +126,17 @@ static void queue_free(struct ipc_queue *q) {
   queue_init(q);
 }
 
-// A channel is one one-directional pipe: exactly one reader
-// (OBJECT_TYPE_CHANNEL_READER, ipc_recv only) and one writer
-// (OBJECT_TYPE_CHANNEL_WRITER, ipc_send only), one queue flowing writer to
-// reader. Every real usage mints a channel, hands one end away and keeps
-// the other.
+// One reader end and one writer end, one queue flowing writer to reader.
 struct channel {
   lock_t lock;
   int references;
 
-  // Kernel-serviced channels only (channel_serviced_object_create): there is no
-  // reader endpoint, so a send on the writer is answered synchronously by
-  // calling this instead of queueing.
+  // Serviced channels only: a send is answered by this instead of queued.
   channel_service_fn service;
   void *service_ctx;
 
-  // Who pays for this channel: struct channel itself and every message
-  // queued on it. A reference is held, so the allocator outlives the task
-  // that created the channel - the same lifetime rule a DMA object's own
-  // allocator field follows.
-  //
-  // NULL only for a channel minted before any allocator existed; see
-  // channel_require_allocator().
+  // Pays for struct channel and every queued message, with a reference
+  // held. NULL for a serviced channel.
   struct object *allocator;
 
   struct ipc_queue queue;
@@ -204,10 +189,8 @@ static void channel_free(struct channel *c) {
 
   queue_free(&c->queue);
 
-  // Read before the kfree, released after it: the release can reach the
-  // allocator's whole teardown, which takes alloc_tree_lock and must not
-  // run under c->lock - which this never releases, since the lock dies
-  // with the struct it is in.
+  // Released after the kfree: it can take alloc_tree_lock, which must not
+  // nest inside c->lock.
   struct object *alloc = c->allocator;
   kfree(c);
   if (alloc) {
@@ -218,10 +201,7 @@ static void channel_free(struct channel *c) {
 void channel_close(struct object *obj) {
   struct channel *c = obj->as.channel.c;
 
-  // Whether an end is linked is only ever read under c->lock - including
-  // from channel_notify_after_append/_after_consume, inside
-  // channel_ipc_send/_recv's own locked sections - so unlinking needs the
-  // lock too, or a peer mid-IPC notifies an end being torn down.
+  // Under c->lock: a peer mid-IPC reads whether this end is linked.
   lock_acquire(&c->lock);
   struct object *other;
   struct ipc_queue unread;
@@ -234,15 +214,8 @@ void channel_close(struct object *obj) {
     other = channel_reader(c);
   }
   obj->type = OBJECT_TYPE_NONE;
-  // No pin: `other` lives in the channel, and object_release() unlinks it
-  // here, under c->lock, before tearing down anything else.
-  // if (other) {
-  //   pinned = object_try_pin(other);
-  // }
-
-  // Tell the peer this side is gone, if it is still there - a serviced
-  // channel has only a writer, so `other` is NULL. This is the only way a
-  // server minting one channel per open() learns the client is done.
+  // No pin: `other` lives in the channel, and its own release unlinks it
+  // under c->lock.
   if (other) {
     object_notify_is_closed(other);
   }
@@ -256,9 +229,6 @@ void channel_release(struct object *obj) {
   channel_free(obj->as.channel.c);
 }
 
-// Called after appending a message to the queue (i.e. from the writer
-// side): the reader may now have something to read, and the writer
-// itself may or may not still have room for more.
 static void channel_notify_after_append(struct channel *c) {
   struct object *reader = channel_reader(c);
   struct object *writer = channel_writer(c);
@@ -270,9 +240,6 @@ static void channel_notify_after_append(struct channel *c) {
   }
 }
 
-// Called after consuming a message from the queue (i.e. from the
-// reader side): the writer may now have room again, and the reader
-// itself may or may not still have more queued.
 static void channel_notify_after_consume(struct channel *c) {
   struct object *reader = channel_reader(c);
   struct object *writer = channel_writer(c);
@@ -315,9 +282,6 @@ static bool would_cycle(struct channel *c, struct object *const *objects,
   return false;
 }
 
-// Only ever reachable through object_ipc_send(), which already checked
-// obj->type == OBJECT_TYPE_CHANNEL_WRITER before calling in - a reader
-// object never reaches here at all.
 WARN_UNUSED err_t channel_ipc_send(struct object *obj, struct ubuf buffer,
                                    struct object *const *objects,
                                    u32 object_count, size_t *rc) {
@@ -331,21 +295,15 @@ WARN_UNUSED err_t channel_ipc_send(struct object *obj, struct ubuf buffer,
 
   if (c->service) {
     lock_acquire(&c->lock);
-    // No reader to deliver to - answer here. The reply goes to the
-    // sender's own attached one-shot reply object, the fs_request/fs_reply
-    // convention, so a reply cannot be stolen by another client sharing
-    // the connection. A request with no attached reply object on a
-    // serviced channel is a caller bug. Objects past the first are never
-    // referenced, so ignoring them is the same as closing them.
+    // The reply goes to the first attached object, a writer; the rest are
+    // ignored.
     struct object *reply_to = (0 < object_count) ? objects[0] : NULL;
     if (!reply_to || OBJECT_TYPE_CHANNEL_WRITER != reply_to->type) {
       lock_release(&c->lock);
       return ERROR_INVALID_ARGUMENT;
     }
 
-    // IPC_MAX_MSG_SIZE is 32KiB - too large for a kernel stack frame
-    // (kernel stacks here are ~56KiB total, see mmu.c), so this has to
-    // be heap-allocated rather than a local array.
+    // IPC_MAX_MSG_SIZE is too large for the kernel stack.
     struct object *reply_alloc = channel_allocator(reply_to);
     if (!reply_alloc) {
       lock_release(&c->lock);
@@ -376,11 +334,7 @@ WARN_UNUSED err_t channel_ipc_send(struct object *obj, struct ubuf buffer,
       return err;
     }
 
-    // Release c->lock before this send: reply_to is an unrelated
-    // channel, and object_ipc_send() on it can block on its own queue or
-    // timeout. Holding c->lock across that wait stalls every other sender
-    // on this shared channel for the same duration. Nothing below touches
-    // c's state.
+    // Not under c->lock: this send can block.
     lock_release(&c->lock);
     size_t sent;
     u64 reply_timeout = TIMEOUT_IPC_DEFAULT;
@@ -413,10 +367,6 @@ static WARN_UNUSED err_t channel_enqueue(struct channel *c, struct ubuf buffer,
   size_t length = buffer.length;
   lock_acquire(&c->lock);
 
-  // The reader is gone, so nothing will ever drain what we queue - this is
-  // not ERROR_WRITE_WOULD_BLOCK, which promises a later retry might work.
-  // The EPIPE equivalent: discovered by the write attempt itself, not by
-  // an earlier out-of-band notification.
   if (!channel_reader(c)) {
     lock_release(&c->lock);
     return ERROR_IPC_CHANNEL_CLOSED;
@@ -444,9 +394,6 @@ static WARN_UNUSED err_t channel_enqueue(struct channel *c, struct ubuf buffer,
   return ERROR_SUCCESS;
 }
 
-// Only ever reachable through object_ipc_recv(), which already checked
-// obj->type == OBJECT_TYPE_CHANNEL_READER before calling in - a writer
-// object never reaches here at all.
 WARN_UNUSED err_t channel_ipc_recv(struct object *obj, struct ubuf buffer,
                                    size_t *rc, struct object **out_objects,
                                    u32 capacity, u32 *out_count) {
@@ -460,10 +407,6 @@ WARN_UNUSED err_t channel_ipc_recv(struct object *obj, struct ubuf buffer,
   if (!m) {
     lock_release(&c->lock);
     ASSIGN_PTR(rc, 0);
-    // Draining wins over reporting closure: any queued message is returned
-    // above in full, so this is only reached with the queue genuinely
-    // empty. No writer left then means no more messages are coming (pipe
-    // EOF), where a live writer means "nothing yet".
     return channel_writer(c) ? ERROR_READ_WOULD_BLOCK
                              : ERROR_IPC_CHANNEL_CLOSED;
   }
@@ -529,12 +472,7 @@ WARN_UNUSED err_t channel_object_create(struct object *alloc,
       channel_end(c, reader_end(c), OBJECT_TYPE_CHANNEL_READER);
   struct object *writer =
       channel_end(c, writer_end(c), OBJECT_TYPE_CHANNEL_WRITER);
-  // A new channel's ring is empty, so a write would succeed immediately
-  // and can_write should already read true. Nothing can have called
-  // object_add_listener() yet - the caller does not have the od back - so
-  // there is no notify path to drive and no lock to take. Without this, a
-  // listener registered for CAN_WRITE right after creation never gets its
-  // initial edge.
+  // No listener can exist yet, so there is no notify to drive.
   writer->ready.can_write = true;
   atomic_store_i32(&c->references, 2);
 
@@ -558,14 +496,9 @@ WARN_UNUSED err_t channel_serviced_object_create(struct object **out,
   c->allocator = NULL;
   lock_init(&c->lock);
   queue_init(&c->queue);
-  // A serviced channel's one object only ever sends: every reply travels
-  // back over the caller's own attached reply channel. There is no second
-  // endpoint to receive on, so it is a writer.
   reader_end(c)->type = OBJECT_TYPE_NONE;
   struct object *writer =
       channel_end(c, writer_end(c), OBJECT_TYPE_CHANNEL_WRITER);
-  // See channel_object_create()'s own identical fix just above - same
-  // reasoning.
   writer->ready.can_write = true;
   atomic_store_i32(&c->references, 1);
 
