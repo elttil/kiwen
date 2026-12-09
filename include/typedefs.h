@@ -13,11 +13,6 @@ extern "C" {
 #define likely(expr) __builtin_expect(!!(expr), 1)
 #endif
 
-#define PTR_ASSIGN(ptr, value)                                                 \
-  if ((ptr)) {                                                                 \
-    *(ptr) = (value);                                                          \
-  }
-
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
