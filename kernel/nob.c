@@ -51,7 +51,6 @@ char *c_files[] = {
     "arch/amd64/signal.c",
     "arch/amd64/fpu.c",
     "drivers/framebuffer.c",
-    "ringbuffer.c",
     "log.c",
     "arch/amd64/gdt.c",
     "task.c",
