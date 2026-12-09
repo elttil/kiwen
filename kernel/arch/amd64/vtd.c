@@ -580,34 +580,22 @@ static bool resolve_scope(const struct dmar_scope *s, struct scope *out) {
   return true;
 }
 
-static void for_each_scope(const u8 *start, const u8 *end, void *ctx,
-                           void (*each)(void *ctx, const struct scope *s)) {
-  for (const u8 *p = start; p + sizeof(struct dmar_scope) <= end;) {
-    const struct dmar_scope *s = (const struct dmar_scope *)p;
-    if (s->length < sizeof(*s) || p + s->length > end) {
-      return;
+// The next endpoint or bridge scope in [*p, end), advancing *p past it.
+static bool next_scope(const u8 **p, const u8 *end, struct scope *out) {
+  while (*p + sizeof(struct dmar_scope) <= end) {
+    const struct dmar_scope *s = (const struct dmar_scope *)*p;
+    if (s->length < sizeof(*s) || *p + s->length > end) {
+      return false;
     }
-    struct scope resolved;
-    if ((SCOPE_ENDPOINT == s->type || SCOPE_BRIDGE == s->type) &&
-        resolve_scope(s, &resolved)) {
-      each(ctx, &resolved);
+    *p += s->length;
+    if (SCOPE_ENDPOINT != s->type && SCOPE_BRIDGE != s->type) {
+      continue;
     }
-    p += s->length;
+    if (resolve_scope(s, out)) {
+      return true;
+    }
   }
-}
-
-static void add_unit_scope(void *ctx, const struct scope *s) {
-  struct unit *u = ctx;
-  if (u->num_scopes < MAX_SCOPES) {
-    u->scopes[u->num_scopes++] = *s;
-  }
-}
-
-static void add_rmrr_device(void *ctx, const struct scope *s) {
-  struct rmrr *r = ctx;
-  if (SCOPE_ENDPOINT == s->type && r->num_devices < MAX_RMRR_DEVICES) {
-    r->devices[r->num_devices++] = s->at;
-  }
+  return false;
 }
 
 static void parse_drhd(const struct dmar_drhd *e) {
@@ -618,8 +606,13 @@ static void parse_drhd(const struct dmar_drhd *e) {
   u->base = e->base;
   u->register_pages = 1u << (e->size & 0xF);
   u->include_all = e->flags & DRHD_INCLUDE_ALL;
-  for_each_scope((const u8 *)(e + 1), (const u8 *)e + e->e.length, u,
-                 add_unit_scope);
+  const u8 *p = (const u8 *)(e + 1);
+  struct scope scope;
+  while (next_scope(&p, (const u8 *)e + e->e.length, &scope)) {
+    if (u->num_scopes < MAX_SCOPES) {
+      u->scopes[u->num_scopes++] = scope;
+    }
+  }
   klog(LOG_NOTE, "IOMMU: unit at %lx%s, %d scopes", u->base,
        u->include_all ? ", include-all" : "", (int)u->num_scopes);
 }
@@ -636,8 +629,13 @@ static void parse_rmrr(const struct dmar_rmrr *e) {
   struct rmrr *r = &rmrrs[num_rmrrs++];
   r->base = e->base;
   r->end = e->limit + 1;
-  for_each_scope((const u8 *)(e + 1), (const u8 *)e + e->e.length, r,
-                 add_rmrr_device);
+  const u8 *p = (const u8 *)(e + 1);
+  struct scope scope;
+  while (next_scope(&p, (const u8 *)e + e->e.length, &scope)) {
+    if (SCOPE_ENDPOINT == scope.type && r->num_devices < MAX_RMRR_DEVICES) {
+      r->devices[r->num_devices++] = scope.at;
+    }
+  }
   for (u8 i = 0; i < r->num_devices; i++) {
     klog(LOG_NOTE, "IOMMU: RMRR %lx-%lx for %x:%x.%x", r->base, r->end - 1,
          (u32)r->devices[i].bus, (u32)slot_of(r->devices[i].devfn),
