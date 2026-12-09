@@ -398,9 +398,11 @@ WARN_UNUSED err_t channel_ipc_send(struct object *obj, struct ubuf buffer,
     return channel_enqueue(c, buffer, objects, object_count, rc);
   }
   lock_acquire(&channel_flight_lock);
-  err_t e = would_cycle(c, objects, object_count)
-                ? ERROR_IPC_WOULD_CYCLE
-                : channel_enqueue(c, buffer, objects, object_count, rc);
+  if (would_cycle(c, objects, object_count)) {
+    lock_release(&channel_flight_lock);
+    return ERROR_IPC_WOULD_CYCLE;
+  }
+  err_t e = channel_enqueue(c, buffer, objects, object_count, rc);
   lock_release(&channel_flight_lock);
   return e;
 }

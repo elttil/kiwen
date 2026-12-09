@@ -232,16 +232,17 @@ WARN_UNUSED err_t object_add_listener(struct object *obj,
   lock_acquire(&obj->listeners_lock);
   if (!obj->listeners) {
     obj->listeners = kmalloc_from(alloc, sizeof(*obj->listeners));
-    if (obj->listeners) {
-      list_listener_init(obj->listeners);
+    if (!obj->listeners) {
+      lock_release(&obj->listeners_lock);
+      return ERROR_NO_MEMORY;
     }
+    list_listener_init(obj->listeners);
   }
-  bool added = obj->listeners &&
-               list_listener_add(obj->listeners, alloc, listener, NULL);
-  lock_release(&obj->listeners_lock);
-  if (!added) {
+  if (!list_listener_add(obj->listeners, alloc, listener, NULL)) {
+    lock_release(&obj->listeners_lock);
     return ERROR_NO_MEMORY;
   }
+  lock_release(&obj->listeners_lock);
 
   object_notify_listeners(obj);
 

@@ -349,11 +349,12 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
   err_t copy_err = ERROR_SUCCESS;
   for (size_t i = 0;; i++) {
     if (i == batch_start + batch_length) {
-      if (0 < batch_length &&
-          ERROR_SUCCESS !=
-              (copy_err =
-                   copyout(batch_slot, batch, batch_length * sizeof(*batch)))) {
-        break;
+      if (0 < batch_length) {
+        if (ERROR_SUCCESS !=
+            (copy_err =
+                 copyout(batch_slot, batch, batch_length * sizeof(*batch)))) {
+          break;
+        }
       }
       if (i == nevents) {
         break;
@@ -361,10 +362,12 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
       batch_start = i;
       batch_length =
           nevents - i < KPOLL_COPY_BATCH ? nevents - i : KPOLL_COPY_BATCH;
-      if (ERROR_SUCCESS != (copy_err = ubuf_slice(events, i * sizeof(*batch),
-                                                  batch_length * sizeof(*batch),
-                                                  &batch_slot)) ||
-          ERROR_SUCCESS != (copy_err = copyin(batch, batch_slot,
+      if (ERROR_SUCCESS !=
+          (copy_err = ubuf_slice(events, i * sizeof(*batch),
+                                 batch_length * sizeof(*batch), &batch_slot))) {
+        break;
+      }
+      if (ERROR_SUCCESS != (copy_err = copyin(batch, batch_slot,
                                               batch_length * sizeof(*batch)))) {
         break;
       }
