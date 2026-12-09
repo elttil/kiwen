@@ -102,9 +102,7 @@ static bool rsdp_from_tags(struct multiboot_tag *tags, paddr_t *out) {
     length = sizeof(rsdp_copy);
   }
   memcpy(rsdp_copy, found->rsdp, length);
-  bool exists;
-  *out = mmu_kernel_virtual_to_physical(rsdp_copy, &exists);
-  return exists;
+  return mmu_kernel_virtual_to_physical(rsdp_copy, out);
 }
 
 static bool rsdp_scan(paddr_t start, size_t length, paddr_t *out) {

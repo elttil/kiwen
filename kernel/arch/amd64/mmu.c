@@ -468,8 +468,8 @@ static void quarantine_add(const struct mmu_heap_held *heap, void *page) {
 }
 
 static void allocate_next_pt(const struct mmu_heap_held *heap, void *address);
-static paddr_t virtual_to_physical(const struct mmu_heap_held *heap,
-                                   void *address, bool *exists);
+static bool virtual_to_physical(const struct mmu_heap_held *heap, void *address,
+                                paddr_t *out);
 
 void *heap_end;
 
@@ -1555,23 +1555,24 @@ void *ksbrk(size_t length, struct object *alloc) {
   return rc;
 }
 
-static paddr_t virtual_to_physical(const struct mmu_heap_held *heap,
-                                   void *address, bool *exists) {
+static bool virtual_to_physical(const struct mmu_heap_held *heap, void *address,
+                                paddr_t *out) {
   u64 *page = get_page(heap, address, NULL);
-  u64 pte = page ? *page : 0;
-  bool present = 0 != (pte & MMU_FLAG_PRESENT);
-  ASSIGN_PTR(exists, present);
-  if (!present) {
-    return 0;
+  if (!page) {
+    return false;
   }
-  return (pte & ~(u64)0xFFF) | ((vaddr_t)address & 0xFFF);
+  if (!(*page & MMU_FLAG_PRESENT)) {
+    return false;
+  }
+  *out = (*page & ~(u64)0xFFF) | ((vaddr_t)address & 0xFFF);
+  return true;
 }
 
-paddr_t mmu_kernel_virtual_to_physical(void *address, bool *exists) {
+bool mmu_kernel_virtual_to_physical(void *address, paddr_t *out) {
   struct mmu_heap_held heap = mmu_heap_lock_acquire();
-  paddr_t physical = virtual_to_physical(&heap, address, exists);
+  bool mapped = virtual_to_physical(&heap, address, out);
   mmu_heap_lock_release(&heap);
-  return physical;
+  return mapped;
 }
 
 // Dedicated bump allocator for page-table metadata (PDPT/PDT/PT/PML4T),
@@ -1941,7 +1942,8 @@ static void *safe_allocation(size_t length, paddr_t *physical) {
     memset(reused, 0, length);
     pt_live_reset(reused, length);
     if (physical) {
-      *physical = virtual_to_physical(&heap, reused, NULL);
+      bool mapped = virtual_to_physical(&heap, reused, physical);
+      sa_assert_check(mapped);
     }
     mmu_heap_lock_release(&heap);
     return reused;
@@ -1964,14 +1966,13 @@ static void *safe_allocation(size_t length, paddr_t *physical) {
   sa_assert_check(pt_meta_size - pt_meta_used >= length);
 
   void *r = (void *)((vaddr_t)pt_meta_virtual + pt_meta_used);
-  // Looked up, not computed - batches are not physically contiguous.
-  paddr_t r_physical = virtual_to_physical(&heap, r, NULL);
   pt_meta_used += length;
 
   memset(r, 0, length);
   pt_live_reset(r, length);
   if (physical) {
-    *physical = r_physical;
+    bool mapped = virtual_to_physical(&heap, r, physical);
+    sa_assert_check(mapped);
   }
   mmu_heap_lock_release(&heap);
   return r;
