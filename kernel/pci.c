@@ -172,8 +172,10 @@ static int size_bar(struct pci_function *f, int i) {
     config_write(f, offset, 4, lo);
     u64 base = lo & ~3u;
     u64 size = lowest_set_bit(probe & ~3u);
-    if (0 == size || 0 == base || 0 != base % size || base + size > 0x10000 ||
-        config_ports_overlap((u16)base, (u32)size)) {
+    if (0 == size || 0 == base || 0 != base % size || base + size > 0x10000) {
+      return 1;
+    }
+    if (config_ports_overlap((u16)base, (u32)size)) {
       return 1;
     }
     bar->type = PCI_BAR_IO;
@@ -733,8 +735,10 @@ struct irq_route {
 static struct pci_function *bridge_to(u8 secondary_bus) {
   for (u64 i = 0; i < num_functions; i++) {
     struct pci_function *f = &functions[i];
-    if (1 == f->description.header_type &&
-        secondary_bus == (u8)config_read(f, CONFIG_SECONDARY_BUS, 1)) {
+    if (1 != f->description.header_type) {
+      continue;
+    }
+    if (secondary_bus == (u8)config_read(f, CONFIG_SECONDARY_BUS, 1)) {
       return f;
     }
   }
@@ -776,9 +780,11 @@ WARN_UNUSED err_t pci_sys_open_irq(int od, struct ubuf out_od, int alloc_od) {
 
   struct pci_function *f = device->as.pci.function;
   struct irq_route route;
+  bool routed = false;
   lock_acquire(&pci_lock);
-  bool routed = 0 != f->description.irq_pin &&
-                route_irq(f->bus, f->slot, f->description.irq_pin, &route);
+  if (0 != f->description.irq_pin) {
+    routed = route_irq(f->bus, f->slot, f->description.irq_pin, &route);
+  }
   lock_release(&pci_lock);
   if (!routed) {
     return ERROR_INVALID_ARGUMENT;
