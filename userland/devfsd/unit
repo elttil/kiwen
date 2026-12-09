@@ -1,0 +1,3 @@
+exec     = /bin/devfsd /ipc/dev
+provides = dev as /ipc/dev
+memory   = 16M 4M

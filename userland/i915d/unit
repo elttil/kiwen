@@ -1,0 +1,5 @@
+exec     = /bin/i915d /pci /ipc/display
+device   = pci vendor=8086 device=0166 as /pci
+provides = display as /ipc/display
+priority
+memory   = 64M 1M reserved

@@ -1,0 +1,4 @@
+exec     = /bin/netd /nics /ipc/net
+provides = nics as /nics
+provides = net as /ipc/net
+memory   = 128M 64M

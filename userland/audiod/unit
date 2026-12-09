@@ -1,0 +1,4 @@
+exec     = /bin/audiod device /ipc/sound
+provides = sound as /ipc/sound
+requires = audio0 as device
+memory   = 32M 8M

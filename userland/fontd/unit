@@ -1,0 +1,4 @@
+exec     = /bin/fontd /ipc/root /ipc/font
+provides = font as /ipc/font
+requires = root:/ as /ipc/root ro
+memory   = root

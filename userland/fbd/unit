@@ -1,0 +1,4 @@
+exec     = /bin/fbd /ipc/display framebuffer
+provides = display as /ipc/display
+grant    = /hw/framebuffer as framebuffer
+memory   = 32M 12M reserved

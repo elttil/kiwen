@@ -1,0 +1,5 @@
+exec     = /bin/cmosd /ipc/cmos io_port/key io_port/value
+provides = cmos as /ipc/cmos
+grant    = /hw/cmos_key as io_port/key
+grant    = /hw/cmos_value as io_port/value
+memory   = 16M 1M reserved

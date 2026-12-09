@@ -1,0 +1,12 @@
+*.o
+*.d
+host/
+/run
+/fs/fs
+/ipc/ipc
+/libc/libc
+/mem/mem
+/proc/proc
+/thread/thread
+/pthread/pthread
+/net/net

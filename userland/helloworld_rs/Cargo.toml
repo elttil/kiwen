@@ -1,0 +1,15 @@
+[package]
+name = "helloworld_rs"
+version = "0.1.0"
+edition = "2021"
+license = "0BSD"
+
+[[bin]]
+name = "helloworld_rs"
+path = "src/main.rs"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

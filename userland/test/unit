@@ -1,0 +1,9 @@
+exec     = /test/run
+requires = root:/ as /
+requires = dev:/ as /dev/ optional
+requires = net as /ipc/net optional
+requires = clock as /ipc/clock ro optional
+requires = pipe as /ipc/pipe optional
+requires = usage as /ipc/usage optional
+grant    = /sys/usage as /sys/usage
+memory   = 256G 16G

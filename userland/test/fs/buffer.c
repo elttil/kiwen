@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
+#include <async_fs.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/shm.h>
+#include <unistd.h>
+
+#include "harness.h"
+#include "util.h"
+
+#define BUFFER_BYTES (512u << 10)
+#define FILE_BYTES (300u << 10)
+
+static u8 *buffer_new(int *out_shm) {
+  void *mapped = NULL;
+  REQUIRE_OK(sa_shm_create(BUFFER_BYTES, out_shm));
+  REQUIRE_OK(sa_mmap(NULL, BUFFER_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED,
+                     *out_shm, 0, &mapped));
+  return mapped;
+}
+
+static err_t read_buf(int fd, u64 buffer, size_t at, size_t count,
+                      size_t offset, size_t *out_n) {
+  u64 request_id;
+  err_t e = pread_buf_async(fd, buffer, at, count, offset, &request_id);
+  return (ERROR_SUCCESS != e) ? e : pread_buf_result(request_id, out_n);
+}
+
+static err_t write_buf(int fd, u64 buffer, size_t at, size_t count,
+                       size_t offset, size_t *out_n) {
+  u64 request_id;
+  err_t e = pwrite_buf_async(fd, buffer, at, count, offset, &request_id);
+  return (ERROR_SUCCESS != e) ? e : pwrite_buf_result(request_id, out_n);
+}
+
+TEST(buffer_read_matches_file) {
+  char dir[FS_PATH], path[FS_PATH];
+  scratch_make(dir, sizeof(dir), "bufr");
+  path_join(path, sizeof(path), dir, "f");
+  uint8_t *want = malloc(FILE_BYTES);
+  REQUIRE(want);
+  pattern_fill(want, FILE_BYTES, 7, 0);
+  REQUIRE(make_file(path, want, FILE_BYTES));
+  free(want);
+
+  int shm;
+  u8 *mem = buffer_new(&shm);
+  int fd = open(path, O_RDONLY);
+  REQUIRE_POSIX(fd);
+  u64 buffer;
+  REQUIRE_OK(fs_attach_once(fd, shm, BUFFER_BYTES, &buffer));
+
+  size_t total = 0;
+  while (total < FILE_BYTES) {
+    size_t n = 0;
+    REQUIRE_OK(read_buf(fd, buffer, total, BUFFER_BYTES - total, total, &n));
+    if (0 == n) {
+      break;
+    }
+    total += n;
+  }
+  CHECK_EQ(total, FILE_BYTES);
+  CHECK_EQ(pattern_find_mismatch(mem, FILE_BYTES, 7, 0), -1);
+
+  // Unaligned on both sides, and past what the first loop wrote.
+  size_t n = 0;
+  CHECK_OK(read_buf(fd, buffer, 400001, 5000, 777, &n));
+  CHECK_EQ(n, 5000);
+  CHECK_EQ(pattern_find_mismatch(mem + 400001, 5000, 7, 777), -1);
+
+  CHECK_OK(read_buf(fd, buffer, 0, 100, FILE_BYTES, &n));
+  CHECK_EQ(n, 0);
+
+  CHECK_OK(fs_detach_once(fd, buffer));
+  close(fd);
+  scratch_done(dir);
+}
+
+TEST(buffer_write_lands_in_file) {
+  char dir[FS_PATH], path[FS_PATH];
+  scratch_make(dir, sizeof(dir), "bufw");
+  path_join(path, sizeof(path), dir, "f");
+
+  int shm;
+  u8 *mem = buffer_new(&shm);
+  pattern_fill(mem, FILE_BYTES, 9, 0);
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  REQUIRE_POSIX(fd);
+  u64 buffer;
+  REQUIRE_OK(fs_attach_once(fd, shm, BUFFER_BYTES, &buffer));
+
+  size_t total = 0;
+  while (total < FILE_BYTES) {
+    size_t n = 0;
+    REQUIRE_OK(write_buf(fd, buffer, total, FILE_BYTES - total, total, &n));
+    REQUIRE(n > 0);
+    total += n;
+  }
+  close(fd);
+
+  check_file(path, mem, FILE_BYTES);
+  scratch_done(dir);
+}
+
+TEST(buffer_bad_requests_refused) {
+  char dir[FS_PATH], path[FS_PATH];
+  scratch_make(dir, sizeof(dir), "bufe");
+  path_join(path, sizeof(path), dir, "f");
+  REQUIRE(make_file(path, "0123456789", 10));
+
+  int shm;
+  (void)buffer_new(&shm);
+  int fd = open(path, O_RDWR);
+  REQUIRE_POSIX(fd);
+  u64 buffer;
+  size_t n = 0;
+  CHECK_ERR(fs_attach_once(fd, shm, 0, &buffer), ERROR_INVALID_ARGUMENT);
+  CHECK(ERROR_SUCCESS != fs_attach_once(fd, shm, 2 * BUFFER_BYTES, &buffer));
+  REQUIRE_OK(fs_attach_once(fd, shm, BUFFER_BYTES, &buffer));
+
+  CHECK_ERR(read_buf(fd, buffer + 1, 0, 10, 0, &n), ERROR_INVALID_ARGUMENT);
+  CHECK_ERR(read_buf(fd, buffer, BUFFER_BYTES - 4, 10, 0, &n),
+            ERROR_INVALID_ARGUMENT);
+  CHECK_ERR(read_buf(fd, buffer, BUFFER_BYTES + 1, 0, 0, &n),
+            ERROR_INVALID_ARGUMENT);
+  CHECK_ERR(write_buf(fd, buffer, BUFFER_BYTES - 4, 10, 0, &n),
+            ERROR_INVALID_ARGUMENT);
+
+  // Each attach of one object is its own buffer.
+  u64 second;
+  CHECK_OK(fs_attach_once(fd, shm, 4096, &second));
+  CHECK(second != buffer);
+  CHECK_ERR(read_buf(fd, second, 4090, 10, 0, &n), ERROR_INVALID_ARGUMENT);
+  CHECK_OK(read_buf(fd, second, 0, 10, 0, &n));
+  CHECK_EQ(n, 10);
+
+  CHECK_OK(fs_detach_once(fd, buffer));
+  CHECK_ERR(fs_detach_once(fd, buffer), ERROR_INVALID_ARGUMENT);
+  CHECK_ERR(read_buf(fd, buffer, 0, 10, 0, &n), ERROR_INVALID_ARGUMENT);
+  close(fd);
+  scratch_done(dir);
+}
+
+// Past the server's block cache, so the read goes from the device to the
+// object without being cached.
+#define LONG_BYTES ((9u << 20) + 1234)
+#define LONG_HOLE_START (5u << 20)
+#define LONG_HOLE_END (6u << 20)
+#define LONG_SHM_BYTES (16u << 20)
+
+static uint8_t *long_file_make(const char *path) {
+  uint8_t *want = malloc(LONG_BYTES);
+  REQUIRE(want);
+  pattern_fill(want, LONG_BYTES, 11, 0);
+  memset(want + LONG_HOLE_START, 0, LONG_HOLE_END - LONG_HOLE_START);
+
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  REQUIRE_POSIX(fd);
+  REQUIRE(write_all(fd, want, LONG_HOLE_START));
+  REQUIRE_EQ(lseek(fd, LONG_HOLE_END, SEEK_SET), LONG_HOLE_END);
+  REQUIRE(write_all(fd, want + LONG_HOLE_END, LONG_BYTES - LONG_HOLE_END));
+  CHECK_EQ(fsync(fd), 0);
+  close(fd);
+  return want;
+}
+
+static u8 *read_into(int fd, size_t count, size_t offset, u64 *out_length) {
+  int shm;
+  void *mapped = NULL;
+  REQUIRE_OK(sa_shm_create(LONG_SHM_BYTES, &shm));
+  u64 request_id;
+  REQUIRE_OK(read_into_async(fd, shm, count, offset, &request_id));
+  REQUIRE_OK(read_into_result(request_id, out_length));
+  REQUIRE_OK(sa_mmap(NULL, LONG_SHM_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED,
+                     shm, 0, &mapped));
+  return mapped;
+}
+
+static void check_bytes(const u8 *got, const uint8_t *want, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    if (got[i] != want[i]) {
+      CHECK_MSG(false, "byte %zu of %zu: %02x, want %02x", i, n, got[i],
+                want[i]);
+      return;
+    }
+  }
+}
+
+TEST_CASE(read_into_longer_than_cache_matches_file, 60000, 0) {
+  char dir[FS_PATH], path[FS_PATH];
+  scratch_make(dir, sizeof(dir), "long");
+  path_join(path, sizeof(path), dir, "f");
+  uint8_t *want = long_file_make(path);
+
+  int fd = open(path, O_RDONLY);
+  REQUIRE_POSIX(fd);
+  u64 length = 0;
+  u8 *got = read_into(fd, 0, 0, &length);
+  CHECK_EQ(length, LONG_BYTES);
+  check_bytes(got, want, LONG_BYTES);
+
+  // Unaligned at both ends, across the hole.
+  size_t offset = (4u << 20) + 4099;
+  size_t count = (4u << 20) + 777;
+  got = read_into(fd, count, offset, &length);
+  CHECK_EQ(length, count);
+  check_bytes(got, want + offset, count);
+
+  // Past the end is cut to the file.
+  got = read_into(fd, LONG_BYTES, 4099, &length);
+  CHECK_EQ(length, LONG_BYTES - 4099);
+  check_bytes(got, want + 4099, LONG_BYTES - 4099);
+
+  close(fd);
+  free(want);
+  scratch_done(dir);
+}
+
+struct truncater {
+  const char *path;
+};
+
+static int truncate_repeatedly(void *arg) {
+  struct truncater *t = arg;
+  for (int i = 0; i < 40; i++) {
+    int fd = open(t->path, O_WRONLY);
+    if (-1 == fd) {
+      return 1;
+    }
+    if (0 != ftruncate(fd, (off_t)((i % 2) ? LONG_BYTES : (6u << 20)))) {
+      close(fd);
+      return 2;
+    }
+    close(fd);
+  }
+  return 0;
+}
+
+// A read racing a truncate may be short or see zeroes for what was cut, but
+// every byte it does return is the file's own or zero.
+TEST_CASE(read_into_survives_truncation, 120000, 0) {
+  char dir[FS_PATH], path[FS_PATH];
+  scratch_make(dir, sizeof(dir), "longt");
+  path_join(path, sizeof(path), dir, "f");
+  uint8_t *want = long_file_make(path);
+
+  struct truncater t = {path};
+  int child = test_spawn(truncate_repeatedly, &t);
+  int fd = open(path, O_RDONLY);
+  REQUIRE_POSIX(fd);
+  for (int round = 0; round < 6; round++) {
+    u64 length = 0;
+    u8 *got = read_into(fd, 0, 0, &length);
+    CHECK(length <= LONG_BYTES);
+    for (size_t i = 0; i < length; i++) {
+      if (got[i] != want[i] && 0 != got[i]) {
+        CHECK_MSG(false, "round %d byte %zu: %02x, want %02x or 0", round, i,
+                  got[i], want[i]);
+        break;
+      }
+    }
+    (void)sa_munmap(got, LONG_SHM_BYTES);
+  }
+  close(fd);
+  CHECK_EQ(test_wait(child, 60000), 0);
+  free(want);
+  scratch_done(dir);
+}

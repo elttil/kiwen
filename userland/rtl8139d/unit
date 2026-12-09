@@ -1,0 +1,4 @@
+exec     = /bin/rtl8139d /pci /nics
+device   = pci vendor=10ec device=8139 as /pci
+requires = nics as /nics
+memory   = 16M 1M reserved

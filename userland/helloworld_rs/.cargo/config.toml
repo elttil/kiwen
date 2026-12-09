@@ -1,0 +1,5 @@
+# stage1's default sysroot already holds this target's std: no --sysroot or -Z build-std.
+# It links libstdc++, which NixOS only finds via shell.nix or meta/build_rust.sh.
+[build]
+target = "x86_64-unknown-salsola"
+rustc = "../../toolchain/rust/build/x86_64-unknown-linux-gnu/stage1/bin/rustc"

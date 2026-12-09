@@ -1,0 +1,4 @@
+exec     = /bin/clockd /ipc/clock
+provides = clock as /ipc/clock
+requires = cmos as /ipc/cmos ro
+memory   = 32M 8M

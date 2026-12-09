@@ -1,0 +1,8 @@
+exec     = blob:usbd /pci /ipc/usb0
+device   = pci class=0c:03:20 as /pci
+provides = usb0 as /ipc/usb0
+provides = usb0p1 as /ipc/usb0p1
+provides = usb0p2 as /ipc/usb0p2
+provides = usb0p3 as /ipc/usb0p3
+provides = usb0p4 as /ipc/usb0p4
+memory   = 16M 1M reserved

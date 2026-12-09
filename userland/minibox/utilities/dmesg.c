@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
+// dmesg - the console since boot, kernel and serial writers both, from usaged
+#include "include.h"
+#include <async_fs.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <mount_table.h>
+#include <stdio.h>
+#include <sys/usageproto.h>
+#include <unistd.h>
+
+static struct usage_log_reply reply;
+
+int dmesg_main(int argc, char **argv) {
+  (void)argc;
+  (void)argv;
+  int fd;
+  const char *remainder;
+  if (-1 == mount_table_resolve("/ipc/usage", &fd, &remainder) ||
+      '\0' != *remainder) {
+    fprintf(stderr, "dmesg: no \"/ipc/usage\" in the mount table\n");
+    return 1;
+  }
+  struct usage_request req = {.op = USAGE_OP_LOG};
+  for (;;) {
+    size_t len;
+    err_t e;
+    if (ERROR_SUCCESS != (e = fs_control_once(fd, &req, sizeof(req), &reply,
+                                              sizeof(reply), &len))) {
+      fprintf(stderr, "dmesg: request failed: %s (%d)\n", error_name(e), e);
+      return 1;
+    }
+    if (req.index < reply.span.position) {
+      printf("[dmesg: %lu earlier bytes are gone]\n",
+             (unsigned long)(reply.span.position - req.index));
+    }
+    if (0 == reply.span.length) {
+      break;
+    }
+    fwrite(reply.data, 1, reply.span.length, stdout);
+    req.index = reply.span.position + reply.span.length;
+  }
+  fflush(stdout);
+  return 0;
+}

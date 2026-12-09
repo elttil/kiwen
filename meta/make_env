@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: 0BSD
+CC=x86_64-salsola-gcc
+LD=x86_64-salsola-ld
+AS=nasm
+AR=x86_64-salsola-ar
+OBJCOPY=x86_64-salsola-objcopy
+PACK_INITBLOB=../../meta/pack_initblob
+
+INSTALL_DIR=../../sysroot/bin
+SERVICES_DIR=../../sysroot/services
+#CFLAGS=-ffreestanding -nostdlib -I../../sysroot/usr/include/
+#LDFLAGS=-ffreestanding -nostdlib -L../../sysroot/lib/ -lc
+#CFLAGS= -O3 -flto -g
+#LDFLAGS= -O3 -flto -g
+# Userland may use FPU/SSE freely. It could not before: a task switch
+# saved only the plain GPRs, so GCC compiling two adjacent 8-byte
+# fields into one 16-byte movups meant a preemption between that
+# load and store handed the next task's leftover XMM content to
+# whichever task resumed - ahcid's ncq_slots[tag] sector_offset/
+# byte_count pair getting scrambled by unrelated processes, with every
+# GPR-stored field in the same struct intact. task_switch() now saves
+# and restores a per-task FXSAVE image (see FPU_STATE_SIZE in
+# kernel/task.h), which is what makes this safe.
+#
+# kernel/nob.c keeps -mgeneral-regs-only, and must: the kernel runs on
+# the current task's live FPU registers, and state is only exchanged
+# at a task switch, not on kernel entry. Kernel code touching XMM
+# would corrupt whichever task it is running on behalf of.
+CFLAGS= -O2 -g #-fsanitize=vla-bound,shift-exponent,pointer-overflow,shift,signed-integer-overflow,bounds
+LDFLAGS= -O2 -g
+# 1: libc's ipc_call() is one SYS_IPC_CALL. 0: SYS_CHANNEL, SYS_IPC_SEND and
+# a close of the writer. Rebuild libc and relink after changing it.
+IPC_CALL_SYSCALL=1

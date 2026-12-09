@@ -1,0 +1,8 @@
+exec     = /bin/ps2d /ipc/keyboard /ipc/mouse io_port/data io_port/status irq/keyboard irq/mouse
+provides = keyboard as /ipc/keyboard
+provides = mouse as /ipc/mouse
+grant    = /hw/ps2_data as io_port/data
+grant    = /hw/ps2_status as io_port/status
+grant    = /hw/ps2_keyboard_irq as irq/keyboard optional
+grant    = /hw/ps2_mouse_irq as irq/mouse optional
+memory   = 16M 1M reserved

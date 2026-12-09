@@ -1,0 +1,4 @@
+exec     = /bin/httpd_rs
+requires = net as /ipc/net
+requires = root:/ as / ro
+memory   = 32M 8M

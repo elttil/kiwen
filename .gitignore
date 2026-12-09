@@ -1,0 +1,42 @@
+*.o
+.cache/
+*.elf
+*.iso
+*.log
+*.img
+*.tar.gz*
+*.tar.xz*
+*.sig*
+*.sig*
+*.old
+*.swp
+*.un~
+toolchain/build-gcc/
+toolchain/build-binutils/
+toolchain/*/
+toolchain/*/
+!toolchain/rust
+!toolchain/gcc
+!toolchain/binutils-gdb
+sysroot/
+kernel/nob
+kernel/acpi/nob
+kernel/acpi/build/
+kernel/acpi/libuacpi.a
+
+# Upstream source and sample code, none of it part of the OS. Each
+# tree carries its own history and licence (see LICENSE.md). Only the
+# build scripts for binutils and gcc are tracked.
+thirdparty/*
+!thirdparty/binutils/
+!thirdparty/gcc/
+!thirdparty/th06-salsola/
+thirdparty/*/build/
+meta/check_audio
+logs/audio_out.wav
+
+# cargo build output for the Rust services
+userland/*_rs/target/
+userland/zap_rs/target/
+
+/mds/

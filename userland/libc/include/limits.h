@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
+#define PATH_MAX 256
+#define FILENAME_MAX PATH_MAX
+#define _POSIX_PATH_MAX PATH_MAX
+
+// LP64: long is 64-bit.
+#define ULONG_MAX 0xFFFFFFFFFFFFFFFFUL
+#define LONG_MAX 9223372036854775807L
+#define LLONG_MAX 9223372036854775807LL
+#define SSIZE_MAX LONG_MAX
+#define PTHREAD_STACK_MIN 2048
+
+#define CHAR_BIT 8
+#define SCHAR_MIN (-128)
+#define SCHAR_MAX 127
+#define UCHAR_MAX 255
+#define CHAR_MIN SCHAR_MIN
+#define CHAR_MAX SCHAR_MAX
+#define SHRT_MIN (-1 - SHRT_MAX)
+#define SHRT_MAX 32767
+#define USHRT_MAX 65535
+#define INT_MIN (-1 - INT_MAX)
+#define INT_MAX 2147483647
+#define UINT_MAX 4294967295U
+#define LONG_MIN (-1L - LONG_MAX)
+#define LLONG_MIN (-1LL - LLONG_MAX)
+#define ULLONG_MAX 0xFFFFFFFFFFFFFFFFULL

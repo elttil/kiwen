@@ -1,0 +1,4 @@
+exec     = blob:ext2fsd /disk /serve
+requires = $root as /disk
+provides = root as /serve
+memory   = 48M 16M

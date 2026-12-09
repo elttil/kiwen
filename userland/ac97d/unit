@@ -1,0 +1,4 @@
+exec     = /bin/ac97d /pci /ipc/audio0
+device   = pci class=04:01 as /pci
+provides = audio0 as /ipc/audio0
+memory   = 16M 1M reserved

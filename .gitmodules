@@ -1,0 +1,15 @@
+[submodule "toolchain/rust"]
+	path = toolchain/rust
+	url = https://github.com/elttil/rust.git
+	branch = salsola
+[submodule "kernel/acpi/uACPI"]
+	path = kernel/acpi/uACPI
+	url = https://github.com/uACPI/uACPI
+[submodule "toolchain/gcc"]
+	path = toolchain/gcc
+	url = https://github.com/elttil/salsola-gcc.git
+	branch = salsola
+[submodule "toolchain/binutils-gdb"]
+	path = toolchain/binutils-gdb
+	url = https://github.com/elttil/salsola-binutils.git
+	branch = salsola

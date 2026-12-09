@@ -1,0 +1,3 @@
+[build]
+target = "x86_64-unknown-salsola"
+rustc = "../../toolchain/rust/build/x86_64-unknown-linux-gnu/stage1/bin/rustc"

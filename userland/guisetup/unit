@@ -1,0 +1,13 @@
+exec     = /bin/guisetup
+requires = display as /ipc/display
+requires = keyboard as /ipc/keyboard ro
+requires = mouse as /ipc/mouse ro
+requires = root:/ as /
+requires = dev:/ as /dev/ optional
+requires = net as /ipc/net optional
+requires = clock as /ipc/clock ro optional
+requires = pipe as /ipc/pipe optional
+requires = usage as /ipc/usage optional
+requires = font as /ipc/font optional
+requires = sound as /ipc/sound optional
+memory   = root

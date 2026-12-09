@@ -1,0 +1,4 @@
+exec     = /bin/virtio_netd /pci /nics
+device   = pci vendor=1af4 subsystem=0001 as /pci
+requires = nics as /nics
+memory   = 16M 6M reserved

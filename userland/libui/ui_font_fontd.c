@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
+#include "ui.h"
+
+#include <async_fs.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/fontproto.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+err_t ui_font_open_fontd(struct ui_font *f, const char *face, int px) {
+  char path[128];
+  snprintf(path, sizeof(path), "/ipc/font/%s/%d", face, px);
+  u64 req;
+  int ctl;
+  err_t e;
+  if (ERROR_SUCCESS != (e = open_async_status(path, O_RDWR, &req)) ||
+      ERROR_SUCCESS != (e = open_result_status(req, &ctl))) {
+    return e;
+  }
+
+  int atlas_od;
+  if (ERROR_SUCCESS !=
+          (e = open_async_on_status(ctl, "atlas", O_RDONLY, &req)) ||
+      ERROR_SUCCESS != (e = open_result_status(req, &atlas_od))) {
+    close(ctl);
+    return e;
+  }
+
+  // Two maps: the region's length is in its header. Read/write because it
+  // is shared memory rather than a file; nothing here writes to it.
+  void *atlas = NULL;
+  if (ERROR_SUCCESS !=
+      (e = sa_mmap(NULL, sizeof(struct font_atlas), PROT_READ | PROT_WRITE,
+                   MAP_SHARED, atlas_od, 0, &atlas))) {
+    close(atlas_od);
+    close(ctl);
+    return e;
+  }
+  size_t bytes = ((struct font_atlas *)atlas)->sheet_offset +
+                 ((struct font_atlas *)atlas)->sheet_bytes;
+  UNUSED(sa_munmap(atlas, sizeof(struct font_atlas)));
+
+  if (ERROR_SUCCESS != (e = sa_mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                                    MAP_SHARED, atlas_od, 0, &atlas))) {
+    close(atlas_od);
+    close(ctl);
+    return e;
+  }
+  close(atlas_od); // the mapping holds its own reference
+
+  if (ERROR_SUCCESS != (e = ui_font_from_atlas(f, atlas, ctl))) {
+    UNUSED(sa_munmap(atlas, bytes));
+    close(ctl);
+    return e;
+  }
+  f->atlas_bytes = bytes;
+  return ERROR_SUCCESS;
+}
+
+err_t ui_font_open(struct ui_font *f, const char *face, int px) {
+  return ui_font_open_fontd(f, face, px);
+}

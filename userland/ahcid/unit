@@ -1,0 +1,4 @@
+exec     = blob:ahcid /pci /serve
+device   = pci class=01:06 as /pci
+provides = ahci as /serve
+memory   = 64M 3M reserved

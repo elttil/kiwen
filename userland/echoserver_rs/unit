@@ -1,0 +1,3 @@
+exec     = /bin/echoserver_rs
+requires = net as /ipc/net
+memory   = 32M 8M
