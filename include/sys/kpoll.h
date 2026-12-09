@@ -52,7 +52,7 @@ extern "C" {
 #define KEVENT_KERNEL_RETURN_INVALID_OD 7
 
 struct kevent {
-  int od;
+  i32 od;
   void *object;
   u8 flags;
   u8 mod;
@@ -68,6 +68,11 @@ struct kevent {
 };
 // zap_rs's Kevent mirrors this layout field for field.
 _Static_assert(sizeof(struct kevent) == 32, "struct kevent is ABI");
+_Static_assert(offsetof(struct kevent, object) == 8, "struct kevent is ABI");
+_Static_assert(offsetof(struct kevent, flags) == 16, "struct kevent is ABI");
+_Static_assert(offsetof(struct kevent, mod) == 17, "struct kevent is ABI");
+_Static_assert(offsetof(struct kevent, object_type) == 18,
+               "struct kevent is ABI");
 _Static_assert(offsetof(struct kevent, identifier) == 24,
                "struct kevent is ABI");
 
