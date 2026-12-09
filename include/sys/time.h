@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2023-2026 Anton Kling <anton@kling.gg>
-#ifndef TIME_H
-#define TIME_H
+#ifndef SYS_TIME_H
+#define SYS_TIME_H
 #ifdef __cplusplus
 extern "C" {
 #endif
