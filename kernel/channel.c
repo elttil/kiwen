@@ -5,7 +5,6 @@
 #include <channel.h>
 #include <error.h>
 #include <kmalloc.h>
-#include <kprintf.h>
 #include <lock.h>
 #include <log.h>
 #include <mmu.h>
@@ -13,12 +12,6 @@
 #include <string.h>
 #include <syscalls.h>
 #include <task.h>
-
-// Per-call lifecycle tracing. A channel is minted for essentially every
-// IPC round trip in this system, so at normal verbosity this drowns out
-// the rest of the boot log. The FATAL diagnostics below are deliberately
-// not gated by it.
-#define CHANNEL_VERBOSE_LOGGING 0
 
 // One allocation of queue_cost(): `objects` is followed by `length` payload
 // bytes. Each object holds a reference from the send that queued it. A recv
@@ -205,10 +198,6 @@ static void channel_free(struct channel *c) {
   lock_acquire(&c->lock);
   sa_assert_check(0 != atomic_load_i32(&c->references));
   int prior = atomic_fetch_sub_i32(&c->references, 1);
-#if CHANNEL_VERBOSE_LOGGING
-  kprintf("[channel] channel_free: %p references now %d\n", (void *)c,
-          prior - 1);
-#endif
   if (1 != prior) {
     lock_release(&c->lock);
     return;
@@ -216,9 +205,6 @@ static void channel_free(struct channel *c) {
 
   queue_free(&c->queue);
 
-#if CHANNEL_VERBOSE_LOGGING
-  kprintf("[channel] freeing channel at %p\n", (void *)c);
-#endif
   // Read before the kfree, released after it: the release can reach the
   // allocator's whole teardown, which takes alloc_tree_lock and must not
   // run under c->lock - which this never releases, since the lock dies
@@ -524,17 +510,15 @@ static struct object *channel_end(struct channel *c, struct object *obj,
   return obj;
 }
 
-WARN_UNUSED err_t channel_object_create(struct object *alloc, struct object **out_reader,
-                          struct object **out_writer) {
+WARN_UNUSED err_t channel_object_create(struct object *alloc,
+                                        struct object **out_reader,
+                                        struct object **out_writer) {
   sa_assert_check(alloc);
 
   struct channel *c = kmalloc_from(alloc, sizeof(*c));
   if (!c) {
     return ERROR_NO_MEMORY;
   }
-#if CHANNEL_VERBOSE_LOGGING
-  kprintf("[channel] allocated channel at %p\n", (void *)c);
-#endif
 
   c->service = NULL;
   c->service_ctx = NULL;
@@ -561,15 +545,12 @@ WARN_UNUSED err_t channel_object_create(struct object *alloc, struct object **ou
 }
 
 WARN_UNUSED err_t channel_serviced_object_create(struct object **out,
-                                          channel_service_fn service,
-                                          void *ctx) {
+                                                 channel_service_fn service,
+                                                 void *ctx) {
   struct channel *c = kmalloc_from(&kernel_allocator, sizeof(*c));
   if (!c) {
     return ERROR_NO_MEMORY;
   }
-#if CHANNEL_VERBOSE_LOGGING
-  kprintf("[channel] allocated serviced channel at %p\n", (void *)c);
-#endif
 
   c->service = service;
   c->service_ctx = ctx;
@@ -584,7 +565,8 @@ WARN_UNUSED err_t channel_serviced_object_create(struct object **out,
   reader_end(c)->type = OBJECT_TYPE_NONE;
   struct object *writer =
       channel_end(c, writer_end(c), OBJECT_TYPE_CHANNEL_WRITER);
-  // See channel_object_create()'s own identical fix just above - same reasoning.
+  // See channel_object_create()'s own identical fix just above - same
+  // reasoning.
   writer->ready.can_write = true;
   atomic_store_i32(&c->references, 1);
 
