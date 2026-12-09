@@ -16,6 +16,24 @@
 #define BOOT_FRAME_WORDS (4096 * 4)
 
 static lock_t frame_lock;
+
+// Proof of frame_lock. Passed by pointer: a copy would still read live after
+// the release.
+struct frame_held {
+  bool live;
+};
+
+static struct frame_held frame_lock_acquire(void) {
+  lock_acquire(&frame_lock);
+  return (struct frame_held){.live = true};
+}
+
+static void frame_lock_release(struct frame_held *held) {
+  sa_assert_check(held->live);
+  held->live = false;
+  lock_release(&frame_lock);
+}
+
 static u64 frames_boot[BOOT_FRAME_WORDS];
 static u64 *frame_bitmap = frames_boot;
 static size_t num_frame_words = BOOT_FRAME_WORDS;
@@ -81,7 +99,9 @@ static bool reserve_owns(const struct object *alloc, paddr_t address) {
 
 // First fit over the reserve's own bitmap. A run has to be contiguous here
 // too, so a reserve can refuse a draw it has the frames for.
-static bool reserve_take(struct object *alloc, u64 count, paddr_t *out) {
+static bool reserve_take(const struct frame_held *held, struct object *alloc,
+                         u64 count, paddr_t *out) {
+  sa_assert_check(held->live);
   u64 total = alloc->as.allocator.reserve_frames;
   u64 *bits = alloc->as.allocator.reserve_bits;
   u64 run = 0;
@@ -198,7 +218,7 @@ static inline u64 frame_index(paddr_t address) {
 // own release, before it is freed, so no slot ever names freed memory.
 void frame_owner_retarget(struct object *dying, struct object *heir) {
   sa_assert_check(heir);
-  lock_acquire(&frame_lock);
+  struct frame_held held = frame_lock_acquire();
   u64 head = dying->as.allocator.owner_id;
   if (FRAME_OWNER_NOBODY != head) {
     u64 tail = head;
@@ -214,7 +234,7 @@ void frame_owner_retarget(struct object *dying, struct object *heir) {
     heir->as.allocator.owner_id = head;
     dying->as.allocator.owner_id = FRAME_OWNER_NOBODY;
   }
-  lock_release(&frame_lock);
+  frame_lock_release(&held);
 }
 
 u64 frame_owner_bytes(void) {
@@ -285,77 +305,87 @@ static u64 unfreeable_bits(u64 index) {
   return bits;
 }
 
-static void free_frames_crediting(u64 index, u64 mask) {
-  for (u64 offset = 0; offset < 64; offset++) {
-    u64 bit = (u64)1 << offset;
-    if (!(mask & bit)) {
-      continue;
-    }
-    paddr_t address = (index * 64 + offset) * PAGE_SIZE;
-    struct object *owed = frame_owner_take(address);
-    // Back to the reserve, not to frame_bitmap[], whose bit stays set while the
-    // reserve holds the frame - so each frame must be freed exactly once.
-    if (reserve_owns(owed, address)) {
-      reserve_give(owed, address);
-    } else {
-      if (frame_bitmap[index] & bit) {
-        frames_free++;
-      }
-      frame_bitmap[index] &= ~bit;
-    }
-    if (owed) {
-      alloc_credit_frames(owed, 1);
-    }
-  }
-}
-
-// A free (state false) gives each frame's owner back what it was charged, in
-// the same critical section that clears the bitmap bit. Only the getlock
-// form credits: the callers that hold frame_lock themselves are
-// frame_alloc()'s scan, which never frees, and frame_reserve_release(),
-// whose frames carry no owner to credit.
-static void set_frames(paddr_t address, u64 count, bool state, bool getlock) {
-  if (getlock) {
-    lock_acquire(&frame_lock);
-  }
-  u64 a = address / PAGE_SIZE;
+static u64 frames_end(u64 first, u64 count) {
   u64 end;
-  if (__builtin_add_overflow(a, count, &end)) {
-    panic("frame range %lu+%lu wraps", a, count);
+  if (__builtin_add_overflow(first, count, &end)) {
+    panic("frame range %lu+%lu wraps", first, count);
   }
   if (end > num_frame_words * 64) {
-    panic("frames %lu..%lu are past the bitmap's %lu", a, end,
+    panic("frames %lu..%lu are past the bitmap's %lu", first, end,
           num_frame_words * 64);
   }
-  bool credit = !state && getlock && frame_owner_id;
+  return end;
+}
+
+// The bits of frame_bitmap[a / 64] from frame `a` to `end` or the word's end,
+// and in `n` how many that is.
+static u64 word_mask(u64 a, u64 end, u64 *n) {
+  u64 offset = a % 64;
+  *n = (end - a < 64 - offset) ? end - a : 64 - offset;
+  return (64 == *n ? ~(u64)0 : ((u64)1 << *n) - 1) << offset;
+}
+
+static void frames_mark_used(const struct frame_held *held, paddr_t address,
+                             u64 count) {
+  sa_assert_check(held->live);
+  u64 a = frame_index(address);
+  u64 end = frames_end(a, count);
   while (a < end) {
+    u64 n;
+    u64 mask = word_mask(a, end, &n);
     u64 index = a / 64;
-    u64 offset = a % 64;
-    u64 n = (end - a < 64 - offset) ? end - a : 64 - offset;
-    u64 mask = (64 == n ? ~(u64)0 : ((u64)1 << n) - 1) << offset;
-    if (state) {
-      u64 taken = popcount64(mask & ~frame_bitmap[index]);
-      sa_assert_check(taken <= frames_free);
-      frames_free -= taken;
-      frame_bitmap[index] |= mask;
-    } else {
-      mask &= ~unfreeable_bits(index);
-      if (credit) {
-        free_frames_crediting(index, mask);
-      } else {
-        frames_free += popcount64(mask & frame_bitmap[index]);
-        frame_bitmap[index] &= ~mask;
-      }
-    }
+    u64 taken = popcount64(mask & ~frame_bitmap[index]);
+    sa_assert_check(taken <= frames_free);
+    frames_free -= taken;
+    frame_bitmap[index] |= mask;
     a += n;
-  }
-  if (getlock) {
-    lock_release(&frame_lock);
   }
 }
 
-static inline void set_frame(paddr_t address, bool state, bool getlock) {
-  set_frames(address, 1, state, getlock);
+// Frees without crediting anyone: the frames carry no owner.
+static void frames_mark_free(const struct frame_held *held, paddr_t address,
+                             u64 count) {
+  sa_assert_check(held->live);
+  u64 a = frame_index(address);
+  u64 end = frames_end(a, count);
+  while (a < end) {
+    u64 n;
+    u64 mask = word_mask(a, end, &n) & ~unfreeable_bits(a / 64);
+    u64 index = a / 64;
+    frames_free += popcount64(mask & frame_bitmap[index]);
+    frame_bitmap[index] &= ~mask;
+    a += n;
+  }
+}
+
+// Gives the frame's owner back what it was charged, in the same critical
+// section that frees it.
+static void frame_free_crediting(const struct frame_held *held,
+                                 paddr_t address) {
+  sa_assert_check(held->live);
+  u64 frame = frame_index(address);
+  if (frame >= num_frame_words * 64) {
+    panic("frame %lx is past the bitmap", address);
+  }
+  u64 index = frame / 64;
+  u64 bit = (u64)1 << (frame % 64);
+  if (unfreeable_bits(index) & bit) {
+    return;
+  }
+  struct object *owed = frame_owner_take(address);
+  // Back to the reserve, not to frame_bitmap[], whose bit stays set while the
+  // reserve holds the frame - so each frame must be freed exactly once.
+  if (reserve_owns(owed, address)) {
+    reserve_give(owed, address);
+  } else {
+    if (frame_bitmap[index] & bit) {
+      frames_free++;
+    }
+    frame_bitmap[index] &= ~bit;
+  }
+  if (owed) {
+    alloc_credit_frames(owed, 1);
+  }
 }
 
 // Drops one hold on `frame`. True when it was the last, and the frame is
@@ -379,9 +409,12 @@ static bool frame_drop_hold(paddr_t frame) {
 }
 
 void frame_free(paddr_t frame) {
-  if (frame_drop_hold(frame)) {
-    set_frame(frame, false, true);
+  if (!frame_drop_hold(frame)) {
+    return;
   }
+  struct frame_held held = frame_lock_acquire();
+  frame_free_crediting(&held, frame);
+  frame_lock_release(&held);
 }
 
 // False when the table does not cover `frame`, which then cannot be shared.
@@ -411,28 +444,28 @@ bool frame_owner_move(paddr_t frame, struct object *alloc) {
   if (index >= frame_owner_slots) {
     return false;
   }
-  lock_acquire(&frame_lock);
+  struct frame_held held = frame_lock_acquire();
   u64 id = frame_owner_id[index];
   struct object *was = FRAME_OWNER_NOBODY == id ? NULL : frame_owners[id].alloc;
   if (was == alloc) {
-    lock_release(&frame_lock);
+    frame_lock_release(&held);
     return true;
   }
 
   if (reserve_holds(alloc)) {
-    lock_release(&frame_lock);
+    frame_lock_release(&held);
     return false;
   }
 
   if (was) {
     if (reserve_owns(was, frame)) {
-      lock_release(&frame_lock);
+      frame_lock_release(&held);
       return false;
     }
   }
 
   if (!alloc_charge_frames(alloc, 1)) {
-    lock_release(&frame_lock);
+    frame_lock_release(&held);
     return false;
   }
 
@@ -441,7 +474,7 @@ bool frame_owner_move(paddr_t frame, struct object *alloc) {
     alloc_credit_frames(was, 1);
   }
   frame_owner_stamp(frame, 1, alloc);
-  lock_release(&frame_lock);
+  frame_lock_release(&held);
   return true;
 }
 
@@ -458,13 +491,14 @@ u64 frame_count_free(void) {
 }
 
 // A run of `count` free frames out of frame_bitmap[], marked used.
-// frame_lock held.
 //
 // Next fit: resume where the last allocation landed, then wrap. Pass 1
 // rescans from 0 so a run below the cursor is found rather than reported as
 // exhaustion. A run never spans the end of the bitmap, so `left` restarts
 // per pass.
-static bool frame_scan_take(u64 count, paddr_t *out) {
+static bool frame_scan_take(const struct frame_held *held, u64 count,
+                            paddr_t *out) {
+  sa_assert_check(held->live);
   for (int pass = 0; pass < 2; pass++) {
     size_t start = (0 == pass) ? frame_scan_cursor : 0;
     u64 left = count;
@@ -487,12 +521,8 @@ static bool frame_scan_take(u64 count, paddr_t *out) {
         left--;
 
         if (0 == left) {
-          paddr_t ptr = rc;
-          for (u64 z = 0; z < count; z++) {
-            set_frame(ptr, true, false);
-            ptr += PAGE_SIZE;
-          }
           sa_assert_check(rc != 0);
+          frames_mark_used(held, rc, count);
           frame_scan_cursor = i;
           *out = rc;
           return true;
@@ -504,26 +534,26 @@ static bool frame_scan_take(u64 count, paddr_t *out) {
 }
 
 // A run of `count` out of the pool `alloc` draws on: a reserve hands out of
-// the run it already holds, everything else scans frame_bitmap[]. frame_lock
-// held.
-static bool take_run(struct object *alloc, u64 count, paddr_t *out) {
+// the run it already holds, everything else scans frame_bitmap[].
+static bool take_run(const struct frame_held *held, struct object *alloc,
+                     u64 count, paddr_t *out) {
   if (reserve_holds(alloc)) {
-    return reserve_take(alloc, count, out);
+    return reserve_take(held, alloc, count, out);
   }
-  return frame_scan_take(count, out);
+  return frame_scan_take(held, count, out);
 }
 
 bool frame_alloc(paddr_t *frames, u64 count, struct object *alloc) {
   sa_assert_check(alloc);
-  lock_acquire(&frame_lock);
+  struct frame_held held = frame_lock_acquire();
   if (!alloc_charge_frames(alloc, count)) {
-    lock_release(&frame_lock);
+    frame_lock_release(&held);
     return false;
   }
   u64 got = 0;
   for (; got < count; got++) {
     paddr_t frame;
-    if (!take_run(alloc, 1, &frame)) {
+    if (!take_run(&held, alloc, 1, &frame)) {
       break;
     }
     frame_owner_stamp(frame, 1, alloc);
@@ -532,13 +562,14 @@ bool frame_alloc(paddr_t *frames, u64 count, struct object *alloc) {
   if (got < count) {
     alloc_credit_frames(alloc, count - got);
   }
-  lock_release(&frame_lock);
   if (got == count) {
+    frame_lock_release(&held);
     return true;
   }
   for (u64 i = 0; i < got; i++) {
-    set_frame(frames[i], false, true);
+    frame_free_crediting(&held, frames[i]);
   }
+  frame_lock_release(&held);
   kprintf("frame_alloc: %lu frames wanted (free=%lu/%lu)\n", count,
           frame_count_free(), (u64)num_frame_words * 64);
   return false;
@@ -547,21 +578,21 @@ bool frame_alloc(paddr_t *frames, u64 count, struct object *alloc) {
 bool frame_alloc_contiguous(u64 count, struct object *alloc, paddr_t *out) {
   sa_assert_check(0 != count);
   sa_assert_check(alloc);
-  lock_acquire(&frame_lock);
+  struct frame_held held = frame_lock_acquire();
   if (!alloc_charge_frames(alloc, count)) {
-    lock_release(&frame_lock);
+    frame_lock_release(&held);
     return false;
   }
   bool reserved = reserve_holds(alloc);
-  u64 held = reserved ? alloc->as.allocator.reserve_frames : 0;
+  u64 reserve_frames = reserved ? alloc->as.allocator.reserve_frames : 0;
   paddr_t run;
-  if (!take_run(alloc, count, &run)) {
+  if (!take_run(&held, alloc, count, &run)) {
     alloc_credit_frames(alloc, count);
-    lock_release(&frame_lock);
+    frame_lock_release(&held);
     if (reserved) {
       kprintf("frame_alloc_contiguous: no run of %lu frames in a reserve of "
               "%lu\n",
-              count, held);
+              count, reserve_frames);
     } else {
       kprintf("frame_alloc_contiguous: no run of %lu frames (free=%lu/%lu)\n",
               count, frame_count_free(), (u64)num_frame_words * 64);
@@ -569,7 +600,7 @@ bool frame_alloc_contiguous(u64 count, struct object *alloc, paddr_t *out) {
     return false;
   }
   frame_owner_stamp(run, count, alloc);
-  lock_release(&frame_lock);
+  frame_lock_release(&held);
   *out = run;
   return true;
 }
@@ -592,10 +623,10 @@ bool frame_reserve_acquire(struct object *reserve, struct object *parent,
   if (!bits) {
     return false;
   }
-  lock_acquire(&frame_lock);
+  struct frame_held held = frame_lock_acquire();
   paddr_t base;
-  if (!take_run(parent, frames, &base)) {
-    lock_release(&frame_lock);
+  if (!take_run(&held, parent, frames, &base)) {
+    frame_lock_release(&held);
     kfree(bits);
     kprintf("reserve: no contiguous run of %lu frames (free=%lu)\n", frames,
             frame_count_free());
@@ -604,15 +635,15 @@ bool frame_reserve_acquire(struct object *reserve, struct object *parent,
   reserve->as.allocator.reserve_base = base;
   reserve->as.allocator.reserve_bits = bits;
   reserve->as.allocator.reserve_frames = frames;
-  lock_release(&frame_lock);
+  frame_lock_release(&held);
   return true;
 }
 
 u64 *frame_reserve_release(struct object *reserve, struct object *parent) {
-  lock_acquire(&frame_lock);
+  struct frame_held held = frame_lock_acquire();
   u64 *bits = reserve->as.allocator.reserve_bits;
   if (!bits) {
-    lock_release(&frame_lock);
+    frame_lock_release(&held);
     return NULL;
   }
   paddr_t base = reserve->as.allocator.reserve_base;
@@ -631,24 +662,32 @@ u64 *frame_reserve_release(struct object *reserve, struct object *parent) {
     if (to_parent) {
       reserve_give(parent, frame);
     } else {
-      set_frame(frame, false, false);
+      frames_mark_free(&held, frame, 1);
     }
   }
   reserve->as.allocator.reserve_base = 0;
   reserve->as.allocator.reserve_bits = NULL;
   reserve->as.allocator.reserve_frames = 0;
-  lock_release(&frame_lock);
+  frame_lock_release(&held);
   return bits;
 }
 
-static void set_frame_region(paddr_t start, paddr_t end, bool value) {
-  paddr_t first = start & ~(paddr_t)(PAGE_SIZE - 1);
-  set_frames(first, (align_up_int(end, PAGE_SIZE) - first) / PAGE_SIZE, value,
-             true);
+static u64 region_frames(paddr_t first, paddr_t end) {
+  return (align_up_int(end, PAGE_SIZE) - first) / PAGE_SIZE;
 }
 
 void frame_mark_used(paddr_t start, paddr_t end) {
-  set_frame_region(start, end, true);
+  paddr_t first = start & ~(paddr_t)(PAGE_SIZE - 1);
+  struct frame_held held = frame_lock_acquire();
+  frames_mark_used(&held, first, region_frames(first, end));
+  frame_lock_release(&held);
+}
+
+static void frame_mark_free(paddr_t start, paddr_t end) {
+  paddr_t first = start & ~(paddr_t)(PAGE_SIZE - 1);
+  struct frame_held held = frame_lock_acquire();
+  frames_mark_free(&held, first, region_frames(first, end));
+  frame_lock_release(&held);
 }
 
 // Frees every available page in [from, to) and returns where available
@@ -689,7 +728,7 @@ static u64 free_available_ram(struct multiboot_tag *tags, u64 from, u64 to) {
       if (start >= end) {
         continue;
       }
-      set_frame_region(start, end, false);
+      frame_mark_free(start, end);
       real_total_frames += (end - start) / PAGE_SIZE;
       if (end / PAGE_SIZE > available_frame_limit) {
         available_frame_limit = end / PAGE_SIZE;
@@ -753,8 +792,7 @@ static void reserve_modules(struct multiboot_tag *tags) {
                                       ((tag->size + 7) & ~7u))) {
     if (tag->type == MULTIBOOT_TAG_TYPE_MODULE) {
       struct multiboot_tag_module *module = (struct multiboot_tag_module *)tag;
-
-      set_frame_region(module->mod_start, module->mod_end, true);
+      frame_mark_used(module->mod_start, module->mod_end);
     }
   }
 }
@@ -770,14 +808,14 @@ static void frames_grow(struct multiboot_tag *tags, u64 ram_end) {
             (unsigned long)words);
     return;
   }
-  lock_acquire(&frame_lock);
+  struct frame_held held = frame_lock_acquire();
   memcpy(grown, frame_bitmap, num_frame_words * sizeof(u64));
   memset(grown + num_frame_words, 0xFF,
          (words - num_frame_words) * sizeof(u64));
   u64 old_end = (u64)num_frame_words * 64 * PAGE_SIZE;
   frame_bitmap = grown;
   num_frame_words = words;
-  lock_release(&frame_lock);
+  frame_lock_release(&held);
 
   free_available_ram(tags, old_end, words * 64 * PAGE_SIZE);
   reserve_modules(tags);
@@ -836,8 +874,8 @@ void frame_init(struct multiboot_tag *tags) {
 void frame_init_tables(void) {
   frames_grow(boot_tags, boot_ram_end);
   frame_owner_init();
-  // Seeded once every boot reservation is in the bitmap, after which
-  // set_frames() keeps it.
+  // Seeded once every boot reservation is in the bitmap, after which every
+  // bitmap change keeps it.
   frames_free = count_free_frames();
   kprintf("start num_free_frames: %lu\n", frames_free);
 }
