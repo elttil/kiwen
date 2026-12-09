@@ -116,8 +116,15 @@ static struct mp_config_table *mp_map_config(paddr_t physical) {
     return NULL;
   }
   h = mmu_map_frames(physical, (physical & 0xFFF) + length, MMU_FLAG_PRESENT);
-  if (!h || 0 != memcmp(h->signature, "PCMP", 4) ||
-      !acpi_checksum((u8 *)h, length)) {
+  if (!h) {
+    return NULL;
+  }
+  if (0 != memcmp(h->signature, "PCMP", 4)) {
+    mmu_unmap_frames(h, length, false);
+    return NULL;
+  }
+  if (!acpi_checksum((u8 *)h, length)) {
+    mmu_unmap_frames(h, length, false);
     return NULL;
   }
   return h;
