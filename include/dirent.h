@@ -22,13 +22,12 @@ _Static_assert(272 == sizeof(struct dirent), "struct dirent is ABI");
 #endif
 
 typedef struct __dir {
-  int fd;
+  int od;
   u64 cookie; // what the server resumes from
   u8 *batch;  // records fetched and not yet returned, from batch_pos
   size_t batch_used;
   size_t batch_pos;
-  struct dirent internal_dirent; // fixed-size, so no more malloc/
-                                  // realloc dance to grow into
+  struct dirent internal_dirent;
   bool server_done;
   char *mounts; // mount_count names, MOUNT_PREFIX_MAX bytes apart
   u32 mount_count;
@@ -37,7 +36,7 @@ typedef struct __dir {
 } DIR;
 
 DIR *opendir(const char *dirname);
-DIR *fdopendir(int fd);
+DIR *fdopendir(int od);
 int closedir(DIR *dir);
 void rewinddir(DIR *dir);
 struct dirent *readdir(DIR *dir);

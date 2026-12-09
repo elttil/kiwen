@@ -64,8 +64,8 @@ DIR *opendir(const char *dirname) {
     return NULL;
   }
   collect_mounts(rc, dirname);
-  rc->fd = open(dirname, O_RDONLY, 0);
-  if (-1 == rc->fd) {
+  rc->od = open(dirname, O_RDONLY, 0);
+  if (-1 == rc->od) {
     if (ENOENT != errno || 0 == rc->mount_count) {
       free(rc->mounts);
       free(rc);
@@ -75,7 +75,7 @@ DIR *opendir(const char *dirname) {
     return rc;
   }
   struct stat st;
-  if (ERROR_SUCCESS == fs_stat_once(rc->fd, &st) && !S_ISDIR(st.st_mode)) {
+  if (ERROR_SUCCESS == fs_stat_once(rc->od, &st) && !S_ISDIR(st.st_mode)) {
     closedir(rc);
     errno = ENOTDIR;
     return NULL;

@@ -16,7 +16,7 @@ static bool fetch_batch(DIR *dir) {
   }
   dir->batch_used = 0;
   dir->batch_pos = 0;
-  err_t err = fs_getdents_once(dir->fd, dir->cookie, dir->batch, DIR_BATCH_SIZE,
+  err_t err = fs_getdents_once(dir->od, dir->cookie, dir->batch, DIR_BATCH_SIZE,
                                &dir->batch_used);
   // POSIX: the end of the directory leaves errno untouched.
   if (ERROR_END_OF_DIRECTORY == err) {

@@ -3,12 +3,12 @@
 #include <dirent.h>
 #include <stdlib.h>
 
-// Takes ownership of `fd`: closedir() closes it.
-DIR *fdopendir(int fd) {
+// Takes ownership of `od`: closedir() closes it.
+DIR *fdopendir(int od) {
   DIR *rc = calloc(1, sizeof(DIR));
   if (!rc) {
     return NULL;
   }
-  rc->fd = fd;
+  rc->od = od;
   return rc;
 }
