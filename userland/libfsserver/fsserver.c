@@ -253,12 +253,16 @@ static struct fs_server_buffer g_buffers[FS_SERVER_MAX_BUFFERS];
 
 static size_t g_transfer_max = FS_DATA_MAX;
 
-void fs_server_set_transfer_max(size_t max) { g_transfer_max = max; }
+void fs_server_set_transfer_max(size_t max) {
+  g_transfer_max = max;
+}
 
 // Bit n set: FS_OP n's output pointer arrives NULL.
 static u64 g_own_output;
 
-void fs_server_set_own_output(i32 op) { g_own_output |= (u64)1 << op; }
+void fs_server_set_own_output(i32 op) {
+  g_own_output |= (u64)1 << op;
+}
 
 // A buffer a request is received into. A WRITE or CTL holds its own until
 // answered, since its input lies there.
@@ -538,8 +542,9 @@ static void cursor_end(struct fs_server_request *r, bool delivered,
       }
     }
   }
+  // r->offset, not the position sent: an O_APPEND write lands at the end.
   if (delivered && ERROR_SUCCESS == status) {
-    conn->position += length;
+    conn->position = r->offset + length;
   }
 }
 
@@ -558,9 +563,13 @@ bool fs_server_watch_od(int od, void (*on_ready)(int od)) {
                            KEVENT_CAN_READ, NULL, O_RDWR, NULL, 0);
 }
 
-void fs_server_unwatch_od(int od) { remove_entry(od); }
+void fs_server_unwatch_od(int od) {
+  remove_entry(od);
+}
 
-void fs_server_remove_client(int od) { remove_entry(od); }
+void fs_server_remove_client(int od) {
+  remove_entry(od);
+}
 
 bool fs_server_add_client(int od) {
   return NULL != add_entry(od, FS_SERVER_ENTRY_CLIENT, NULL, KEVENT_CAN_READ,
@@ -583,7 +592,9 @@ void *fs_server_current_ctx(int *out_type) {
   return g_current_ctx;
 }
 
-int fs_server_current_oflags(void) { return g_current_oflags; }
+int fs_server_current_oflags(void) {
+  return g_current_oflags;
+}
 
 bool fs_server_add_client_under(int od, const char *scope, int oflags) {
   char stored[FS_PATH_MAX];
@@ -656,6 +667,28 @@ static void register_new_conn(int od, int oflags) {
             NULL, 0);
 }
 
+// A SEEK_END's answer, from the size its stat op put in r->stat.
+static err_t seek_end(struct fs_server_request *r, err_t status,
+                      u64 *out_position) {
+  i64 target;
+  if (ERROR_SUCCESS != status) {
+    return status;
+  }
+  if (__builtin_add_overflow((i64)r->stat.st_size, (i64)r->offset, &target)) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  if (target < 0) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  // Closed meanwhile, its slot possibly taken by another connection.
+  if (!r->conn->in_use || r->conn->od != r->connection) {
+    return ERROR_INVALID_OD;
+  }
+  r->conn->position = (u64)target;
+  *out_position = (u64)target;
+  return ERROR_SUCCESS;
+}
+
 // The bytes of an answer at `from`, at most `max`, into the reply. `from` is
 // already there when the op wrote into g_reply during its call.
 static size_t reply_data(const struct fs_server_request *r,
@@ -709,6 +742,12 @@ bool fs_server_complete(struct fs_server_request *r, err_t status) {
       memcpy(reply->data, &r->stat, sizeof(r->stat));
       data_len = sizeof(r->stat);
       reply->length = sizeof(r->stat);
+    }
+    break;
+  case FS_OP_SEEK:
+    reply->length = length;
+    if (r->seek_end) {
+      reply->status = seek_end(r, status, &reply->length);
     }
     break;
   case FS_OP_CTL:
@@ -888,27 +927,6 @@ bool fs_dirents_put(struct fs_dirents *out, u64 d_off, u32 ino,
 
 static const struct fs_server_ops *g_ops;
 
-// ops->stat for libfsserver's own use. The op must answer during its call.
-static err_t stat_now(struct fs_server_entry *conn, struct stat *out) {
-  struct fs_server_request r = {
-      .connection = conn->od,
-      .offered = -1,
-      .handoff = -1,
-      .server = -1,
-      .op = FS_OP_STAT,
-      .reply_od = -1,
-      .conn = conn,
-  };
-  err_t e = g_ops->stat(&r);
-  if (ERROR_COMPLETES_LATER == e) {
-    LOG("ops->stat answered after its call; SEEK_END and O_APPEND need it "
-        "during\n");
-    abort();
-  }
-  *out = r.stat;
-  return e;
-}
-
 static bool op_takes_od(i32 op) {
   switch (op) {
   case FS_OP_OPEN:
@@ -979,6 +997,7 @@ static void run_read(struct fs_server_request *r, struct fs_request *req) {
     fs_server_complete(r, ERROR_OD_HAS_NO_LSEEK);
     return;
   }
+  r->flags = r->conn->oflags;
   if (!g_ops->read) {
     fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
     return;
@@ -1019,19 +1038,7 @@ static void run_write(struct fs_server_request *r, struct fs_request *req) {
     fs_server_complete(r, ERROR_OD_HAS_NO_LSEEK);
     return;
   }
-  // Atomic only while the size is not changed before the write lands:
-  // nothing else is dispatched between reading it and calling ops->write.
-  if (conn->oflags & O_APPEND) {
-    if (g_ops->stat) {
-      struct stat st;
-      if (ERROR_SUCCESS == stat_now(conn, &st)) {
-        r->offset = (u64)st.st_size;
-      }
-    }
-  }
-  if (r->at_cursor) {
-    conn->position = r->offset;
-  }
+  r->flags = conn->oflags;
   if (!g_ops->write) {
     fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
     return;
@@ -1303,17 +1310,15 @@ static void handle_seek(struct fs_server_request *r, struct fs_request *req) {
   } else if (SEEK_CUR == whence) {
     base = (i64)r->conn->position;
   } else if (SEEK_END == whence) {
-    struct stat st;
+    // Moved by fs_server_complete() once the stat op has the size.
     if (!g_ops->stat) {
       fs_server_complete(r, ERROR_OD_HAS_NO_LSEEK);
       return;
     }
-    err_t e = stat_now(r->conn, &st);
-    if (ERROR_SUCCESS != e) {
-      fs_server_complete(r, e);
-      return;
-    }
-    base = (i64)st.st_size;
+    r->seek_end = true;
+    r->offset = req->offset;
+    op_returned(r, g_ops->stat(r));
+    return;
   } else {
     fs_server_complete(r, ERROR_INVALID_WHENCE);
     return;

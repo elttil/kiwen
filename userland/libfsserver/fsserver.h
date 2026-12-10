@@ -37,14 +37,16 @@ struct fs_server_request {
   char path[FS_PATH_MAX];
   // RENAME: where `path` goes, resolved as `path` is.
   char to[FS_PATH_MAX];
-  // OPEN: O_* flags, masked by the connection's own. MKDIR: the mode.
+  // OPEN: O_* flags, masked by the connection's own. READ, WRITE: the
+  // connection's O_* flags. MKDIR: the mode.
   int flags;
   // OPEN: the reader end of a connection the client created and offered, -1
   // for none. The op takes it by setting this to -1; an offer still here at
   // completion is closed.
   int offered;
-  // READ, WRITE: the byte offset. GETDENT: the cookie, 0 for the first entry.
-  // TRUNCATE: the new length.
+  // READ, WRITE: the byte offset. A write with O_APPEND in `flags` goes at
+  // the end of the file instead, and the op sets this to where it went.
+  // GETDENT: the cookie, 0 for the first entry. TRUNCATE: the new length.
   u64 offset;
 
   // READ, GETDENT: where the answer goes, at most `count` bytes. Valid only
@@ -88,6 +90,8 @@ struct fs_server_request {
   // WRITE, CTL: the received request the input lies in, held until answered.
   struct fs_server_receive *input;
   u64 handle;
+  // FS_OP_SEEK from the end: the stat op is asked, with `offset` the distance.
+  bool seek_end;
   struct fs_server_request *next_free;
 };
 
@@ -126,8 +130,8 @@ struct fs_server_ops {
   // turns success with no entries into ERROR_END_OF_DIRECTORY.
   err_t (*getdent)(struct fs_server_request *r);
 
-  // Never ERROR_COMPLETES_LATER: libfsserver also calls it for SEEK_END and
-  // O_APPEND, and cannot wait for those.
+  // Puts the answer in r->stat. Also asked for a SEEK_END, with r->op
+  // FS_OP_SEEK.
   err_t (*stat)(struct fs_server_request *r);
 
   // FS_OP_SYNC: must not answer until everything already acknowledged is on
