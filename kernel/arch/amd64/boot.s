@@ -204,7 +204,7 @@ tmp_jump:
 	mov rax, Realm64
 	jmp rax
 
-section .bootstrap_stack write nobits
+section .bootstrap_stack write nobits align=16
 stack_bottom:
 resb 16384 ; 16 KiB
 stack_top:
