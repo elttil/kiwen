@@ -485,7 +485,7 @@ static int handoff(u64 limit, bool drop) {
   return code;
 }
 
-TEST(fork_cow_writer_pays_for_what_it_writes) {
+TEST_CASE(fork_cow_writer_pays_for_what_it_writes, 0, TEST_SERIAL) {
   CHECK_EQ(handoff(HANDOFF_PAGES * 2, false), MEM_NO_FAULT);
   CHECK_EQ(handoff(HANDOFF_PAGES / 4, false), MEM_FAULTED);
   // Sole holder: no copy, but the frames' charge still moves to B.

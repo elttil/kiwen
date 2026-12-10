@@ -143,10 +143,12 @@ TEST(exec_missing_path) {
 }
 
 TEST(exec_non_elf_files) {
-  char script[96];
+  char script[96], shebang[96];
   scratch_path(script, sizeof(script), "script.sh");
+  scratch_path(shebang, sizeof(shebang), "shebang.sh");
   REQUIRE(write_file(script, "echo hi\n", 8));
-  const char *const scripts[] = {script, "/init.sh"};
+  REQUIRE(write_file(shebang, "#!/bin/sh\necho hi\n", 18));
+  const char *const scripts[] = {script, shebang};
   for (size_t i = 0; i < 2; i++) {
     char *argv[] = {(char *)scripts[i], NULL};
     errno = 0;
@@ -155,6 +157,7 @@ TEST(exec_non_elf_files) {
               strerror(errno), errno);
   }
   CHECK_POSIX(unlink(script));
+  CHECK_POSIX(unlink(shebang));
 }
 
 #define E_TYPE 16
@@ -368,17 +371,18 @@ TEST(exec_truncated_and_empty_files) {
 }
 
 TEST(exec_child_inherits_the_mount_table) {
-  size_t length = 0;
-  char *want = read_file("/init.sh", &length);
-  REQUIRE(want);
-  char *argv[] = {"/bin/cat", "/init.sh", NULL};
+  static const char want[] = "read through the inherited mount table\n";
+  char path[96];
+  scratch_path(path, sizeof(path), "inherited.txt");
+  REQUIRE(write_file(path, want, sizeof(want) - 1));
+  char *argv[] = {"/bin/cat", path, NULL};
   struct capture c;
   REQUIRE(capture_exec(argv, &c));
   CHECK_EQ(c.code, 0);
-  CHECK_EQ(c.length, length);
-  CHECK(0 == strcmp(c.data, want));
+  CHECK_EQ(c.length, sizeof(want) - 1);
+  CHECK_STR_EQ(c.data, want);
   capture_free(&c);
-  free(want);
+  CHECK_POSIX(unlink(path));
 }
 
 // --- environment, through this binary exec'd as its own helper ---

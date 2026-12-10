@@ -265,6 +265,15 @@ static void stamp_fill(uint8_t *buf, uint32_t block, uint32_t version) {
   pattern_fill(buf, EVICT_BLOCK, salt, 0);
 }
 
+static void stamp_write(int fd, const uint8_t *buf, uint32_t block) {
+  ssize_t n = pwrite(fd, buf, EVICT_BLOCK, (off_t)block * EVICT_BLOCK);
+  if (EVICT_BLOCK != n) {
+    CHECK_MSG(false, "pwrite of block %u: %zd, %s (errno %d)", block, n,
+              strerror(errno), errno);
+    test_abort();
+  }
+}
+
 // Rewrites a set of blocks round and round, reading back the block written
 // `lag` steps ago: across the sweep of lags that is one still cached, one
 // being written back, and one long since on disk.
@@ -278,8 +287,7 @@ TEST_CASE(overwrites_survive_cache_eviction, 240000, 0) {
   REQUIRE(-1 != fd);
   for (uint32_t b = 0; b < EVICT_SET; b++) {
     stamp_fill(buf, b, 0);
-    REQUIRE_EQ(pwrite(fd, buf, EVICT_BLOCK, (off_t)b * EVICT_BLOCK),
-               EVICT_BLOCK);
+    stamp_write(fd, buf, b);
   }
 
   uint32_t passes = (uint32_t)test_scale(24);
@@ -289,8 +297,7 @@ TEST_CASE(overwrites_survive_cache_eviction, 240000, 0) {
     for (uint32_t b = 0; b < EVICT_SET && 0 == test_failures(); b++) {
       version[b] = next++;
       stamp_fill(buf, b, version[b]);
-      REQUIRE_EQ(pwrite(fd, buf, EVICT_BLOCK, (off_t)b * EVICT_BLOCK),
-                 EVICT_BLOCK);
+      stamp_write(fd, buf, b);
       uint32_t r = (b + EVICT_SET - lag) % EVICT_SET;
       REQUIRE_EQ(pread(fd, buf, EVICT_BLOCK, (off_t)r * EVICT_BLOCK),
                  EVICT_BLOCK);

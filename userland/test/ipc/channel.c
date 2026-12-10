@@ -614,6 +614,87 @@ TEST(cross_process_ping_pong) {
   close_echo(&d, child);
 }
 
+struct call_loop {
+  int r;
+  int w;
+  u64 calls;
+};
+
+static int reply_server(void *arg) {
+  struct call_loop *c = arg;
+  close(c->w);
+  for (;;) {
+    u64 seq = 0;
+    u64 count = 0;
+    int reply = -1;
+    err_t e = sa_ipc_recv(c->r, &seq, sizeof(seq), NULL, &reply, 1, &count,
+                          TIMEOUT_IPC_FOREVER);
+    if (ERROR_IPC_CHANNEL_CLOSED == e) {
+      return 0;
+    }
+    if (ERROR_SUCCESS != e) {
+      test_note("server recv: %s (%d)", error_name(e), e);
+      return 1;
+    }
+    if (1 != count) {
+      test_note("server recv: %llu ods", (unsigned long long)count);
+      return 1;
+    }
+    e = sa_ipc_send(reply, &seq, sizeof(seq), NULL, 0, NULL, 0);
+    if (ERROR_SUCCESS != e) {
+      test_note("server reply %llu: %s (%d)", (unsigned long long)seq,
+                error_name(e), e);
+      return 2;
+    }
+    close(reply);
+  }
+}
+
+static int reply_client(void *arg) {
+  struct call_loop *c = arg;
+  close(c->r);
+  for (u64 i = 0; i < c->calls; i++) {
+    int reply;
+    err_t e = sa_ipc_call(c->w, &i, sizeof(i), NULL, 0, &reply,
+                          TIMEOUT_IPC_FOREVER);
+    if (ERROR_SUCCESS != e) {
+      test_note("call %llu: %s (%d)", (unsigned long long)i, error_name(e), e);
+      return 1;
+    }
+    u64 got = ~0ull;
+    e = sa_ipc_recv(reply, &got, sizeof(got), NULL, NULL, 0, NULL,
+                    TIMEOUT_IPC_FOREVER);
+    close(reply);
+    if (ERROR_SUCCESS != e) {
+      test_note("reply to call %llu: %s (%d)", (unsigned long long)i,
+                error_name(e), e);
+      return 3;
+    }
+    if (got != i) {
+      test_note("reply to call %llu carries %llu", (unsigned long long)i,
+                (unsigned long long)got);
+      return 4;
+    }
+  }
+  return 0;
+}
+
+// The server sends before it closes, so every reply must arrive. A lost one
+// is rare enough that far fewer calls stop finding it.
+TEST_CASE(call_reply_sent_before_close_arrives, 180000,
+          TEST_SERIAL | TEST_NO_STRESS) {
+  struct call_loop c = {.calls = 2000000};
+  REQUIRE_OK(sa_channel(&c.r, &c.w));
+  int server = test_spawn(reply_server, &c);
+  int a = test_spawn(reply_client, &c);
+  int b = test_spawn(reply_client, &c);
+  close(c.r);
+  close(c.w);
+  CHECK_EQ(test_wait(a, 180000), 0);
+  CHECK_EQ(test_wait(b, 180000), 0);
+  CHECK_EQ(test_wait(server, 10000), 0);
+}
+
 TEST(dup_writer_keeps_send_order) {
   int r, w, w2;
   REQUIRE_OK(sa_channel(&r, &w));

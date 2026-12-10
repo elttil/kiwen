@@ -80,6 +80,8 @@ TEST(usage_self_handle_has_every_right) {
 
 TEST(usage_snapshot_of_self) {
   burn_cpu_ms(20);
+  // cpu_us is charged when the core switches away; the sleep makes it switch.
+  msleep(1);
   int self;
   REQUIRE_OK(sa_process_self(&self));
   u64 total = 0;
@@ -305,11 +307,18 @@ TEST(usage_states_follow_the_child) {
   }
   close(r);
   REQUIRE(ready_wait(&ready, 5000));
-  msleep(50);
   struct usage_process record;
   u64 total = 0;
-  CHECK_OK(sa_process_snapshot(child, &record, 1, &total));
-  CHECK_EQ(record.state, USAGE_STATE_WAITING);
+  bool waiting = false;
+  for (int i = 0; i < 500 && !waiting; i++) {
+    CHECK_OK(sa_process_snapshot(child, &record, 1, &total));
+    waiting = USAGE_STATE_WAITING == record.state;
+    if (!waiting) {
+      msleep(5);
+    }
+  }
+  CHECK_MSG(waiting, "child blocked in recv is in state %u",
+            (unsigned)record.state);
   close(w);
   bool dead = false;
   for (int i = 0; i < 500 && !dead; i++) {

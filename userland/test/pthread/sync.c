@@ -146,8 +146,10 @@ TEST(cond_wait_signal_handoff) {
   u64 ms = (test_now_ns() - start) / 1000000;
   test_metric("handoff_ms", (int64_t)ms);
   CHECK_EQ(consumed, queue_rounds);
-  CHECK_MSG(ms < 4000, "%llu round trips took %llu ms",
-            (unsigned long long)queue_rounds, (unsigned long long)ms);
+  if (!test_stressing()) {
+    CHECK_MSG(ms < 4000, "%llu round trips took %llu ms",
+              (unsigned long long)queue_rounds, (unsigned long long)ms);
+  }
 }
 
 static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;

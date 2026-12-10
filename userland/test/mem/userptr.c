@@ -624,8 +624,11 @@ static void setup(struct uctx *x, bool threaded) {
   *(struct timespec *)(x->scratch + 0x500) =
       (struct timespec){.tv_nsec = 1000000};
   x->thread_ran = (volatile u32 *)(x->scratch + PAGE);
-  x->hole = mem_free_range(PAGE);
-  char *pair = mem_map(2 * PAGE);
+  // Mapped pages on both sides, so a child's thread stack cannot land there.
+  char *fenced = mem_map(3 * PAGE);
+  REQUIRE_OK(sa_munmap(fenced + PAGE, PAGE));
+  x->hole = fenced + PAGE;
+  char *pair = mem_map(3 * PAGE);
   memset(pair, 0xa5, PAGE);
   REQUIRE_OK(sa_munmap(pair + PAGE, PAGE));
   x->straddle_end = pair + PAGE;

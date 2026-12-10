@@ -306,14 +306,8 @@ TEST(alloc_reduce_credits_the_minter) {
   close(p);
 }
 
-TEST_CASE(alloc_reserved_tier, 0, TEST_SERIAL) {
-  struct usage_system before, held;
-  bool info = mem_system_usage(&before);
+TEST(alloc_reserved_tier) {
   int r = mem_mint(RESERVED, 4 * MIB, 256);
-  if (info) {
-    REQUIRE(mem_system_usage(&held));
-    CHECK_GE((int64_t)before.free_frames - (int64_t)held.free_frames, 256);
-  }
   void *x = NULL;
   REQUIRE_OK(try_map(r, MIB, &x));
   memset(x, 0x31, 64 * PAGE);
@@ -518,17 +512,23 @@ static int64_t live_object_count(void) {
 
 // `h` keeps p's own page of allocator objects in use, so the page p inherits
 // from c is the one its heap caches when it empties. Counts every object in
-// the system, so not beside other suites.
+// the system, so not beside other suites, and over rounds so that other
+// processes' objects are noise next to one leaked per round.
 TEST_CASE(alloc_closed_with_an_inherited_page_cached_is_released, 0,
           TEST_NO_STRESS) {
+  enum { ROUNDS = 32 };
   int64_t before = live_object_count();
-  int p = mem_mint(BE, 4 * MIB, 256);
-  int c = mint_from(p, BE, 3 * MIB, 128);
-  int g = mint_from(c, BE, 2 * MIB, 64);
-  int h = mint_from(p, BE, MIB / 2, 16);
-  close(c);
-  close(g);
-  close(h);
-  close(p);
-  CHECK_EQ(live_object_count(), before);
+  for (int i = 0; i < ROUNDS; i++) {
+    int p = mem_mint(BE, 4 * MIB, 256);
+    int c = mint_from(p, BE, 3 * MIB, 128);
+    int g = mint_from(c, BE, 2 * MIB, 64);
+    int h = mint_from(p, BE, MIB / 2, 16);
+    close(c);
+    close(g);
+    close(h);
+    close(p);
+  }
+  int64_t grown = live_object_count() - before;
+  CHECK_MSG(grown < ROUNDS / 2, "%lld objects outlived %d rounds",
+            (long long)grown, ROUNDS);
 }

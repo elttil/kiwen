@@ -91,7 +91,7 @@ TEST(socket_refuses_what_netd_does_not_speak) {
 TEST(socket_calls_need_a_socket) {
   int s = REQUIRE_POSIX(new_socket(SOCK_STREAM));
   close(s);
-  int file = REQUIRE_POSIX(open("/init.sh", O_RDONLY));
+  int file = REQUIRE_POSIX(open("/bin/true", O_RDONLY));
   CHECK_ERRNO(bind_to(file, 0, 0), ENOTSOCK);
   CHECK_ERRNO(listen(file, 1), ENOTSOCK);
   close(file);
@@ -196,7 +196,14 @@ TEST_CASE(tcp_nonblocking_set_by_fcntl_reaches_connect, 10000, 0) {
   CHECK_POSIX(setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)));
   CHECK_POSIX(fcntl(s, F_SETFL, O_NONBLOCK));
   CHECK_ERRNO(connect_to(s, GATEWAY, 1), EINPROGRESS);
-  CHECK_ERRNO(connect_to(s, GATEWAY, 1), EALREADY);
+  // The refusal can arrive before the second call, which then reports it.
+  CHECK_EQ(connect_to(s, GATEWAY, 1), -1);
+  if (ECONNREFUSED == errno) {
+    CHECK_EQ(socket_error(s), 0);
+    close(s);
+    return;
+  }
+  CHECK_EQ(errno, EALREADY);
   struct pollfd p = {.fd = s, .events = POLLOUT};
   REQUIRE_EQ(poll(&p, 1, 8000), 1);
   CHECK_EQ(socket_error(s), ECONNREFUSED);

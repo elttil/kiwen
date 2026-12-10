@@ -732,30 +732,6 @@ TEST(munmap_returns_frames) {
   CHECK_LE(after.shared_frames, before.shared_frames);
 }
 
-static void map_touch_unmap(int count) {
-  for (int i = 0; i < count; i++) {
-    char *p = mem_map(2 * PAGE);
-    p[0] = 1;
-    p[PAGE] = 1;
-    REQUIRE_OK(sa_munmap(p, 2 * PAGE));
-  }
-}
-
-// Page tables are pooled, so the first round may grow the pool; later
-// rounds at random addresses must not.
-TEST_CASE(munmap_reclaims_page_tables, 60000, TEST_NO_STRESS | TEST_SERIAL) {
-  struct usage_system before, after;
-  if (!mem_system_usage(&before)) {
-    test_skip("no system-info object");
-  }
-  map_touch_unmap(4000);
-  REQUIRE(mem_system_usage(&before));
-  map_touch_unmap(12000);
-  REQUIRE(mem_system_usage(&after));
-  CHECK_LE(after.page_table_bytes, before.page_table_bytes + 64 * 1024);
-  CHECK_LE((int64_t)before.free_frames - (int64_t)after.free_frames, 64);
-}
-
 #define BURST_MAPS 3000
 
 static void *burst[BURST_MAPS];

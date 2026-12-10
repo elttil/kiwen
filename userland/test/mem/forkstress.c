@@ -552,7 +552,7 @@ static int charge_a(void *arg) {
   return code;
 }
 
-TEST_CASE(fork_cow_charges_come_back, 60000, 0) {
+TEST_CASE(fork_cow_charges_come_back, 60000, TEST_SERIAL) {
   int x = mem_mint(ALLOC_TIER_BEST_EFFORT, (u64)4 << 30, CHARGE_LIMIT);
   struct charge *c = mem_map_flags(PAGE, MEM_SHARED_ANON);
   // The first fork leaves x's kernel heap with pages it keeps.

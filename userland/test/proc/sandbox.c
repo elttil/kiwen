@@ -62,20 +62,22 @@ TEST_CASE(sandbox_bind_confines_the_child, 20000, 0) {
   CHECK_STR_EQ(c.data, "inside\n");
   capture_free(&c);
 
-  size_t length = 0;
-  char *outside = read_file("/init.sh", &length);
-  REQUIRE(outside);
-  static const char *const escapes[] = {"/init.sh", "/../init.sh",
-                                        "../init.sh", "/../../init.sh",
-                                        "/./../init.sh"};
+  static const char outside[] = "outside the sandbox\n";
+  char outside_path[96];
+  scratch_path(outside_path, sizeof(outside_path), "outside.txt");
+  REQUIRE(write_file(outside_path, outside, sizeof(outside) - 1));
+  static const char *const escapes[] = {"/", "/../", "../", "/../../",
+                                        "/./../"};
   for (size_t i = 0; i < sizeof(escapes) / sizeof(escapes[0]); i++) {
-    int code = confined_cat(dir, escapes[i], &c);
-    CHECK_MSG(0 != code, "cat %s inside the sandbox exited 0", escapes[i]);
+    char escape[160];
+    snprintf(escape, sizeof(escape), "%s%s", escapes[i], outside_path + 1);
+    int code = confined_cat(dir, escape, &c);
+    CHECK_MSG(0 != code, "cat %s inside the sandbox exited 0", escape);
     CHECK_MSG(NULL == strstr(c.data, outside), "cat %s read the file outside",
-              escapes[i]);
+              escape);
     capture_free(&c);
   }
-  free(outside);
+  CHECK_POSIX(unlink(outside_path));
   CHECK_POSIX(unlink(inside));
   CHECK_POSIX(rmdir(dir));
 }
