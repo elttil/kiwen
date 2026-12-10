@@ -3,7 +3,6 @@ include ../../meta/make_env
 CFLAGS+=-I../../sysroot/usr/include/ -I../libzap/
 LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/
 
-# Kept separate from userland/httpd so the two can be benchmarked side by side.
 OBJ=newhttpd.o zap.o
 
 newhttpd: $(OBJ)
@@ -18,6 +17,8 @@ zap.o: ../libzap/libzap.c
 install:
 	mkdir -p $(INSTALL_DIR)
 	cp newhttpd $(INSTALL_DIR)/
+	mkdir -p $(SERVICES_DIR)/generic/newhttpd
+	cp unit $(SERVICES_DIR)/generic/newhttpd/
 
 clean:
 	rm -f newhttpd $(OBJ)

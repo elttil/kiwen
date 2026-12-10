@@ -14,6 +14,8 @@ httpd: $(OBJ)
 install:
 	mkdir -p $(INSTALL_DIR)
 	cp httpd $(INSTALL_DIR)/
+	mkdir -p $(SERVICES_DIR)/generic/httpd
+	cp unit $(SERVICES_DIR)/generic/httpd/
 
 clean:
 	rm -f httpd $(OBJ)

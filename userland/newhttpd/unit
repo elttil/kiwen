@@ -1,0 +1,4 @@
+exec     = /bin/newhttpd -p 8080
+requires = net as /ipc/net
+requires = root:/ as / ro
+memory   = 32M 8M
