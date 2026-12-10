@@ -80,17 +80,9 @@ char *c_files[] = {
 
 #define ARRAY_LEN(array) ((sizeof(array)) / (sizeof(array[0])))
 
-#define USES_GCC 1
-
-#ifdef USES_GCC
 #define CC "x86_64-salsola-gcc"
 #define AR "x86_64-salsola-ar"
 #define AS "nasm"
-#else // USES_GCC
-#define CC "cproc"
-#define AR "ar"
-#define AS "nasm"
-#endif // USES_GCC
 
 #define TARGET "salsola"
 
@@ -112,7 +104,6 @@ bool small_build = false;
 bool ubsan = true;
 bool compress_flag = false;
 bool debug = false;
-bool flag_ramdisk_iso = false;
 bool analyze = false;
 
 /* Just appends -flto to LD and CC and removes stupid warnings */
@@ -203,9 +194,7 @@ bool build_uacpi(void) {
   }
   Nob_Cmd cmd = {0};
   nob_cmd_append(&cmd, UACPI_NOB, CC, AR);
-#if USES_GCC
   nob_da_append_many(&cmd, gcc_flags, ARRAY_LEN(gcc_flags));
-#endif // USES_GCC
   if (debug) {
     nob_cmd_append(&cmd, "-ggdb");
   }
@@ -244,15 +233,11 @@ int build_c_file(char *file, char *object_output, Nob_Procs *procs,
   nob_da_append_many(&cmd, c_flags, ARRAY_LEN(c_flags));
   append_stack_flags(&cmd);
 
-#if USES_GCC
   nob_da_append_many(&cmd, gcc_flags, ARRAY_LEN(gcc_flags));
-#endif // USES_GCC
 
   if (ubsan) {
-#if USES_GCC
     nob_cmd_append(&cmd, "-fsanitize=vla-bound,shift-exponent,pointer-overflow,"
                          "shift,signed-integer-overflow,bounds");
-#endif // USES_GCC
   }
   if (release_build) {
     nob_cmd_append(&cmd, "-O2");
@@ -363,7 +348,6 @@ int main(int argc, char **argv) {
   flag_bool_var(&debug, "debug", true, "Boolean flag");
   flag_bool_var(&small_build, "small", false, "Boolean flag");
   flag_bool_var(&ubsan, "ubsan", true, "Boolean flag");
-  flag_bool_var(&flag_ramdisk_iso, "ramdisk", false, "Boolean flag");
   flag_bool_var(&compress_flag, "compress", false, "Boolean flag");
   flag_bool_var(&analyze, "analyze", false,
                 "Recompile everything under -fanalyzer; findings do not fail "
@@ -436,9 +420,7 @@ int main(int argc, char **argv) {
   }
   nob_da_append_many(&cmd, c_flags, ARRAY_LEN(c_flags));
   append_stack_flags(&cmd);
-#if USES_GCC
   nob_da_append_many(&cmd, gcc_flags, ARRAY_LEN(gcc_flags));
-#endif // USES_GCC
 
   Nob_File_Paths objects = {0};
   Nob_File_Paths changed_files = {0};
@@ -479,7 +461,7 @@ int main(int argc, char **argv) {
   }
   nob_procs_wait(procs);
 
-  const char *isodir_path = flag_ramdisk_iso ? "isodir_ramdisk" : "isodir";
+  const char *isodir_path = "isodir";
 
   if (!create_iso_file(isodir_path, compress_flag)) {
     return 1;
