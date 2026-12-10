@@ -25,14 +25,6 @@ Command utilities[] = {
     COMMAND(true),    COMMAND(false), COMMAND(ls),    COMMAND(head),
     COMMAND(clear),   COMMAND(pwd),   COMMAND(sync),  COMMAND(top),    COMMAND(ps),
     COMMAND(dmesg),
-
-    /*
-      COMMAND(minibox), COMMAND(ascii), COMMAND(echo), COMMAND(cat),
-      COMMAND(yes),     COMMAND(wc),    COMMAND(init), COMMAND(ls),
-      COMMAND(touch),   COMMAND(sh),    COMMAND(kill),
-      COMMAND(sha1sum), COMMAND(rdate), COMMAND(true), COMMAND(false),
-      COMMAND(lock),    COMMAND(mkdir),
-      */
 };
 
 char *parse_filename(char *str) {
@@ -56,10 +48,6 @@ int main(int argc, char **argv) {
   if (argc < 1) {
     return 1;
   }
-#ifdef SINGLE_MAIN
-  return utilities[0].function(argc, argv);
-#endif
-
   const char *utility_name = parse_filename(argv[0]);
   if (*utility_name == '/') {
     utility_name++;
