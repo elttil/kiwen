@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: 0BSD
-# Cross GCC for Salsola from the toolchain/gcc fork. Builds only gcc + libgcc
-# (no target libc/libstdc++ yet).
 { lib
 , stdenv
 , fetchFromGitHub
@@ -19,7 +17,7 @@ let
   pname = "gcc-cross";
   version = "13.1.0";
 
-  # The toolchain/gcc submodule's commit; bump both together.
+  # Keep in step with the toolchain/gcc submodule.
   src = fetchFromGitHub {
     owner = "elttil";
     repo = "salsola-gcc";
@@ -30,22 +28,16 @@ in
 stdenv.mkDerivation {
   inherit pname version src;
 
-  # see binutils.nix: don't let stdenv clobber the fork's config.sub
+  # stdenv's newer config.sub does not know the salsola target.
   dontUpdateAutotoolsGnuConfigScripts = true;
 
-  # nixpkgs' default "format" hardening flag adds -Werror=format-security,
-  # which a 2023-era GCC's own libcpp sources trip on when compiled by a much
-  # newer host g++. Same fix nixpkgs' own old-gcc bootstraps use.
+  # -Werror=format-security fails on gcc 13's own sources.
   hardeningDisable = [ "format" ];
 
   nativeBuildInputs = [ texinfo bison flex binutilsSalsola ];
   buildInputs = [ gmp libmpc mpfr ];
 
-  # GCC must be configured out-of-tree: its toplevel configure only sets
-  # host_subdir=. (what libgcc's generated Makefile assumes when looking up
-  # ../.././gcc/libgcc.mvars) when srcdir != "."; building in-tree (Nix's
-  # default configurePhase) makes it host-$host instead, and libgcc can no
-  # longer find libgcc.mvars.
+  # libgcc only finds gcc/libgcc.mvars in an out-of-tree build.
   preConfigure = ''
     configureScript=$PWD/configure
     mkdir -p ../build
@@ -61,10 +53,7 @@ stdenv.mkDerivation {
     "--enable-languages=c,c++"
   ];
 
-  # Split into two make invocations (rather than one "make all-gcc
-  # all-target-libgcc") because with -j, make doesn't serialize the two top
-  # level goals, and all-target-libgcc needs gcc/libgcc.mvars which all-gcc
-  # only finishes writing partway through - a known GCC/OSDev build-order gotcha.
+  # all-target-libgcc needs libgcc.mvars, which all-gcc writes partway through.
   buildPhase = ''
     runHook preBuild
     make -j$NIX_BUILD_CORES all-gcc

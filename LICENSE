@@ -10,11 +10,9 @@ under userland/libc/musl/LICENSE.
 All other files, userland included, are intended to be licensed under
 the Zero-Clause BSD license below, and most are. This describes the
 repository in general, not any individual file: code imported from
-other projects retains its original notices, patches against other
-projects (such as toolchain/*.diff) are licensed as the patched project,
-and Git submodules are separate projects with their own licenses. The
-license of a file is the one named by its SPDX-License-Identifier header
-or license notice.
+other projects retains its original notices, and Git submodules are
+separate projects with their own licenses. The license of a file is the
+one named by its SPDX-License-Identifier header or license notice.
 
 ----------------------------------------------------------------------
 

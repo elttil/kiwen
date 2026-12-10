@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: 0BSD
-# Cross binutils for Salsola from the toolchain/binutils-gdb fork.
 { lib
 , stdenv
 , fetchFromGitHub
@@ -15,7 +14,7 @@ let
   pname = "binutils-cross";
   version = "2.40";
 
-  # The toolchain/binutils-gdb submodule's commit; bump both together.
+  # Keep in step with the toolchain/binutils-gdb submodule.
   src = fetchFromGitHub {
     owner = "elttil";
     repo = "salsola-binutils";
@@ -26,9 +25,7 @@ in
 stdenv.mkDerivation {
   inherit pname version src;
 
-  # nixpkgs' stdenv otherwise overwrites config.sub/config.guess with a newer
-  # upstream copy, clobbering the fork's "salsola" triple - breaks target
-  # detection at configure time.
+  # stdenv's newer config.sub does not know the salsola target.
   dontUpdateAutotoolsGnuConfigScripts = true;
 
   nativeBuildInputs = [ texinfo bison flex ];
@@ -38,7 +35,6 @@ stdenv.mkDerivation {
     "--target=${target}"
     "--with-sysroot=${sysroot}"
     "--disable-werror"
-    # In the git tree but not in a binutils release tarball.
     "--disable-gdb"
     "--disable-gdbserver"
     "--disable-sim"
