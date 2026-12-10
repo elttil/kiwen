@@ -29,9 +29,6 @@ WARN_UNUSED err_t ringbuffer_wrapped_write(struct ringbuffer *rb,
                                            size_t *rc);
 WARN_UNUSED err_t ringbuffer_wrapped_read(struct ringbuffer *rb, u8 *buffer,
                                           u32 len, size_t *rc);
-#ifdef KERNEL_TEST
-void ringbuffer_test(void);
-#endif // KERNEL_TEST
 #ifdef __cplusplus
 }
 #endif

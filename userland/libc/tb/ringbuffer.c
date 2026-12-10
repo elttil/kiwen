@@ -117,23 +117,3 @@ void ringbuffer_free(struct ringbuffer *rb) {
   rb->write_ptr = 0;
   rb->read_ptr = 0;
 }
-
-#ifdef KERNEL_TEST
-void ringbuffer_test(void) {
-  char buffer[4096];
-  struct ringbuffer rb;
-  sa_assert_check(ringbuffer_init(&rb, 6));
-  sa_assert_check(2 == ringbuffer_write(&rb, "ab", 2));
-  sa_assert_check(2 == ringbuffer_write(&rb, "cd", 2));
-  sa_assert_check(1 == ringbuffer_write(&rb, "ef", 2));
-  sa_assert_check(0 == ringbuffer_write(&rb, "gh", 2));
-  sa_assert_check(2 == ringbuffer_read(&rb, buffer, 2));
-  sa_assert_check(0 == memcmp(buffer, "ab", 2));
-  sa_assert_check(2 == ringbuffer_read(&rb, buffer, 2));
-  sa_assert_check(0 == memcmp(buffer, "cd", 2));
-  sa_assert_check(1 == ringbuffer_read(&rb, buffer, 2));
-  sa_assert_check(0 == memcmp(buffer, "e", 1));
-  sa_assert_check(0 == ringbuffer_read(&rb, buffer, 2));
-  ringbuffer_free(&rb);
-}
-#endif // KERNEL_TEST

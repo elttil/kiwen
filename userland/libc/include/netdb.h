@@ -16,11 +16,6 @@
 #define EAI_SYSTEM -9
 #define EAI_OVERFLOW -10
 
-#define HOST_NOT_FOUND 1
-#define NO_DATA 2
-#define NO_RECOVERY 3
-#define TRY_AGAIN 4
-
 struct addrinfo {
   int ai_flags;
   int ai_family;
@@ -32,21 +27,8 @@ struct addrinfo {
   struct addrinfo *ai_next;
 };
 
-struct hostent {
-  char *h_name;
-  char **h_aliases;
-  int h_addrtype;
-  int h_length;
-  char **h_addr_list;
-};
-
-int *__h_errno_location(void);
-#define h_errno (*__h_errno_location())
-
 int getaddrinfo(const char *restrict node, const char *restrict service,
                 const struct addrinfo *restrict hints,
                 struct addrinfo **restrict res);
 void freeaddrinfo(struct addrinfo *res);
-
-struct hostent *gethostbyaddr(const void *addr, socklen_t len, int type);
 #endif // NETDB_H
