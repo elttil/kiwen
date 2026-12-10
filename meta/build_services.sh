@@ -6,7 +6,7 @@ cd "$scriptdir/.."
 
 source meta/env.sh
 
-SERVICES="ahcid ext2fsd ps2d fbd guisetup wmx testgui terminal settings sysmon fontd usaged piped devfsd minibox rtl8139d ac97d i915d audiod netd echoserver httpd newhttpd virtio_netd clockd cmosd imagedec siv wallpaper"
+SERVICES="ahcid ext2fsd ps2d fbd guisetup wmx testgui terminal settings sysmon fontd usaged piped devfsd minibox rtl8139d ac97d i915d audiod netd echoserver httpd newhttpd virtio_netd clockd cmosd imagedec siv wallpaper ntpd"
 RUST_SERVICES="httpd_rs echoserver_rs"
 
 echo "== libc =="
