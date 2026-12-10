@@ -53,12 +53,16 @@ void clockd_handle(int fd, u8 flags, void *ctx) {
   (void)flags;
   (void)ctx;
 
+  // The largest message a channel carries: one left queued is read forever.
+  static u8 buf[IPC_MAX_MSG_SIZE];
   size_t ods_count;
-  int od;
-  if (-1 == ipc_recv(fd, NULL, 0, &od, 1, &ods_count, 0)) {
+  int od = -1;
+  ssize_t n = ipc_recv(fd, buf, sizeof(buf), &od, 1, &ods_count, 0);
+  if (-1 == n) {
     return;
   }
-  if (1 != ods_count) {
+  if (0 != n || 1 != ods_count) {
+    close(od);
     return;
   }
 

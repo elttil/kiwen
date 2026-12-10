@@ -390,10 +390,12 @@ static void handle_request(const void *buf, u64 length, const int *ods,
   struct pipe_reply answer = {.status = ERROR_INVALID_ARGUMENT};
   int ends[2] = {-1, -1};
   if (length < sizeof(*req) || PIPE_OP_CREATE != req->op) {
-    if (-1 != allocator) {
-      close(allocator);
-    }
-  } else if (-1 == allocator) {
+    close(allocator);
+    UNUSED(sa_ipc_send(reply, &answer, sizeof(answer), NULL, 0, NULL, 0));
+    close(reply);
+    return;
+  }
+  if (-1 == allocator) {
     answer.status = ERROR_NO_ALLOCATOR;
   } else {
     answer.status = pipe_create(allocator, ends);
