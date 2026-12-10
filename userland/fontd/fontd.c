@@ -380,9 +380,7 @@ static bool face_load(const char *name, int *out_slot) {
   struct stat st;
   if (-1 == fd || 0 != fstat(fd, &st) || st.st_size <= 0) {
     LOG("could not read %s: %s (errno %d)\n", path, strerror(errno), errno);
-    if (-1 != fd) {
-      close(fd);
-    }
+    close(fd);
     return false;
   }
   size_t len = (size_t)st.st_size;

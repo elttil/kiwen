@@ -98,9 +98,7 @@ TEST(creat_excl_on_existing_is_eexist) {
 
   int fd = open(fresh, O_WRONLY | O_CREAT | O_EXCL, 0644);
   CHECK_POSIX(fd);
-  if (-1 != fd) {
-    close(fd);
-  }
+  close(fd);
   CHECK_EQ(file_size(fresh), 0);
   scratch_done(dir);
 }
@@ -959,9 +957,7 @@ TEST(directory_cannot_be_opened_for_writing) {
   int fd = open(sub, O_WRONLY | O_TRUNC);
   CHECK_EQ(fd, -1);
   CHECK_EQ(errno, EISDIR);
-  if (-1 != fd) {
-    close(fd);
-  }
+  close(fd);
 
   char made[FS_PATH];
   path_join(made, sizeof(made), dir, "new/");
@@ -969,9 +965,7 @@ TEST(directory_cannot_be_opened_for_writing) {
   fd = open(made, O_WRONLY | O_CREAT, 0644);
   CHECK_EQ(fd, -1);
   CHECK_EQ(errno, EISDIR);
-  if (-1 != fd) {
-    close(fd);
-  }
+  close(fd);
   CHECK(exists(inner));
   CHECK_EQ(file_size(inner), 1);
   scratch_done(dir);

@@ -463,9 +463,7 @@ TEST(paths_with_dots_and_extra_slashes) {
   int fd = open(p, O_RDONLY);
   CHECK_MSG(-1 == fd && ENOTDIR == errno, "open(\"%s\"): fd %d, errno %d",
             p, fd, errno);
-  if (-1 != fd) {
-    close(fd);
-  }
+  close(fd);
   snprintf(p, sizeof(p), "%s/f/x", dir);
   errno = 0;
   CHECK_EQ(open(p, O_WRONLY | O_CREAT, 0644), -1);
@@ -542,9 +540,7 @@ TEST(name_longer_than_255_is_rejected) {
   CHECK_MSG(-1 == fd && ENAMETOOLONG == errno,
             "256-byte name: fd %d, errno %d (%s)", fd, errno,
             strerror(errno));
-  if (-1 != fd) {
-    close(fd);
-  }
+  close(fd);
   errno = 0;
   CHECK_EQ(mkdir(path, 0755), -1);
   CHECK_EQ(errno, ENAMETOOLONG);

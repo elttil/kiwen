@@ -357,18 +357,10 @@ fail:
   if (writer_served) {
     fs_server_remove_client(p->writer);
   }
-  if (-1 != read_client) {
-    close(read_client);
-  }
-  if (-1 != write_client) {
-    close(write_client);
-  }
-  if (-1 != p->reader) {
-    close(p->reader);
-  }
-  if (-1 != p->writer) {
-    close(p->writer);
-  }
+  close(read_client);
+  close(write_client);
+  close(p->reader);
+  close(p->writer);
   if (p->ring) {
     UNUSED(sa_munmap(p->ring, PIPE_MAPPING_SIZE));
   }

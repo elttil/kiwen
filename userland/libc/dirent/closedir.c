@@ -5,9 +5,7 @@
 #include <stdlib.h>
 
 int closedir(DIR *dir) {
-  if (-1 != dir->od) {
-    close(dir->od);
-  }
+  sa_close(dir->od);
   free(dir->batch);
   free(dir->mounts);
   free(dir);

@@ -117,8 +117,8 @@ static bool pending_take_ex(u64 request_id, int *out_reply_fd,
     if (taken) {
       *out_kept_writer = kept_writer;
     }
-  } else if (-1 != kept_writer) {
-    close(kept_writer);
+  } else {
+    sa_close(kept_writer);
   }
   return taken;
 }
@@ -198,9 +198,7 @@ static err_t recv_reply_within(int fd, struct fs_reply *reply,
   int got_fd = (attached_fd && recv_count > 0) ? (int)recv_fd : -1;
   // Bytes past reply->length are left over from an earlier reply.
   if (recv_len < FS_REPLY_HEADER_SIZE) {
-    if (-1 != got_fd) {
-      close(got_fd);
-    }
+    sa_close(got_fd);
     return ERROR_GENERIC_TODO;
   }
   if (attached_fd) {
@@ -328,11 +326,9 @@ int open_result_poll(u64 request_id, int *out_fd) {
   } else if (-1 == (*out_fd = connection_from_reply(got_fd, &kept))) {
     errno = EIO;
   }
-  if (-1 != kept) {
-    close(kept);
-  }
-  if (-1 == *out_fd && -1 != got_fd) {
-    close(got_fd);
+  sa_close(kept);
+  if (-1 == *out_fd) {
+    sa_close(got_fd);
   }
   return 1;
 }
@@ -429,12 +425,10 @@ err_t open_result_status(u64 request_id, int *out_fd) {
   }
   if (ERROR_SUCCESS == status) {
     *out_fd = connection_from_reply(attached_fd, &kept);
-  } else if (-1 != attached_fd) {
-    close(attached_fd);
+  } else {
+    sa_close(attached_fd);
   }
-  if (-1 != kept) {
-    close(kept);
-  }
+  sa_close(kept);
   return status;
 }
 
@@ -841,9 +835,7 @@ static err_t control_answer(err_t err, u64 request_id, int attached, void *out,
     err = g_reply.status;
   }
   if (ERROR_SUCCESS != err) {
-    if (-1 != attached) {
-      close(attached);
-    }
+    sa_close(attached);
     return err;
   }
 

@@ -110,15 +110,11 @@ void audio_stream_close(struct audio_stream *s) {
     sa_munmap(s->region, s->bytes);
     s->region = NULL;
   }
-  if (-1 != s->region_od) {
-    close(s->region_od);
-    s->region_od = -1;
-  }
+  close(s->region_od);
+  s->region_od = -1;
   // Last: closing ctl is what tells the server the stream is over.
-  if (-1 != s->ctl) {
-    close(s->ctl);
-    s->ctl = -1;
-  }
+  close(s->ctl);
+  s->ctl = -1;
   stream_reset(s);
 }
 

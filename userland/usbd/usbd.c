@@ -1048,9 +1048,7 @@ int main(int argc, char **argv) {
   for (int i = 0; i < NUM_NODES; i++) {
     if (!nodes[i].present || -1 == attach[i]) {
       nodes[i].present = false;
-      if (-1 != attach[i]) {
-        close(attach[i]);
-      }
+      close(attach[i]);
       continue;
     }
     nodes[i].reader = attach[i];

@@ -952,9 +952,7 @@ static void wallpaper_ready(int od) {
   if (ERROR_SUCCESS != e) {
     LOG("wallpaper refused: %s (%d)\n", error_name(e), e);
   }
-  if (-1 != shm) {
-    close(shm);
-  }
+  close(shm);
   if (-1 != reply) {
     u32 status = (u32)e;
     UNUSED(sa_ipc_send(reply, &status, sizeof(status), NULL, 0, NULL, 0));
@@ -1906,10 +1904,8 @@ static void window_die(int slot) {
     UNUSED(sa_munmap(w->pixels, (size_t)gfx_frame_bytes(w->width, w->height)));
     w->pixels = NULL;
   }
-  if (-1 != w->shm) {
-    close(w->shm);
-    w->shm = -1;
-  }
+  close(w->shm);
+  w->shm = -1;
 
   // Neither is re-derived before the next mouse event.
   if (focused_slot == slot) {
@@ -3113,9 +3109,7 @@ static err_t screen_alloc_back(void) {
   if (screen_region) {
     UNUSED(sa_munmap(screen_region, (size_t)screen_region_bytes));
   }
-  if (-1 != back_fb) {
-    close(back_fb);
-  }
+  close(back_fb);
   screen_region = header;
   screen_region_bytes = size;
   back_fb = od;
@@ -3351,24 +3345,18 @@ static bool wmx_spawn_app(const char *path, const char *name, u32 content_width,
     int owned[] = {windows[i].proc, windows[i].kb_conn, windows[i].mouse_conn,
                    windows[i].ctl_conn, windows[i].shm};
     for (size_t j = 0; j < sizeof(owned) / sizeof(*owned); j++) {
-      if (-1 != owned[j]) {
-        close(owned[j]);
-      }
+      close(owned[j]);
     }
   }
   for (int i = 0; i < WMX_MAX_WM_CONNS; i++) {
     int owned[] = {wm_conns[i], theme_conns[i], root_conns[i],
                    info_conns[i].od};
     for (size_t j = 0; j < sizeof(owned) / sizeof(*owned); j++) {
-      if (-1 != owned[j]) {
-        close(owned[j]);
-      }
+      close(owned[j]);
     }
   }
   for (int i = 0; i < WMX_MAX_HANDLES; i++) {
-    if (-1 != win_handles[i].od) {
-      close(win_handles[i].od);
-    }
+    close(win_handles[i].od);
   }
   // And our own host window: children get the "/graphics/self/" we serve.
   gfx_close_all();

@@ -117,9 +117,7 @@ int main(void) {
 
   LOG("closing\n");
   ui_font_close(&font);
-  if (-1 != theme_fd) {
-    close(theme_fd);
-  }
+  close(theme_fd);
   gfx_window_close(&win);
   return 0;
 }

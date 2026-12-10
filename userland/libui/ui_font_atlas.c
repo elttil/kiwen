@@ -26,9 +26,7 @@ void ui_font_close(struct ui_font *f) {
   if (f->atlas_bytes) {
     UNUSED(sa_munmap(f->atlas, f->atlas_bytes));
   }
-  if (-1 != f->ctl_od) {
-    close(f->ctl_od);
-  }
+  close(f->ctl_od);
   f->atlas = NULL;
   f->atlas_bytes = 0;
   f->ctl_od = -1;

@@ -105,10 +105,8 @@ static void request_close_file(struct http_request *r) {
     zap_buffer_close(r->file_buffer);
     r->file_buffer = NULL;
   }
-  if (-1 != r->file_fd) {
-    close(r->file_fd);
-    r->file_fd = -1;
-  }
+  close(r->file_fd);
+  r->file_fd = -1;
 }
 
 static void request_unref(struct http_request *r) {

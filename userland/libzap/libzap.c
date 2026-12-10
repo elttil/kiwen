@@ -290,9 +290,7 @@ err_t zap_buffer_establish(int fd, int allocator, size_t size,
                 &base);
   }
   if (ERROR_SUCCESS != e) {
-    if (-1 != memory) {
-      close(memory);
-    }
+    close(memory);
     free(buffer);
     free(pool);
     free(used);
@@ -740,9 +738,7 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
     status =
         fs_control_result(request.request_id, &peer, sizeof(peer), &n, &fd);
     if (ERROR_SUCCESS == status && (-1 == fd || sizeof(peer) != n)) {
-      if (-1 != fd) {
-        close(fd);
-      }
+      close(fd);
       fd = -1;
       status = ERROR_INVALID_FORMAT;
     }

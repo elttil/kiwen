@@ -33,10 +33,8 @@ static err_t map_frame(struct gfx_window *w) {
     UNUSED(sa_munmap(w->frame, w->bytes));
     w->frame = NULL;
   }
-  if (-1 != w->frame_od) {
-    close(w->frame_od);
-    w->frame_od = -1;
-  }
+  close(w->frame_od);
+  w->frame_od = -1;
 
   int frame_od;
   err_t err;
@@ -292,28 +290,18 @@ void gfx_window_close(struct gfx_window *w) {
   stream_cancel(&w->ctl_in);
   stream_cancel(&w->kb_in);
   stream_cancel(&w->mouse_in);
-  if (-1 != w->kb_od) {
-    close(w->kb_od);
-    w->kb_od = -1;
-  }
-  if (-1 != w->mouse_od) {
-    close(w->mouse_od);
-    w->mouse_od = -1;
-  }
-  if (-1 != w->frame_od) {
-    close(w->frame_od);
-    w->frame_od = -1;
-  }
-  if (-1 != w->ctl_od) {
-    close(w->ctl_od);
-    w->ctl_od = -1;
-  }
+  close(w->kb_od);
+  w->kb_od = -1;
+  close(w->mouse_od);
+  w->mouse_od = -1;
+  close(w->frame_od);
+  w->frame_od = -1;
+  close(w->ctl_od);
+  w->ctl_od = -1;
   // Last: a claimed window ends when the channels above close, and
   // dropping this stops its name resolving afterwards.
-  if (-1 != w->service_od) {
-    close(w->service_od);
-    w->service_od = -1;
-  }
+  close(w->service_od);
+  w->service_od = -1;
 }
 
 void gfx_close_all(void) {

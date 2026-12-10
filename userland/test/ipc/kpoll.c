@@ -217,9 +217,7 @@ struct later {
 
 static int send_later(void *arg) {
   struct later *l = arg;
-  if (-1 != l->other) {
-    close(l->other);
-  }
+  close(l->other);
   msleep(l->delay_ms);
   return ERROR_SUCCESS == sa_ipc_send(l->od, "x", 1, NULL, 0, NULL,
                                       TIMEOUT_IPC_FOREVER)

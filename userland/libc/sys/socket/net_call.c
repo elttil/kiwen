@@ -47,8 +47,8 @@ int __net_call(int fd, const struct net_ctl *ctl, const void *payload,
   }
   if (out_fd) {
     *out_fd = attached;
-  } else if (-1 != attached) {
-    close(attached);
+  } else {
+    sa_close(attached);
   }
   return (int)out_len;
 }

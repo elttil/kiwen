@@ -256,9 +256,7 @@ int poll(struct pollfd *fds, nfds_t nfds, int timeout) {
   }
 
   for (size_t i = 0; i < nfds; i++) {
-    if (-1 != st.slots[i].reply) {
-      close(st.slots[i].reply);
-    }
+    sa_close(st.slots[i].reply);
   }
   close(st.kpoll_od);
   free(st.slots);

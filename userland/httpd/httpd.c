@@ -274,9 +274,7 @@ void request_try_file(struct http_request *request, const char *path) {
     request->status_code = 404;
     return;
   }
-  if (-1 != request->file_fd) {
-    close(request->file_fd);
-  }
+  close(request->file_fd);
   request->file_fd = fd;
   struct stat statbuf;
   u64 diag_t2 = uptime_ms();

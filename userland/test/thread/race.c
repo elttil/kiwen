@@ -436,9 +436,7 @@ static int od_churn_fn(void *arg) {
     }
     close(r);
     close(w);
-    if (copy >= 0) {
-      close(copy);
-    }
+    close(copy);
   }
   return 0;
 }

@@ -58,8 +58,6 @@ void __pthread_fork_child(void) {
   if (!self) {
     return;
   }
-  if (-1 != self->od) {
-    UNUSED(sa_close(self->od));
-  }
+  UNUSED(sa_close(self->od));
   take_own_handle(self);
 }

@@ -128,9 +128,7 @@ static void pixels_free(struct pixels *p) {
     jobs_in_flight--;
   }
   image_decoder_cancel(&p->job);
-  if (-1 != p->out_shm) {
-    close(p->out_shm);
-  }
+  close(p->out_shm);
   if (p->px) {
     display_forget(p->px);
     UNUSED(sa_munmap((void *)p->px, p->map_length));

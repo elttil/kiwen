@@ -52,10 +52,8 @@ err_t image_decoder_spawn(struct image_decoder *decoder, int allocator,
 }
 
 void image_decoder_close(struct image_decoder *decoder) {
-  if (-1 != decoder->requests) {
-    close(decoder->requests);
-    decoder->requests = -1;
-  }
+  close(decoder->requests);
+  decoder->requests = -1;
   if (-1 != decoder->process) {
     UNUSED(sa_process_kill(decoder->process));
     UNUSED(waitod(decoder->process, NULL, NULL));
@@ -127,10 +125,8 @@ err_t image_decoder_result(struct image_job *job, bool block,
 }
 
 void image_decoder_cancel(struct image_job *job) {
-  if (-1 != job->reply) {
-    close(job->reply);
-    job->reply = -1;
-  }
+  close(job->reply);
+  job->reply = -1;
 }
 
 err_t image_decoder_decode(struct image_decoder *decoder, int file_shm,

@@ -77,10 +77,8 @@ static void stream_release(struct stream *s) {
     sa_munmap(s->region, s->bytes);
     s->region = NULL;
   }
-  if (-1 != s->region_od) {
-    close(s->region_od);
-    s->region_od = -1;
-  }
+  close(s->region_od);
+  s->region_od = -1;
   s->in_use = false;
   s->conn = -1;
 }

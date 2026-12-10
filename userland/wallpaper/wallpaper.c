@@ -130,9 +130,7 @@ static bool decode(const char *path, int *out_shm, struct image_info *info) {
   } else {
     ok = true;
   }
-  if (-1 != file_shm) {
-    close(file_shm);
-  }
+  close(file_shm);
   image_decoder_close(&decoder);
   return ok;
 }
@@ -247,9 +245,7 @@ int main(int argc, char **argv) {
     req.stride = info.stride;
   }
   bool ok = submit(wallpaper, &req, pixels);
-  if (-1 != pixels) {
-    close(pixels);
-  }
+  close(pixels);
   close(wallpaper);
   return ok ? 0 : 1;
 }
