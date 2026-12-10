@@ -5,9 +5,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#include <error.h>
-#include <sys/types.h>
-
 // POSIX numbers, so Unix programs build. Notification signals
 // (SIGWINCH, SIGPIPE, SIGIO, alarm()) are never sent.
 
@@ -43,6 +40,10 @@ extern "C" {
 #define SIGSYS 31
 
 #define NSIG 32
+
+#ifndef KERNEL
+#include <error.h>
+#include <sys/types.h>
 
 typedef int sig_atomic_t;
 typedef void (*sighandler_t)(int);
@@ -119,6 +120,7 @@ err_t sa_signal_send(int process, int signo);
 // Resumes the code a delivered signal interrupted. Does not return to
 // its caller.
 __attribute__((noreturn)) void sa_sigreturn(void *frame);
+#endif
 
 #ifdef __cplusplus
 }
