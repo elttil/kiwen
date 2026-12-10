@@ -21,21 +21,10 @@
 
 #define LOG(fmt, ...) logmsg("wmx", fmt, ##__VA_ARGS__)
 
-// Off by default: it fetches 21MB and holds a core for thirty seconds.
-#ifndef WMX_SPAWN_VIDPLAY
-#define WMX_SPAWN_VIDPLAY 0
-#endif
-// gfxtool's selftest: claiming, creation, lifetime, "/graphics/". A test.
-#ifndef WMX_SPAWN_GFXTOOL
-#define WMX_SPAWN_GFXTOOL 0
-#endif
 // A second wmx inside a window of the first. A test.
 #ifndef WMX_SPAWN_NESTED
 #define WMX_SPAWN_NESTED 0
 #endif
-#define WMX_VIDPLAY_CLIP "/av_480.ts"
-#define WMX_VIDPLAY_W 640
-#define WMX_VIDPLAY_H 480
 
 // A window lives while its "ctl", "keyboard" and "mouse" are held, never
 // while a name reaches it: every descendant of a client inherits the name.
@@ -3472,29 +3461,12 @@ int main(int argc, char **argv) {
     server_channels[num_channels++] = slot_handle(slot);
   }
 
-#if WMX_SPAWN_GFXTOOL
-  const char *gfxtool_args[] = {"selftest"};
-  if (wmx_spawn_app("/bin/gfxtool", "gfxtool", 360, 240, gfxtool_args, 1,
-                    &slot)) {
-    server_channels[num_channels++] = slot_handle(slot);
-  }
-#endif
-
 #if WMX_SPAWN_NESTED
   // Root only, or the inner one would recurse forever.
   if (root) {
     if (wmx_spawn_app("/bin/wmx", "wmx", 800, 560, NULL, 0, &slot)) {
       server_channels[num_channels++] = slot_handle(slot);
     }
-  }
-#endif
-
-  // The clip's own size: swscale's unscaled fast path needs it to match.
-#if WMX_SPAWN_VIDPLAY
-  const char *vidplay_args[] = {WMX_VIDPLAY_CLIP};
-  if (wmx_spawn_app("/bin/vidplay", "vidplay", WMX_VIDPLAY_W, WMX_VIDPLAY_H,
-                    vidplay_args, 1, &slot)) {
-    server_channels[num_channels++] = slot_handle(slot);
   }
 #endif
 
