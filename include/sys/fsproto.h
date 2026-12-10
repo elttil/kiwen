@@ -32,13 +32,6 @@ enum {
   // Returns this connection's struct stat in reply.data, reply.length set
   // to sizeof(struct stat). Optional (ERROR_OPERATION_NOT_SUPPORTED).
   FS_OP_STAT = 6,
-  // FS_OP_READ into the shared-memory object attached after the reply
-  // channel, from its start, instead of into reply.data. arg == 0 reads
-  // to EOF. A read longer than the object is ERROR_BUFFER_TOO_SMALL with
-  // nothing written. The server backs only what it writes, on the
-  // object's allocator. Optional (ERROR_OPERATION_NOT_SUPPORTED); callers
-  // fall back to FS_OP_READ on any error.
-  FS_OP_READ_INTO = 7,
   // Answered once everything this server has accepted is on its backing
   // device. No payload. Optional: a caller treats
   // ERROR_OPERATION_NOT_SUPPORTED as success, since such a server caches
@@ -88,23 +81,7 @@ enum {
   // attached after the reply channel. The reply carries the buffer's memory
   // for the caller to map, and reply.handle names it as FS_OP_ATTACH's does.
   FS_OP_GET_BUF = 22,
-  // FS_OP_WRITE_BUF of `arg` regions in order, a struct fs_buf_entry each in
-  // data[]. reply.length is the bytes written; when that is short of all of
-  // them the caller asks again for the rest.
-  FS_OP_WRITEV_BUF = 23,
-  // FS_OP_READ_BUF into up to `arg` regions, a struct fs_buf_entry each in
-  // data[]. It waits as a read does for the first; the rest are filled only
-  // with what is already there. reply.length is how many were filled, in
-  // order, and data[] holds a u32 for each: the bytes that went into it.
-  FS_OP_READV_BUF = 24,
 };
-
-struct fs_buf_entry {
-  u64 handle;
-  u64 buffer_offset;
-  u64 length;
-};
-_Static_assert(24 == sizeof(struct fs_buf_entry), "fs_buf_entry is ABI");
 
 // One GETDENT record: a struct dirent cut after its name's NUL, padded so the
 // next record's d_off is aligned.
@@ -134,7 +111,7 @@ struct fs_request {
               // cookie. TRUNCATE: the length.
   union {
     char path[FS_PATH_MAX]; // OPEN, MKDIR, UNLINK, RMDIR, RENAME
-    u8 data[FS_DATA_MAX];   // WRITE, RENAME, CTL, WRITEV_BUF, READV_BUF
+    u8 data[FS_DATA_MAX];   // WRITE, RENAME, CTL
     u64 buffer_offset;      // READ_BUF, WRITE_BUF
   };
 };
@@ -151,8 +128,6 @@ struct fs_reply {
   u64 handle;           // OPEN: handle assigned for the logical path.
   u64 length;           // READ: bytes returned. WRITE: bytes written.
                         // GETDENT: bytes of records.
-                        // READ_INTO: bytes written to the object, not to
-                        // data[], which that op leaves unused.
   u8 data[FS_DATA_MAX]; // READ: inline payload. GETDENT: dirent records.
 };
 _Static_assert(32 == offsetof(struct fs_reply, data), "fs_reply is ABI");

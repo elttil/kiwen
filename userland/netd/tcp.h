@@ -13,13 +13,13 @@ struct tcp_socket;
 // An open of "tcp": a socket that is not yet bound, listening or connected.
 err_t tcp_socket_open(int flags, int *out_client, int *out_server);
 
-err_t tcp_read(struct tcp_socket *sock, void *buf, size_t count,
-               size_t *out_len, u64 request_id, int reply);
-err_t tcp_write(struct tcp_socket *sock, const void *buf, size_t count,
-                size_t *out_len, u64 request_id, int reply);
+struct fs_server_request;
+
+// Each returns the answer, or ERROR_COMPLETES_LATER when it keeps `r`.
+err_t tcp_read(struct tcp_socket *sock, struct fs_server_request *r);
+err_t tcp_write(struct tcp_socket *sock, struct fs_server_request *r);
 // The NET_CTL_* requests of sys/netproto.h.
-err_t tcp_ctl(struct tcp_socket *sock, const void *in, size_t in_len, void *out,
-              size_t out_max, size_t *out_len, u64 request_id, int reply);
+err_t tcp_ctl(struct tcp_socket *sock, struct fs_server_request *r);
 
 // netd.c's fs_server_ops.close. A connection outlives it to finish closing.
 void tcp_close(struct tcp_socket *sock);

@@ -170,9 +170,7 @@ static int menu_count = 0;
 
 struct parked_read {
   bool active;
-  u64 request_id;
-  int reply;
-  size_t count;
+  struct fs_server_request *r;
 };
 
 struct window {
@@ -980,11 +978,13 @@ static void wallpaper_ready(int od) {
 
 // Not a connection: the offered channel carries struct wm_wallpaper
 // messages, which libfsserver must not try to parse.
-static err_t wallpaper_open(int flags, int *out_client, int *out_server) {
+static err_t wallpaper_open(int flags, int *offered, int *out_client,
+                            int *out_server) {
   if (!(flags & O_WRITE)) {
     return ERROR_PERMISSION_DENIED;
   }
-  int conn = fs_server_take_offered();
+  int conn = *offered;
+  *offered = -1;
   if (-1 == conn) {
     return ERROR_INVALID_ARGUMENT;
   }
@@ -1038,13 +1038,25 @@ static size_t kb_fill(int slot, u8 *buf, size_t count);
 static size_t mouse_fill(int slot, u8 *buf, size_t count);
 static size_t ev_fill(int slot, u8 *buf, size_t count);
 
-static void park_answer(struct parked_read *p, err_t status, const void *data,
-                        size_t length) {
+// A read's answer, the `n` bytes at `from`: r->buf when the client named a
+// buffer, else bytes of ours kept until the read is answered.
+static void read_set(struct fs_server_request *r, u8 *from, size_t n) {
+  r->buf = from;
+  r->length = n;
+}
+
+// Where a read's answer is put: the client's buffer, or `own`.
+static u8 *read_target(struct fs_server_request *r, u8 *own) {
+  return r->buf ? r->buf : own;
+}
+
+// Ends a parked read with no bytes.
+static void park_answer(struct parked_read *p, err_t status) {
   if (!p->active) {
     return;
   }
   p->active = false;
-  fs_server_reply(p->request_id, p->reply, status, data, length, -1);
+  fs_server_complete(p->r, status);
 }
 
 static void deliver_parked(int slot, struct parked_read *p,
@@ -1052,10 +1064,14 @@ static void deliver_parked(int slot, struct parked_read *p,
   if (!p->active) {
     return;
   }
-  static u8 out[FS_DATA_MAX];
-  size_t n = fill(slot, out, p->count < sizeof(out) ? p->count : sizeof(out));
+  static u8 own[FS_DATA_MAX];
+  struct fs_server_request *r = p->r;
+  u8 *to = read_target(r, own);
+  size_t n = fill(slot, to, r->count < sizeof(own) ? r->count : sizeof(own));
   if (n > 0) {
-    park_answer(p, ERROR_SUCCESS, out, n);
+    p->active = false;
+    read_set(r, to, n);
+    fs_server_complete(r, ERROR_SUCCESS);
   }
 }
 
@@ -1394,16 +1410,12 @@ static err_t window_mint(int *out_client, int *out_server) {
 }
 
 // connection identifies the window. Each of its resources opens once.
-static err_t wmx_open(int connection, const char *path, int flags,
-                      int *out_client, int *out_server, u64 request_id,
-                      int reply) {
-  (void)request_id;
-  (void)reply;
-
+static err_t wmx_open_path(int connection, const char *path, int flags,
+                           int *offered, int *out_client, int *out_server) {
   // Before the window lookup, which would reject it.
   if (is_wm_conn(connection)) {
     if (0 == strcmp(path, "wallpaper")) {
-      return wallpaper_open(flags, out_client, out_server);
+      return wallpaper_open(flags, offered, out_client, out_server);
     }
     if (0 != strcmp(path, "theme")) {
       return ERROR_NO_FILE;
@@ -1618,43 +1630,63 @@ static err_t wmx_open(int connection, const char *path, int flags,
   return ERROR_NO_FILE;
 }
 
+static err_t wmx_open(struct fs_server_request *r) {
+  int client = -1;
+  err_t e = wmx_open_path(r->connection, r->path, r->flags, &r->offered,
+                          &client, &r->server);
+  if (ERROR_SUCCESS != e) {
+    return e;
+  }
+  if (-1 == client) {
+    return ERROR_SUCCESS;
+  }
+  // A new channel's client end is handed over.
+  if (-1 != r->server) {
+    r->handoff = client;
+    return ERROR_SUCCESS;
+  }
+  // A shared buffer stays ours; the client gets a dup.
+  return sa_dup(client, 0, &r->handoff);
+}
+
 // Answers with every queued event that fits, or parks the read until there
 // is one: a client waits for input on the reply, without asking again.
-static err_t fill_or_park(int slot, struct parked_read *p,
-                          size_t (*fill)(int, u8 *, size_t), void *buf,
-                          size_t count, size_t *out_len, u64 request_id,
-                          int reply) {
-  *out_len = fill(slot, buf, count);
-  if (*out_len > 0) {
+static err_t fill_or_park(struct fs_server_request *r, int slot,
+                          struct parked_read *p,
+                          size_t (*fill)(int, u8 *, size_t), u8 *to) {
+  size_t n = fill(slot, to, r->count);
+  if (n > 0) {
+    read_set(r, to, n);
     return ERROR_SUCCESS;
   }
   // One read in flight per stream: a second releases the first.
-  park_answer(p, ERROR_SUCCESS, NULL, 0);
+  park_answer(p, ERROR_SUCCESS);
   p->active = true;
-  p->request_id = request_id;
-  p->reply = reply;
-  p->count = count;
-  return ERROR_READ_WOULD_BLOCK;
+  p->r = r;
+  return ERROR_COMPLETES_LATER;
 }
 
-static err_t wmx_read(int connection, void *buf, size_t count, size_t offset,
-                      size_t *out_len, u64 request_id, int reply) {
-  (void)offset;
+// A plain READ is at most FS_DATA_MAX, so `own` holds any answer.
+static err_t wmx_read(struct fs_server_request *r) {
+  static u8 own[FS_DATA_MAX];
+  int connection = r->connection;
+  size_t count = r->count;
+  u8 *buf = read_target(r, own);
 
   if (is_theme_conn(connection)) {
     if (count < sizeof(theme)) {
-      *out_len = 0;
+      read_set(r, buf, 0);
       return ERROR_SUCCESS;
     }
     memcpy(buf, &theme, sizeof(theme));
-    *out_len = sizeof(theme);
+    read_set(r, buf, sizeof(theme));
     return ERROR_SUCCESS;
   }
 
   // Repeatable: a window list polls this rather than re-opening.
   if (is_info_conn(connection)) {
     if (count < sizeof(struct wm_window_info)) {
-      *out_len = 0;
+      read_set(r, buf, 0);
       return ERROR_SUCCESS;
     }
     int target = find_window_by_info_conn(connection);
@@ -1663,7 +1695,7 @@ static err_t wmx_read(int connection, void *buf, size_t count, size_t offset,
     if (-1 == target && !info_conn_is_desktop(connection)) {
       // Its window is gone, which an all-zero reply says.
       memcpy(buf, &info, sizeof(info));
-      *out_len = sizeof(info);
+      read_set(r, buf, sizeof(info));
       return ERROR_SUCCESS;
     }
     if (-1 == target) {
@@ -1682,24 +1714,21 @@ static err_t wmx_read(int connection, void *buf, size_t count, size_t offset,
       strlcpy(info.title, w->title, sizeof(info.title));
     }
     memcpy(buf, &info, sizeof(info));
-    *out_len = sizeof(info);
+    read_set(r, buf, sizeof(info));
     return ERROR_SUCCESS;
   }
 
   int slot = find_window_by_kb_conn(connection);
   if (-1 != slot) {
-    return fill_or_park(slot, &windows[slot].park_kb, kb_fill, buf, count,
-                        out_len, request_id, reply);
+    return fill_or_park(r, slot, &windows[slot].park_kb, kb_fill, buf);
   }
   slot = find_window_by_mouse_conn(connection);
   if (-1 != slot) {
-    return fill_or_park(slot, &windows[slot].park_mouse, mouse_fill, buf, count,
-                        out_len, request_id, reply);
+    return fill_or_park(r, slot, &windows[slot].park_mouse, mouse_fill, buf);
   }
   slot = find_window_by_ctl_conn(connection);
   if (-1 != slot) {
-    return fill_or_park(slot, &windows[slot].park_ctl, ev_fill, buf, count,
-                        out_len, request_id, reply);
+    return fill_or_park(r, slot, &windows[slot].park_ctl, ev_fill, buf);
   }
 
   return ERROR_INVALID_ARGUMENT;
@@ -1711,48 +1740,42 @@ static bool wmx_spawn_app(const char *path, const char *name, u32 content_width,
                           u32 content_height, const char *const *extra,
                           size_t num_extra, int *out_slot);
 
-static err_t wmx_write(int connection, const void *buf, size_t count,
-                       size_t offset, size_t *out_len, u64 request_id,
-                       int reply) {
-  (void)offset;
-  (void)request_id;
-  (void)reply;
-
-  if (is_theme_conn(connection)) {
-    if (count < sizeof(theme)) {
+static err_t wmx_write(struct fs_server_request *r) {
+  if (is_theme_conn(r->connection)) {
+    if (r->count < sizeof(theme)) {
       return ERROR_INVALID_ARGUMENT;
     }
     // No validation beyond the size: every 32-bit value is a colour.
-    memcpy(&theme, buf, sizeof(theme));
-    *out_len = count;
+    memcpy(&theme, r->buf, sizeof(theme));
+    r->length = r->count;
     LOG("theme updated\n");
     return ERROR_SUCCESS;
   }
 
-  int slot = find_window_by_ctl_conn(connection);
+  int slot = find_window_by_ctl_conn(r->connection);
   if (-1 == slot) {
     return ERROR_INVALID_ARGUMENT;
   }
-  if (count < sizeof(struct wm_request)) {
+  if (r->count < sizeof(struct wm_request)) {
     return ERROR_INVALID_ARGUMENT;
   }
 
   struct wm_request req;
-  memcpy(&req, buf, sizeof(req));
+  memcpy(&req, r->buf, sizeof(req));
 
   switch (req.type) {
   case WM_REQ_SET_TITLE:
     // Client-supplied, and drawn by walking to its NUL.
     req.data[sizeof(req.data) - 1] = '\0';
     strlcpy(windows[slot].title, req.data, sizeof(windows[slot].title));
-    *out_len = count;
+    r->length = r->count;
     return ERROR_SUCCESS;
 
   case WM_REQ_RESIZE: {
     // The client owns its size, within the screen. The replacement buffer must
     // be in place before the reply, which is the client's cue to fetch it.
     TRY(window_apply_size(slot, req.a, req.b));
-    *out_len = count;
+    r->length = r->count;
     return ERROR_SUCCESS;
   }
 
@@ -1767,7 +1790,7 @@ static err_t wmx_write(int connection, const void *buf, size_t count,
     strlcpy(w->menu[w->menu_count].label, req.data,
             sizeof(w->menu[w->menu_count].label));
     w->menu_count++;
-    *out_len = count;
+    r->length = r->count;
     return ERROR_SUCCESS;
   }
 
@@ -1918,9 +1941,9 @@ static void window_die(int slot) {
     mouse_grab_slot = -1;
   }
 
-  park_answer(&w->park_kb, ERROR_IPC_CHANNEL_CLOSED, NULL, 0);
-  park_answer(&w->park_mouse, ERROR_IPC_CHANNEL_CLOSED, NULL, 0);
-  park_answer(&w->park_ctl, ERROR_IPC_CHANNEL_CLOSED, NULL, 0);
+  park_answer(&w->park_kb, ERROR_IPC_CHANNEL_CLOSED);
+  park_answer(&w->park_mouse, ERROR_IPC_CHANNEL_CLOSED);
+  park_answer(&w->park_ctl, ERROR_IPC_CHANNEL_CLOSED);
 
   LOG("window %d (%s) closed\n", slot, w->title);
 
@@ -1964,7 +1987,7 @@ static void wmx_close(int conn) {
     return;
   }
 
-  // The client is gone, so a parked read's reply channel is just closed.
+  // The client is gone, so a parked read is answered into nowhere.
   struct parked_read *gone = NULL;
   if (-1 != (slot = find_window_by_kb_conn(conn))) {
     windows[slot].kb_conn = -1;
@@ -1976,9 +1999,8 @@ static void wmx_close(int conn) {
     windows[slot].ctl_conn = -1;
     gone = &windows[slot].park_ctl;
   }
-  if (gone && gone->active) {
-    gone->active = false;
-    close(gone->reply);
+  if (gone) {
+    park_answer(gone, ERROR_IPC_CHANNEL_CLOSED);
   }
 
   close(conn);
@@ -1991,14 +2013,17 @@ static void wmx_close(int conn) {
 
 // The desktop as "0", then window ids, never slots: slots are reused.
 // Cookie 0 is the desktop; cookie n + 1 resumes at windows[n].
-static err_t wmx_getdent(int connection, u64 cookie, struct fs_dirents *out) {
-  if (!is_root_conn(connection)) {
+static err_t wmx_getdent(struct fs_server_request *r) {
+  struct fs_dirents out = {r->buf, r->count, 0};
+  u64 cookie = r->offset;
+  if (!is_root_conn(r->connection)) {
     return ERROR_NOT_A_DIRECTORY;
   }
 
   char name[16];
   if (0 == cookie) {
-    if (!fs_dirents_put(out, 1, 0, "0", 1)) {
+    if (!fs_dirents_put(&out, 1, 0, "0", 1)) {
+      r->length = out.used;
       return ERROR_SUCCESS;
     }
     cookie = 1;
@@ -2008,11 +2033,12 @@ static err_t wmx_getdent(int connection, u64 cookie, struct fs_dirents *out) {
       continue;
     }
     int n = snprintf(name, sizeof(name), "%u", windows[i].id);
-    if (!fs_dirents_put(out, i + 2, windows[i].id, name, (size_t)n)) {
+    if (!fs_dirents_put(&out, i + 2, windows[i].id, name, (size_t)n)) {
       break;
     }
   }
-  return 0 == out->used ? ERROR_END_OF_DIRECTORY : ERROR_SUCCESS;
+  r->length = out.used;
+  return 0 == out.used ? ERROR_END_OF_DIRECTORY : ERROR_SUCCESS;
 }
 
 static const struct fs_server_ops wmx_ops = {
@@ -3472,6 +3498,8 @@ int main(int argc, char **argv) {
   }
 #endif
 
+  // Input reads park until there is an event.
+  fs_server_set_own_output(FS_OP_READ);
   if (!fs_server_init(server_channels, num_channels, &wmx_ops)) {
     exit(1);
   }

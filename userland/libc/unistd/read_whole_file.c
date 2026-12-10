@@ -23,23 +23,52 @@
 #define FETCH_TIMING 0
 #endif
 
-// Sized to the largest single mapping, since creating it backs nothing. -1
-// means fall back to read(), never an error in itself.
+// The file read through a buffer attached to `fd`, which stays attached
+// until `fd` closes. The object is sized to the largest single mapping,
+// since creating it backs nothing. -1 means fall back to read(), never an
+// error in itself.
 static int try_read_whole_file_shm(int fd, size_t *out_size, int *out_shm) {
+  struct stat st;
   int shm;
+  u64 buffer;
+  size_t length = 0;
+  if (0 != fstat(fd, &st)) {
+    return -1;
+  }
+  if (st.st_size <= 0) {
+    return -1;
+  }
+  size_t size = (size_t)st.st_size;
   if (ERROR_SUCCESS != sa_shm_create(ALLOC_MAX_RESERVATION, &shm)) {
     return -1;
   }
-  u64 request_id;
-  u64 length;
-  if (ERROR_SUCCESS != read_into_async(fd, shm, 0, 0, &request_id) ||
-      ERROR_SUCCESS != read_into_result(request_id, &length) || 0 == length) {
-    close(shm);
-    return -1;
+  if (ERROR_SUCCESS != fs_attach_once(fd, shm, size, &buffer)) {
+    goto err_read_whole_file_shm;
   }
-  *out_size = (size_t)length;
+  while (length < size) {
+    u64 request_id;
+    size_t n;
+    if (ERROR_SUCCESS != pread_buf_async(fd, buffer, length, size - length,
+                                         length, &request_id)) {
+      goto err_read_whole_file_shm;
+    }
+    if (ERROR_SUCCESS != pread_buf_result(request_id, &n)) {
+      goto err_read_whole_file_shm;
+    }
+    if (0 == n) {
+      break;
+    }
+    length += n;
+  }
+  if (0 == length) {
+    goto err_read_whole_file_shm;
+  }
+  *out_size = length;
   *out_shm = shm;
   return 0;
+err_read_whole_file_shm:
+  close(shm);
+  return -1;
 }
 
 int read_whole_file(const char *path, void **out_addr, size_t *out_size,

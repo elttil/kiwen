@@ -13,18 +13,31 @@ static int ctl_conn = -1;
 
 static bool event_pending = false;
 static u32 event_seq = 0;
-static bool read_parked = false;
-static u64 parked_request_id;
-static int parked_reply;
+// The ctl connection's read, waiting for a presented frame; NULL for none.
+static struct fs_server_request *parked;
+
+// Answers `r` with the `n` bytes at `data`, copied into r->buf when the
+// client named a buffer of its own.
+static bool answer(struct fs_server_request *r, const void *data, size_t n) {
+  if (r->buf) {
+    memcpy(r->buf, data, n);
+  } else {
+    r->buf = (void *)data;
+  }
+  r->length = n;
+  return fs_server_complete(r, ERROR_SUCCESS);
+}
 
 static void answer_parked(void) {
-  if (!read_parked || !event_pending) {
+  if (!parked) {
+    return;
+  }
+  if (!event_pending) {
     return;
   }
   struct wm_event ev = {WM_EVENT_PRESENTED, event_seq, 0};
-  fs_server_reply(parked_request_id, parked_reply, ERROR_SUCCESS, &ev,
-                  sizeof(ev), -1);
-  read_parked = false;
+  answer(parked, &ev, sizeof(ev));
+  parked = NULL;
   event_pending = false;
 }
 
@@ -34,87 +47,74 @@ void gfx_screen_presented(u32 seq) {
   answer_parked();
 }
 
-static err_t mint(int *slot, int *out_client, int *out_server) {
+static err_t mint(struct fs_server_request *r, int *slot) {
   int reader, writer;
-  err_t e;
-  if (ERROR_SUCCESS != (e = sa_channel(&reader, &writer))) {
-    return e;
-  }
+  TRY(sa_channel(&reader, &writer));
   *slot = reader;
-  *out_client = writer;
-  *out_server = reader;
+  r->handoff = writer;
+  r->server = reader;
   return ERROR_SUCCESS;
 }
 
-static err_t screen_open(int connection, const char *path, int flags,
-                         int *out_client, int *out_server, u64 request_id,
-                         int reply) {
-  (void)flags;
-  (void)request_id;
-  (void)reply;
-  if (connection == top_conn) {
-    if (0 != strcmp(path, "claim")) {
+static err_t screen_open(struct fs_server_request *r) {
+  if (r->connection == top_conn) {
+    if (0 != strcmp(r->path, "claim")) {
       return ERROR_NO_FILE;
     }
     if (-1 != claim_conn) {
       return ERROR_FILE_ALREADY_EXISTS;
     }
-    return mint(&claim_conn, out_client, out_server);
+    return mint(r, &claim_conn);
   }
-  if (connection != claim_conn) {
+  if (r->connection != claim_conn) {
     return ERROR_NO_FILE;
   }
-  if (0 == strcmp(path, "frame")) {
-    *out_client = screen->frame_od;
-    *out_server = -1;
-    return ERROR_SUCCESS;
+  if (0 == strcmp(r->path, "frame")) {
+    // The frame stays ours; the client gets a dup.
+    return sa_dup(screen->frame_od, 0, &r->handoff);
   }
-  if (0 == strcmp(path, "ctl")) {
+  if (0 == strcmp(r->path, "ctl")) {
     if (-1 != ctl_conn) {
       return ERROR_FILE_ALREADY_EXISTS;
     }
-    return mint(&ctl_conn, out_client, out_server);
+    return mint(r, &ctl_conn);
   }
   return ERROR_NO_FILE;
 }
 
-static err_t screen_read(int connection, void *buf, size_t count, size_t offset,
-                         size_t *out_len, u64 request_id, int reply) {
-  if (connection == top_conn && screen->read) {
-    return screen->read(buf, count, offset, out_len);
+static err_t screen_read(struct fs_server_request *r) {
+  if (r->connection == top_conn && screen->read) {
+    // Answered during the call, so one buffer serves every such read.
+    static u8 bytes[FS_DATA_MAX];
+    if (!r->buf) {
+      r->buf = bytes;
+    }
+    return screen->read(r->buf, r->count, r->offset, &r->length);
   }
-  if (connection != ctl_conn) {
+  if (r->connection != ctl_conn) {
     return ERROR_INVALID_ARGUMENT;
   }
-  if (count < sizeof(struct wm_event)) {
-    *out_len = 0;
+  if (r->count < sizeof(struct wm_event)) {
     return ERROR_SUCCESS;
   }
-  if (read_parked) {
-    fs_server_reply(parked_request_id, parked_reply, ERROR_SUCCESS, NULL, 0,
-                    -1);
+  if (parked) {
+    fs_server_complete(parked, ERROR_SUCCESS);
   }
-  read_parked = true;
-  parked_request_id = request_id;
-  parked_reply = reply;
-  if (event_pending) {
-    answer_parked();
-  }
-  return ERROR_READ_WOULD_BLOCK;
+  parked = r;
+  answer_parked();
+  return ERROR_COMPLETES_LATER;
 }
 
-static err_t screen_write(int connection, const void *buf, size_t count,
-                          size_t offset, size_t *out_len, u64 request_id,
-                          int reply) {
-  (void)offset;
-  (void)request_id;
-  (void)reply;
-  if (connection != ctl_conn || count < sizeof(struct wm_request)) {
+static err_t screen_write(struct fs_server_request *r) {
+  if (r->connection != ctl_conn) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  if (r->count < sizeof(struct wm_request)) {
     return ERROR_INVALID_ARGUMENT;
   }
   struct wm_request req;
-  memcpy(&req, buf, sizeof(req));
-  *out_len = count;
+  memcpy(&req, r->buf, sizeof(req));
+  r->length = r->count;
   switch (req.type) {
   case WM_REQ_PRESENT: {
     struct gfx_damage damage;
@@ -131,9 +131,10 @@ static err_t screen_write(int connection, const void *buf, size_t count,
     return ERROR_SUCCESS;
   }
   case WM_REQ_RESIZE:
-    return (req.a == screen->frame->width && req.b == screen->frame->height)
-               ? ERROR_SUCCESS
-               : ERROR_INVALID_ARGUMENT;
+    if (req.a != screen->frame->width || req.b != screen->frame->height) {
+      return ERROR_INVALID_ARGUMENT;
+    }
+    return ERROR_SUCCESS;
   default:
     return ERROR_SUCCESS;
   }
@@ -141,10 +142,9 @@ static err_t screen_write(int connection, const void *buf, size_t count,
 
 static void screen_close(int connection) {
   if (connection == ctl_conn) {
-    if (read_parked) {
-      fs_server_reply(parked_request_id, parked_reply, ERROR_IPC_CHANNEL_CLOSED,
-                      NULL, 0, -1);
-      read_parked = false;
+    if (parked) {
+      fs_server_complete(parked, ERROR_IPC_CHANNEL_CLOSED);
+      parked = NULL;
     }
     event_pending = false;
     ctl_conn = -1;
@@ -165,5 +165,6 @@ void gfx_screen_run(int serve_reader, struct gfx_screen *s,
   screen = s;
   top_conn = serve_reader;
   int channels[] = {serve_reader};
+  fs_server_set_own_output(FS_OP_READ);
   fs_server_run(channels, 1, &screen_ops, poll);
 }

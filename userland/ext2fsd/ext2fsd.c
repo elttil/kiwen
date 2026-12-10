@@ -525,7 +525,7 @@ static size_t read_inode(u32 inode_num, u8 *data, u64 size, u64 offset) {
   return bytes_read;
 }
 
-// --- Async read path, for ext2fsd_read()/ext2fsd_read_into(). A miss
+// --- Async read path, for ext2fsd_read(). A miss
 // fires a fetch and returns; ext2fsd_resolve() reruns from p->bytes_done
 // once it lands. Nothing pins cache entries: each retry re-derives from
 // the inode header, so eviction under a parked request costs a round trip.
@@ -551,86 +551,30 @@ static u64 sda_buffer;
 static u32 fetch_run_max;
 
 // Bounds concurrency, not admission: past it, reads wait in queued_reads.
-// Worst case ACTIVE_MAX * FS_DATA_MAX of staged[].
 #define ACTIVE_MAX 256
-#define PENDING_STAGED_MAX FS_DATA_MAX
 struct pending_request {
   bool in_use;
   u32 inode_num;
   u64 total_count;
   u64 start_offset;
-  u64 client_request_id;
-  int client_reply;
+  struct fs_server_request *request;
   u64 dispatch_start_ms; // for EXT2FSD_REQUEST_LOGGING
 
   u64 bytes_done;
-  // NULL when into_shm or empty; freed in ext2fsd_finish().
+  // Where the bytes go: the client's buffer, or `staged`.
+  u8 *dest;
+  // A plain READ's bytes, ours until fs_server_complete() has copied them.
   u8 *staged;
-
-  // FS_OP_READ_INTO. A whole-file total_count is only known once the inode
-  // resolves, so the client's object is mapped then; an empty result maps
-  // nothing.
-  bool into_shm;
-  bool whole_file;
-  bool sized;
-  int shm;
-  u8 *shm_mapped;
-
-  // A READ_INTO too long to cache: the object is attached to the block
-  // device, which reads into it directly.
-  u8 pass;
-  bool pass_refused;
-  u8 pass_restarts;
-  u64 pass_attach_request;
-  u64 pass_buffer;
-  u64 pass_issued; // bytes of the request copied or handed to the device
-  u32 pass_in_flight;
-  // The file lost blocks after some were handed to the device, which may
-  // since have read one the file no longer owns.
-  bool pass_stale;
-  err_t pass_error;
 };
 static struct pending_request pending[ACTIVE_MAX];
-
-enum { PASS_NONE = 0, PASS_ATTACHING, PASS_ATTACHED };
-
-// Longer reads than this go to the client's object without being cached:
-// they would push everything else out and still not fit.
-#define PASS_MIN_BYTES BLOCK_CACHE_BYTES
-
-#define PASS_MAX 8
-static struct {
-  bool in_use;
-  struct pending_request *p;
-  u64 request_id;
-  u64 buffer_offset;
-  u64 disk_offset;
-  u64 length;
-} passes[PASS_MAX];
-
-// Before any block of `inode_num` is freed.
-static void pass_invalidate(u32 inode_num) {
-  for (int i = 0; i < ACTIVE_MAX; i++) {
-    if (pending[i].in_use && PASS_NONE != pending[i].pass &&
-        pending[i].inode_num == inode_num) {
-      pending[i].pass_stale = true;
-    }
-  }
-}
 
 static void ext2fsd_resolve(struct pending_request *p);
 
 // A read arriving with every active slot busy waits here, unallocated,
 // until ext2fsd_promote_queued() gives it a slot.
 struct queued_read {
-  bool into_shm;
-  bool whole_file;
-  int shm;
   u32 inode_num;
-  u64 total_count;
-  u64 start_offset;
-  u64 client_request_id;
-  int client_reply;
+  struct fs_server_request *request;
 };
 #define QUEUED_READ_INITIAL_CAP 32
 static struct queued_read *queued_reads;
@@ -673,30 +617,25 @@ static struct pending_request *pending_find_free_slot(void) {
   return NULL;
 }
 
-static void pending_dispatch(struct pending_request *p, bool into_shm,
-                             bool whole_file, int shm, u32 inode_num,
-                             u64 total_count, u64 start_offset,
-                             u64 client_request_id, int client_reply) {
+static void pending_dispatch(struct pending_request *p, u32 inode_num,
+                             struct fs_server_request *r) {
   memset(p, 0, sizeof(*p));
   p->in_use = true;
-  p->into_shm = into_shm;
-  p->whole_file = whole_file;
-  p->shm = shm;
   p->inode_num = inode_num;
-  p->total_count = total_count;
-  p->start_offset = start_offset;
-  p->client_request_id = client_request_id;
-  p->client_reply = client_reply;
+  p->total_count = r->count;
+  p->start_offset = r->offset;
+  p->request = r;
   p->dispatch_start_ms = uptime_ms();
-
-  if (!into_shm && total_count > 0) {
-    p->staged = malloc(total_count);
+  p->dest = r->buf;
+  if (!p->dest && r->count > 0) {
+    p->staged = malloc(r->count);
     if (!p->staged) {
-      fs_server_reply(client_request_id, client_reply, ERROR_NO_MEMORY, NULL, 0,
-                      -1);
+      fs_server_complete(r, ERROR_NO_MEMORY);
       p->in_use = false;
       return;
     }
+    p->dest = p->staged;
+    r->buf = p->staged;
   }
 
   ext2fsd_resolve(p);
@@ -708,9 +647,7 @@ static void ext2fsd_promote_queued(struct pending_request *p) {
   if (!queued_read_pop(&q)) {
     return;
   }
-  pending_dispatch(p, q.into_shm, q.whole_file, q.shm, q.inode_num,
-                   q.total_count, q.start_offset, q.client_request_id,
-                   q.client_reply);
+  pending_dispatch(p, q.inode_num, q.request);
 }
 
 static void ext2fsd_retry_pending_opens(void);
@@ -959,12 +896,11 @@ static bool fetch_ahead(inode_t *inode, u32 i, u32 end) {
 #define EXT2FSD_REQUEST_LOGGING 0
 
 static void ext2fsd_finish(struct pending_request *p, err_t status,
-                          size_t len) {
-  #if EXT2FSD_DIAG_LOGGING
-  LOG("DIAG client %s complete request_id=%lu status=%d len=%lu\n",
-      p->into_shm ? "read_into" : "read", (unsigned long)p->client_request_id,
-      status, (unsigned long)len);
-  #endif
+                           size_t len) {
+#if EXT2FSD_DIAG_LOGGING
+  LOG("DIAG client read complete request_id=%lu status=%d len=%lu\n",
+      (unsigned long)p->request->request_id, status, (unsigned long)len);
+#endif
 #if EXT2FSD_REQUEST_LOGGING
   LOG("request(count=%lu) -> %lu bytes, status=%d, %lums wall (dispatch to "
       "reply - may span other clients' requests too, this isn't blocked "
@@ -972,259 +908,12 @@ static void ext2fsd_finish(struct pending_request *p, err_t status,
       (unsigned long)p->total_count, (unsigned long)len, status,
       (unsigned long)(uptime_ms() - p->dispatch_start_ms));
 #endif
-  if (p->into_shm) {
-    fs_server_reply(p->client_request_id, p->client_reply, status, NULL, len,
-                    -1);
-    if (p->shm_mapped) {
-      (void)sa_munmap(p->shm_mapped, p->total_count);
-      p->shm_mapped = NULL;
-    }
-    close(p->shm);
-    p->in_use = false;
-    ext2fsd_promote_queued(p);
-    return;
-  }
-  fs_server_reply(p->client_request_id, p->client_reply, status, p->staged, len,
-                  -1);
+  p->request->length = len;
+  fs_server_complete(p->request, status);
   free(p->staged);
   p->staged = NULL;
   p->in_use = false;
   ext2fsd_promote_queued(p);
-}
-
-// Backs the pages on the client's allocator, never ext2fsd's.
-static err_t pending_map_shm(struct pending_request *p) {
-  void *mapped;
-  err_t e;
-  if (ERROR_SUCCESS !=
-      (e = sa_mmap(NULL, p->total_count, PROT_READ | PROT_WRITE, MAP_SHARED,
-                   p->shm, 0, &mapped))) {
-    return (ERROR_INVALID_ARGUMENT == e) ? ERROR_BUFFER_TOO_SMALL : e;
-  }
-  p->shm_mapped = mapped;
-  return ERROR_SUCCESS;
-}
-
-static void pass_attach_collect(struct pending_request *p) {
-  err_t e = fs_attach_result(p->pass_attach_request, &p->pass_buffer);
-  if (ERROR_SUCCESS == e) {
-    p->pass = PASS_ATTACHED;
-  } else {
-    p->pass = PASS_NONE;
-    p->pass_refused = true;
-  }
-}
-
-static void ext2fsd_on_pass_attached(int od) {
-  for (int i = 0; i < ACTIVE_MAX; i++) {
-    struct pending_request *p = &pending[i];
-    if (p->in_use && PASS_ATTACHING == p->pass &&
-        async_fs_pending_od(p->pass_attach_request) == od) {
-      pass_attach_collect(p);
-      ext2fsd_resolve(p);
-      return;
-    }
-  }
-}
-
-// A refusal leaves the request on the cached path.
-static void pass_begin(struct pending_request *p) {
-  if (p->pass_refused ||
-      ERROR_SUCCESS != fs_attach_async(sda_fd, p->shm, p->total_count,
-                                       &p->pass_attach_request)) {
-    p->pass_refused = true;
-    return;
-  }
-  p->pass = PASS_ATTACHING;
-  p->pass_error = ERROR_SUCCESS;
-  int od = async_fs_pending_od(p->pass_attach_request);
-  if (-1 == od || !fs_server_watch_od(od, ext2fsd_on_pass_attached)) {
-    pass_attach_collect(p);
-  }
-}
-
-static void pass_detach(struct pending_request *p) {
-  u64 request_id;
-  if (ERROR_SUCCESS == fs_detach_async(sda_fd, p->pass_buffer, &request_id)) {
-    async_fs_cancel(request_id);
-  }
-  p->pass = PASS_NONE;
-}
-
-static bool pass_slot_free(void) {
-  for (int i = 0; i < PASS_MAX; i++) {
-    if (!passes[i].in_use) {
-      return true;
-    }
-  }
-  return false;
-}
-
-static void ext2fsd_on_pass_ready(int od);
-
-// Needs a free slot. False if no completion will arrive for it.
-static bool pass_send(struct pending_request *p, u64 buffer_offset,
-                      u64 disk_offset, u64 length) {
-  int slot = -1;
-  for (int i = 0; i < PASS_MAX; i++) {
-    if (!passes[i].in_use) {
-      slot = i;
-      break;
-    }
-  }
-  u64 request_id;
-  err_t e;
-  if (-1 == slot ||
-      ERROR_SUCCESS != (e = pread_buf_async(sda_fd, p->pass_buffer,
-                                            buffer_offset, length, disk_offset,
-                                            &request_id))) {
-    return false;
-  }
-  passes[slot].in_use = true;
-  passes[slot].p = p;
-  passes[slot].request_id = request_id;
-  passes[slot].buffer_offset = buffer_offset;
-  passes[slot].disk_offset = disk_offset;
-  passes[slot].length = length;
-  p->pass_in_flight++;
-  int od = async_fs_pending_od(request_id);
-  if (-1 == od || !fs_server_watch_od(od, ext2fsd_on_pass_ready)) {
-    // Unwatched, nothing would ever collect the reply.
-    size_t n;
-    (void)pread_buf_result(request_id, &n);
-    passes[slot].in_use = false;
-    p->pass_in_flight--;
-    return false;
-  }
-  return true;
-}
-
-static void ext2fsd_on_pass_ready(int od) {
-  int slot = -1;
-  for (int i = 0; i < PASS_MAX; i++) {
-    if (passes[i].in_use && async_fs_pending_od(passes[i].request_id) == od) {
-      slot = i;
-      break;
-    }
-  }
-  if (-1 == slot) {
-    return;
-  }
-  struct pending_request *p = passes[slot].p;
-  u64 buffer_offset = passes[slot].buffer_offset;
-  u64 disk_offset = passes[slot].disk_offset;
-  u64 length = passes[slot].length;
-  size_t n = 0;
-  err_t e = pread_buf_result(passes[slot].request_id, &n);
-  passes[slot].in_use = false;
-  p->pass_in_flight--;
-
-  if (ERROR_SUCCESS != e || 0 == n) {
-    p->pass_error = (ERROR_SUCCESS != e) ? e : ERROR_GENERIC_TODO;
-  } else if (n < length) {
-    u32 blocks = (u32)(n / block_byte_size);
-    if (blocks > 0 && blocks < fetch_run_max) {
-      fetch_run_max = blocks;
-    }
-    if (ERROR_SUCCESS == p->pass_error &&
-        !pass_send(p, buffer_offset + n, disk_offset + n, length - n)) {
-      p->pass_error = ERROR_GENERIC_TODO;
-    }
-  }
-
-  // Every pass-through read, since any of them may be waiting on the slot.
-  for (int i = 0; i < ACTIVE_MAX; i++) {
-    if (pending[i].in_use && PASS_ATTACHED == pending[i].pass) {
-      ext2fsd_resolve(&pending[i]);
-    }
-  }
-}
-
-// Hands the request to the device run by run. Blocks the cache holds are
-// copied from it, since a dirty one is newer than the disk.
-static void pass_resolve(struct pending_request *p, inode_t *inode,
-                         u64 fsize) {
-  if (PASS_ATTACHING == p->pass) {
-    return;
-  }
-  while (ERROR_SUCCESS == p->pass_error && p->pass_issued < p->total_count) {
-    u64 file_offset = p->start_offset + p->pass_issued;
-    u64 left = p->total_count - p->pass_issued;
-    u32 i = (u32)(file_offset / block_byte_size);
-    u32 block_offset = (u32)(file_offset % block_byte_size);
-    u64 len = block_byte_size - block_offset;
-    if (len > left) {
-      len = left;
-    }
-
-    bool parked = false;
-    u32 block = get_block_async(inode, i, &parked);
-    if (parked) {
-      return;
-    }
-    u8 *cached = block ? block_cache_lookup(block) : NULL;
-    if (0 == block || cached) {
-      if (!p->shm_mapped &&
-          ERROR_SUCCESS != (p->pass_error = pending_map_shm(p))) {
-        break;
-      }
-      if (cached) {
-        memcpy(p->shm_mapped + p->pass_issued, cached + block_offset, len);
-      } else {
-        memset(p->shm_mapped + p->pass_issued, 0, len); // sparse hole
-      }
-      p->pass_issued += len;
-      continue;
-    }
-    if (!pass_slot_free()) {
-      return;
-    }
-    u64 run = len;
-    for (u32 n = 1; run < left && n < fetch_run_max; n++) {
-      u32 next = get_block_async(inode, i + n, &parked);
-      if (parked || next != block + n || block_cache_lookup(next)) {
-        break;
-      }
-      u64 more = left - run;
-      run += (more > block_byte_size) ? block_byte_size : more;
-    }
-    if (!pass_send(p, p->pass_issued,
-                   (u64)block * block_byte_size + block_offset, run)) {
-      p->pass_error = ERROR_GENERIC_TODO;
-      break;
-    }
-    p->pass_issued += run;
-  }
-  if (p->pass_in_flight > 0) {
-    return;
-  }
-  if (ERROR_SUCCESS != p->pass_error) {
-    err_t e = p->pass_error;
-    pass_detach(p);
-    ext2fsd_finish(p, e, 0);
-    return;
-  }
-  if (p->pass_stale) {
-    u64 avail = (p->start_offset >= fsize) ? 0 : (fsize - p->start_offset);
-    if (p->total_count > avail) {
-      if (p->shm_mapped) {
-        (void)sa_munmap(p->shm_mapped, p->total_count);
-        p->shm_mapped = NULL;
-      }
-      p->total_count = avail;
-    }
-    p->pass_issued = 0;
-    p->pass_stale = false;
-    // The cached path rereads the block map on every step instead.
-    if (++p->pass_restarts > 2) {
-      pass_detach(p);
-      p->pass_refused = true;
-    }
-    ext2fsd_resolve(p);
-    return;
-  }
-  pass_detach(p);
-  ext2fsd_finish(p, ERROR_SUCCESS, p->total_count);
 }
 
 // Resumable read_inode(): finishes, or parks on one new fetch.
@@ -1238,34 +927,6 @@ static void ext2fsd_resolve(struct pending_request *p) {
 
   u64 fsize = (u64)(((u64)inode._upper_32size << 32) | (u64)inode.low_32size);
 
-  // Once per READ_INTO request: the count is only final once fsize is known.
-  if (p->into_shm && !p->sized) {
-    u64 avail = (p->start_offset >= fsize) ? 0 : (fsize - p->start_offset);
-    p->total_count = p->whole_file ? avail
-                     : (p->total_count > avail) ? avail
-                                                 : p->total_count;
-    if (0 == p->total_count) {
-      ext2fsd_finish(p, ERROR_SUCCESS, 0);
-      return;
-    }
-    p->sized = true;
-    if (p->total_count > PASS_MIN_BYTES) {
-      pass_begin(p);
-    }
-  }
-  if (PASS_NONE != p->pass) {
-    pass_resolve(p, &inode, fsize);
-    return;
-  }
-  if (p->into_shm && !p->shm_mapped) {
-    err_t e;
-    if (ERROR_SUCCESS != (e = pending_map_shm(p))) {
-      ext2fsd_finish(p, e, 0);
-      return;
-    }
-  }
-
-  u8 *dest_base = p->into_shm ? p->shm_mapped : p->staged;
   for (;;) {
     u64 current_offset = p->start_offset + p->bytes_done;
     u64 still_want = p->total_count - p->bytes_done;
@@ -1286,7 +947,7 @@ static void ext2fsd_resolve(struct pending_request *p) {
     if (parked) {
       return;
     }
-    u8 *dest = dest_base + p->bytes_done;
+    u8 *dest = p->dest + p->bytes_done;
     if (0 == block) {
       memset(dest, 0, len); // sparse hole
       p->bytes_done += len;
@@ -1409,10 +1070,6 @@ static bool find_inode_from(u32 start, struct sv file, u32 *out_inode) {
   }
   *out_inode = cur_path_inode;
   return true;
-}
-
-static bool find_inode(struct sv file, u32 *out_inode) {
-  return find_inode_from(EXT2_ROOT_INODE, file, out_inode);
 }
 
 static err_t parse_superblock(void) {
@@ -2315,7 +1972,6 @@ static err_t inode_release_if_unused(u32 inode_num) {
   }
   bool is_directory =
       EXT2_S_IFDIR == (inode.types_permissions & EXT2_TYPE_MASK);
-  pass_invalidate(inode_num);
   inode_truncate_to(&inode, 0);
   // No dtime: e2fsck reads one below s_inodes_count as an orphan-list
   // link, and our clock is seconds since boot.
@@ -2387,8 +2043,7 @@ struct pending_open {
 
   int flags;
 
-  u64 client_request_id;
-  int client_reply;
+  struct fs_server_request *request;
   // The connection the client offered, served from here on if the open
   // succeeds.
   int connection;
@@ -2486,7 +2141,6 @@ static void ext2fsd_open_finish(struct pending_open *p, err_t status,
     inode_t inode;
     get_inode_header(inode_num, &inode);
     if (0 != (inode.types_permissions & EXT2_INODE_MODE_REG)) {
-      pass_invalidate(inode_num);
       inode_truncate_to(&inode, 0);
       if (!write_inode_header(inode_num, &inode)) {
         status = ERROR_GENERIC_TODO;
@@ -2495,7 +2149,7 @@ static void ext2fsd_open_finish(struct pending_open *p, err_t status,
   }
   #if EXT2FSD_DIAG_LOGGING
   LOG("DIAG client open complete request_id=%lu status=%d inode=%u\n",
-      (unsigned long)p->client_request_id, status, inode_num);
+      (unsigned long)p->request->request_id, status, inode_num);
   #endif
   if (ERROR_SUCCESS == status) {
     if (!remember_open_conn(p->connection, inode_num)) {
@@ -2511,7 +2165,7 @@ static void ext2fsd_open_finish(struct pending_open *p, err_t status,
     close(p->connection);
   }
 
-  fs_server_reply(p->client_request_id, p->client_reply, status, NULL, 0, -1);
+  fs_server_complete(p->request, status);
   p->in_use = false;
 }
 
@@ -2597,28 +2251,24 @@ static void ext2fsd_resolve_open(struct pending_open *p) {
   }
 }
 
-// Always ERROR_OPEN_WOULD_BLOCK: ext2fsd_open_finish() sends every reply.
-static err_t ext2fsd_open(int connection, const char *path, int flags,
-                          int *out_client, int *out_server, u64 request_id,
-                          int reply) {
-  (void)out_client;
-  (void)out_server;
-
+// ext2fsd_open_finish() answers every open, during this call or later.
+static err_t ext2fsd_open(struct fs_server_request *r) {
   // find_open_conn() misses only on the root attach connection.
   u32 start_inode;
-  if (!find_open_conn(connection, &start_inode)) {
+  if (!find_open_conn(r->connection, &start_inode)) {
     start_inode = EXT2_ROOT_INODE;
   }
 
-  int offered = fs_server_take_offered();
+  int offered = r->offered;
+  r->offered = -1;
   if (-1 == offered) {
     return ERROR_INVALID_ARGUMENT;
   }
 
-  #if EXT2FSD_DIAG_LOGGING
+#if EXT2FSD_DIAG_LOGGING
   LOG("DIAG client open create request_id=%lu path=%s\n",
-      (unsigned long)request_id, path);
-  #endif
+      (unsigned long)r->request_id, r->path);
+#endif
 
   int slot = -1;
   for (int i = 0; i < PENDING_OPEN_MAX; i++) {
@@ -2635,120 +2285,55 @@ static err_t ext2fsd_open(int connection, const char *path, int flags,
   struct pending_open *p = &pending_opens[slot];
   memset(p, 0, sizeof(*p));
   p->in_use = true;
-  size_t len = strlen(path);
+  size_t len = strlen(r->path);
   if (len >= sizeof(p->path)) {
     len = sizeof(p->path) - 1;
   }
-  memcpy(p->path, path, len);
+  memcpy(p->path, r->path, len);
   p->path[len] = '\0';
   p->path_len = len;
   p->start_inode = start_inode;
-  p->flags = flags;
-  p->client_request_id = request_id;
-  p->client_reply = reply;
+  p->flags = r->flags;
+  p->request = r;
   p->connection = offered;
 
   ext2fsd_resolve_open(p);
-  return ERROR_OPEN_WOULD_BLOCK;
+  return ERROR_COMPLETES_LATER;
 }
 
-// Always ERROR_READ_WOULD_BLOCK: ext2fsd_finish() sends every reply.
-static err_t ext2fsd_read(int connection, void *buf, size_t count,
-                          size_t offset, size_t *out_len, u64 request_id,
-                          int reply) {
-  (void)buf;
-  (void)out_len;
-
+// Into r->buf, the client's buffer, or for a plain READ into bytes
+// pending_dispatch() stages. ext2fsd_finish() answers every read, during
+// this call or later.
+static err_t ext2fsd_read(struct fs_server_request *r) {
   u32 inode_num;
-  if (!find_open_conn(connection, &inode_num)) {
+  if (!find_open_conn(r->connection, &inode_num)) {
     return ERROR_INVALID_ARGUMENT;
   }
 
-  if (count > PENDING_STAGED_MAX) {
-    count = PENDING_STAGED_MAX;
-  }
-
-  #if EXT2FSD_DIAG_LOGGING
+#if EXT2FSD_DIAG_LOGGING
   LOG("DIAG client read create request_id=%lu inode=%u offset=%lu "
       "count=%lu\n",
-      (unsigned long)request_id, inode_num, (unsigned long)offset,
-      (unsigned long)count);
-  #endif
+      (unsigned long)r->request_id, inode_num, (unsigned long)r->offset,
+      (unsigned long)r->count);
+#endif
 
   struct pending_request *p = pending_find_free_slot();
   if (p) {
-    pending_dispatch(p, false, false, -1, inode_num, count, offset, request_id,
-                     reply);
-    return ERROR_READ_WOULD_BLOCK;
+    pending_dispatch(p, inode_num, r);
+    return ERROR_COMPLETES_LATER;
   }
-
-  struct queued_read q = {
-      .into_shm = false,
-      .whole_file = false,
-      .shm = -1,
-      .inode_num = inode_num,
-      .total_count = count,
-      .start_offset = offset,
-      .client_request_id = request_id,
-      .client_reply = reply,
-  };
+  struct queued_read q = {.inode_num = inode_num, .request = r};
   if (!queued_read_push(q)) {
     return ERROR_NO_MEMORY;
   }
-  return ERROR_READ_WOULD_BLOCK;
+  return ERROR_COMPLETES_LATER;
 }
 
-// The mapping waits for ext2fsd_resolve(): with count == 0 the size is
-// unknown until the inode resolves.
-static err_t ext2fsd_read_into(int connection, int shm, size_t count,
-                               size_t offset, u64 request_id, int reply) {
+static err_t ext2fsd_write(struct fs_server_request *r) {
+  size_t count = r->count;
+  size_t offset = r->offset;
   u32 inode_num;
-  if (!find_open_conn(connection, &inode_num)) {
-    close(shm);
-    return ERROR_INVALID_ARGUMENT;
-  }
-
-  bool whole_file = (0 == count);
-
-  #if EXT2FSD_DIAG_LOGGING
-  LOG("DIAG client read_into create request_id=%lu inode=%u offset=%lu "
-      "count=%lu whole_file=%d\n",
-      (unsigned long)request_id, inode_num, (unsigned long)offset,
-      (unsigned long)count, whole_file);
-  #endif
-
-  struct pending_request *p = pending_find_free_slot();
-  if (p) {
-    pending_dispatch(p, true, whole_file, shm, inode_num, count, offset,
-                     request_id, reply);
-    return ERROR_READ_WOULD_BLOCK;
-  }
-
-  struct queued_read q = {
-      .into_shm = true,
-      .whole_file = whole_file,
-      .shm = shm,
-      .inode_num = inode_num,
-      .total_count = count, // finalized in ext2fsd_resolve() if whole_file
-      .start_offset = offset,
-      .client_request_id = request_id,
-      .client_reply = reply,
-  };
-  if (!queued_read_push(q)) {
-    close(shm);
-    return ERROR_NO_MEMORY;
-  }
-  return ERROR_READ_WOULD_BLOCK;
-}
-
-static err_t ext2fsd_write(int connection, const void *buf, size_t count,
-                           size_t offset, size_t *out_len, u64 request_id,
-                           int reply) {
-  (void)request_id;
-  (void)reply;
-
-  u32 inode_num;
-  if (!find_open_conn(connection, &inode_num)) {
+  if (!find_open_conn(r->connection, &inode_num)) {
     return ERROR_INVALID_ARGUMENT;
   }
 
@@ -2768,7 +2353,7 @@ static err_t ext2fsd_write(int connection, const void *buf, size_t count,
     count = (size_t)(max_size - offset);
   }
 
-  const u8 *src = buf;
+  const u8 *src = r->buf;
   size_t written = 0;
   while (written < count) {
     u32 logical = (u32)((offset + written) / block_byte_size);
@@ -2802,15 +2387,15 @@ static err_t ext2fsd_write(int connection, const void *buf, size_t count,
     return ERROR_GENERIC_TODO;
   }
 
-  *out_len = written;
+  r->length = written;
   if (0 == written && count > 0) {
     return ERROR_EXHAUSTED;
   }
   return ERROR_SUCCESS;
 }
 
-static err_t ext2fsd_sync(int connection) {
-  (void)connection;
+static err_t ext2fsd_sync(struct fs_server_request *r) {
+  (void)r;
   ext2fsd_flush_all();
   if (0 != writeback_failures) {
     return ERROR_GENERIC_TODO;
@@ -2818,15 +2403,15 @@ static err_t ext2fsd_sync(int connection) {
   return ERROR_SUCCESS;
 }
 
-static err_t ext2fsd_mkdir(int connection, const char *path, int mode) {
+// open()/mkdir() mode never reaches a server.
+static err_t ext2fsd_mkdir(struct fs_server_request *r) {
   u32 start;
-  if (!find_open_conn(connection, &start)) {
+  if (!find_open_conn(r->connection, &start)) {
     start = EXT2_ROOT_INODE;
   }
-  (void)mode; // open()/mkdir() mode never reaches a server
   u32 dir;
   struct sv name;
-  if (!resolve_parent(start, path, &dir, &name)) {
+  if (!resolve_parent(start, r->path, &dir, &name)) {
     return ERROR_NO_FILE;
   }
   u32 existing;
@@ -2836,14 +2421,14 @@ static err_t ext2fsd_mkdir(int connection, const char *path, int mode) {
   return ext2_create_directory(dir, name, NULL);
 }
 
-static err_t ext2fsd_unlink(int connection, const char *path) {
+static err_t ext2fsd_unlink(struct fs_server_request *r) {
   u32 start;
-  if (!find_open_conn(connection, &start)) {
+  if (!find_open_conn(r->connection, &start)) {
     start = EXT2_ROOT_INODE;
   }
   u32 dir;
   struct sv name;
-  if (!resolve_parent(start, path, &dir, &name)) {
+  if (!resolve_parent(start, r->path, &dir, &name)) {
     return ERROR_NO_FILE;
   }
 
@@ -2862,14 +2447,14 @@ static err_t ext2fsd_unlink(int connection, const char *path) {
   return inode_drop_link(target);
 }
 
-static err_t ext2fsd_rmdir(int connection, const char *path) {
+static err_t ext2fsd_rmdir(struct fs_server_request *r) {
   u32 start;
-  if (!find_open_conn(connection, &start)) {
+  if (!find_open_conn(r->connection, &start)) {
     start = EXT2_ROOT_INODE;
   }
   u32 dir;
   struct sv name;
-  if (!resolve_parent(start, path, &dir, &name)) {
+  if (!resolve_parent(start, r->path, &dir, &name)) {
     return ERROR_NO_FILE;
   }
 
@@ -2901,10 +2486,10 @@ static err_t ext2fsd_rmdir(int connection, const char *path) {
 
 // A cookie is a record's offset, stable because records never move; one can
 // be folded into its predecessor, so a block is always walked from its start.
-static err_t ext2fsd_getdent(int connection, u64 cookie,
-                             struct fs_dirents *out) {
+static err_t ext2fsd_getdent(struct fs_server_request *r) {
+  struct fs_dirents out = {r->buf, r->count, 0};
   u32 inode_num;
-  if (!find_open_conn(connection, &inode_num)) {
+  if (!find_open_conn(r->connection, &inode_num)) {
     return ERROR_INVALID_OD;
   }
 
@@ -2917,7 +2502,7 @@ static err_t ext2fsd_getdent(int connection, u64 cookie,
       (u64)(((u64)dir_inode._upper_32size << 32) | (u64)dir_inode.low_32size);
 
   static u8 block[BLOCK_CACHE_BLOCK_MAX];
-  for (u64 bi = cookie / block_byte_size; bi * block_byte_size < dir_size;
+  for (u64 bi = r->offset / block_byte_size; bi * block_byte_size < dir_size;
        bi++) {
     u32 blk = get_block(&dir_inode, (u32)bi);
     if (0 == blk || !read_block(blk, block, block_byte_size, 0)) {
@@ -2931,16 +2516,20 @@ static err_t ext2fsd_getdent(int connection, u64 cookie,
           off + e->size > block_byte_size) {
         break;
       }
-      if (base + off >= cookie && 0 != e->inode && 0 != e->name_length &&
-          !fs_dirents_put(out, base + off + e->size, e->inode,
-                          (const char *)block + off + sizeof(direntry_header_t),
-                          e->name_length)) {
-        return ERROR_SUCCESS;
+      if (base + off >= r->offset && 0 != e->inode && 0 != e->name_length) {
+        if (!fs_dirents_put(&out, base + off + e->size, e->inode,
+                            (const char *)block + off +
+                                sizeof(direntry_header_t),
+                            e->name_length)) {
+          r->length = out.used;
+          return ERROR_SUCCESS;
+        }
       }
       off += e->size;
     }
   }
-  return 0 == out->used ? ERROR_END_OF_DIRECTORY : ERROR_SUCCESS;
+  r->length = out.used;
+  return 0 == out.used ? ERROR_END_OF_DIRECTORY : ERROR_SUCCESS;
 }
 
 static bool direntry_set_inode(u32 dir_inode_num, struct sv name, u32 inode_num,
@@ -3005,9 +2594,11 @@ static bool ends_in_slash(const char *path) {
   return n > 0 && '/' == path[n - 1];
 }
 
-static err_t ext2fsd_rename(int connection, const char *from, const char *to) {
+static err_t ext2fsd_rename(struct fs_server_request *r) {
+  const char *from = r->path;
+  const char *to = r->to;
   u32 start;
-  if (!find_open_conn(connection, &start)) {
+  if (!find_open_conn(r->connection, &start)) {
     start = EXT2_ROOT_INODE;
   }
   u32 from_dir, to_dir;
@@ -3088,9 +2679,10 @@ static err_t ext2fsd_rename(int connection, const char *from, const char *to) {
   return inode_drop_link(target);
 }
 
-static err_t ext2fsd_truncate(int connection, u64 length) {
+static err_t ext2fsd_truncate(struct fs_server_request *r) {
+  u64 length = r->offset;
   u32 inode_num;
-  if (!find_open_conn(connection, &inode_num)) {
+  if (!find_open_conn(r->connection, &inode_num)) {
     return ERROR_INVALID_OD;
   }
   inode_t inode;
@@ -3105,7 +2697,6 @@ static err_t ext2fsd_truncate(int connection, u64 length) {
   }
   u64 size = ((u64)inode._upper_32size << 32) | (u64)inode.low_32size;
   if (length < size) {
-    pass_invalidate(inode_num);
     inode_truncate_to(&inode, length);
   } else {
     inode.low_32size = (u32)length;
@@ -3117,9 +2708,10 @@ static err_t ext2fsd_truncate(int connection, u64 length) {
 }
 
 // i_mode and st_mode share one encoding.
-static err_t ext2fsd_stat(int connection, struct stat *out) {
+static err_t ext2fsd_stat(struct fs_server_request *r) {
+  struct stat *out = &r->stat;
   u32 inode_num;
-  if (!find_open_conn(connection, &inode_num)) {
+  if (!find_open_conn(r->connection, &inode_num)) {
     return ERROR_INVALID_OD;
   }
 
@@ -3138,7 +2730,6 @@ static err_t ext2fsd_stat(int connection, struct stat *out) {
 static const struct fs_server_ops ext2fsd_ops = {
   .open = ext2fsd_open,
   .read = ext2fsd_read,
-  .read_into = ext2fsd_read_into,
   .write = ext2fsd_write,
   .close = ext2fsd_on_conn_closed,
   .getdent = ext2fsd_getdent,
@@ -3227,6 +2818,9 @@ int main(int argc, char **argv) {
   int server_channels[] = {serve_reader};
   fs_server_set_default_ready(FS_POLL_IN | FS_POLL_OUT);
   fs_server_set_offsets(FS_SERVER_OFFSETS_SEEKABLE);
+  fs_server_set_own_output(FS_OP_READ);
+  // Nothing is staged for a buffer transfer, so none needs a cap.
+  fs_server_set_transfer_max(SIZE_MAX);
   fs_server_run(server_channels, 1, &ext2fsd_ops, ext2fsd_poll);
 
 }

@@ -131,18 +131,12 @@ struct tcp_connection {
   u32 rto_ms;
   u32 retries;
 
-  bool read_pending;
-  u64 pending_request_id;
-  int pending_reply;
-  size_t pending_count;
+  // The parked read, NULL for none.
+  struct fs_server_request *pending_read;
 
   // A write that found send_queue full, completed by tcp_flush_connection()
-  // once there is room.
-  bool write_pending;
-  u64 write_request_id;
-  int write_reply;
-  u8 *write_data;
-  size_t write_len;
+  // once there is room. Its bytes stay in its r->buf until then.
+  struct fs_server_request *pending_write;
 
   u64 last_activity_ms; // of the last segment received
 };
@@ -154,8 +148,7 @@ static struct tcp_connection *quad_index[TCP_QUAD_BUCKETS];
 #define TCP_BACKLOG_MAX 128
 
 struct tcp_parked_accept {
-  u64 request_id;
-  int reply;
+  struct fs_server_request *r;
   u32 flags; // NET_ACCEPT_*
 };
 
@@ -193,9 +186,8 @@ struct tcp_socket {
   struct tcp_connection *con; // SOCKET_CONNECTING and SOCKET_CONNECTED
   struct tcp_listen *listen;  // SOCKET_LISTENING
 
-  bool connect_pending;
-  u64 connect_request_id;
-  int connect_reply;
+  // The parked blocking connect(), NULL for none.
+  struct fs_server_request *pending_connect;
 
   u32 ready; // the FS_POLL_* set last given to libfsserver
   bool ready_reported;
@@ -606,14 +598,13 @@ static void tcp_ack(struct tcp_connection *con, u32 ack_num) {
 }
 
 static void tcp_flush_connection(struct tcp_connection *con) {
-  if (con->write_pending) {
-    u32 written = tcp_queue_data(con, con->write_data, (u32)con->write_len);
+  struct fs_server_request *w = con->pending_write;
+  if (w) {
+    u32 written = tcp_queue_data(con, w->buf, (u32)w->count);
     if (written > 0) {
-      fs_server_reply(con->write_request_id, con->write_reply, ERROR_SUCCESS,
-                      NULL, written, -1);
-      free(con->write_data);
-      con->write_data = NULL;
-      con->write_pending = false;
+      con->pending_write = NULL;
+      w->length = written;
+      fs_server_complete(w, ERROR_SUCCESS);
     }
   }
   while (con->send_head) {
@@ -734,7 +725,7 @@ static void tcp_socket_settle(struct tcp_socket *sock) {
     }
     if ((TCP_STATE_ESTABLISHED == con->state ||
          TCP_STATE_CLOSE_WAIT == con->state) &&
-        !con->write_pending && con->send_queued < TCP_SEND_QUEUE_MAX) {
+        !con->pending_write && con->send_queued < TCP_SEND_QUEUE_MAX) {
       ready |= FS_POLL_OUT;
     }
     break;
@@ -873,29 +864,29 @@ static void accept_queue_remove(struct tcp_connection *con) {
 static void tcp_destroy_connection(struct tcp_connection *con, err_t reason) {
   struct tcp_socket *sock = con->sock;
   bool told = (ERROR_SUCCESS == reason);
-  if (sock && sock->connect_pending) {
-    sock->connect_pending = false;
-    told = fs_server_reply(sock->connect_request_id, sock->connect_reply,
-                           reason, NULL, 0, -1) ||
-           told;
+  if (sock && sock->pending_connect) {
+    struct fs_server_request *r = sock->pending_connect;
+    sock->pending_connect = NULL;
+    if (fs_server_complete(r, reason)) {
+      told = true;
+    }
   }
-  if (con->read_pending) {
-    con->read_pending = false;
+  if (con->pending_read) {
+    struct fs_server_request *r = con->pending_read;
+    con->pending_read = NULL;
     // EOF unless this is the caller to be told.
     err_t status = told ? ERROR_SUCCESS : reason;
-    if (fs_server_reply(con->pending_request_id, con->pending_reply, status,
-                        NULL, 0, -1)) {
+    if (fs_server_complete(r, status)) {
       told = true;
     }
   }
-  if (con->write_pending) {
-    con->write_pending = false;
+  if (con->pending_write) {
+    struct fs_server_request *r = con->pending_write;
+    con->pending_write = NULL;
     err_t status = told ? ERROR_IPC_CHANNEL_CLOSED : reason;
-    if (fs_server_reply(con->write_request_id, con->write_reply, status, NULL,
-                        0, -1)) {
+    if (fs_server_complete(r, status)) {
       told = true;
     }
-    free(con->write_data);
   }
   if (con->listener) {
     struct tcp_socket *listener = con->listener;
@@ -981,10 +972,10 @@ static void tcp_finish(struct tcp_connection *con) {
 }
 
 static void tcp_rx_eof(struct tcp_connection *con) {
-  if (con->read_pending) {
-    con->read_pending = false;
-    fs_server_reply(con->pending_request_id, con->pending_reply, ERROR_SUCCESS,
-                    NULL, 0, -1);
+  struct fs_server_request *r = con->pending_read;
+  if (r) {
+    con->pending_read = NULL;
+    fs_server_complete(r, ERROR_SUCCESS);
   }
 }
 
@@ -1017,11 +1008,12 @@ void tcp_poll(void) {
 // Returns how many leading bytes of `data` were taken.
 static u16 tcp_deliver(struct tcp_connection *con, const u8 *data, u16 len) {
   u16 n = 0;
-  if (con->read_pending) {
-    con->read_pending = false;
-    u16 sent = (u16)min((size_t)len, con->pending_count);
-    if (fs_server_reply(con->pending_request_id, con->pending_reply,
-                        ERROR_SUCCESS, data, sent, -1)) {
+  struct fs_server_request *r = con->pending_read;
+  if (r) {
+    con->pending_read = NULL;
+    u16 sent = (u16)min((size_t)len, r->count);
+    net_output(r, &r->buf, data, sent);
+    if (fs_server_complete(r, ERROR_SUCCESS)) {
       n = sent;
     }
   }
@@ -1070,7 +1062,7 @@ enum accept_outcome {
 };
 
 static enum accept_outcome tcp_accept_deliver(struct tcp_connection *con,
-                                              u64 request_id, int reply,
+                                              struct fs_server_request *r,
                                               u32 flags) {
   int client;
   struct tcp_socket *sock = tcp_socket_new(
@@ -1085,9 +1077,9 @@ static enum accept_outcome tcp_accept_deliver(struct tcp_connection *con,
   }
   fs_server_inherit_buffers(con->listener->od, sock->od);
   struct net_addr peer = net_addr_make(con->remote_ip, con->remote_port);
-  bool delivered = fs_server_reply(request_id, reply, ERROR_SUCCESS, &peer,
-                                   sizeof(peer), client);
-  close(client);
+  r->handoff = client;
+  net_output(r, &r->out, &peer, sizeof(peer));
+  bool delivered = fs_server_complete(r, ERROR_SUCCESS);
   if (!delivered) {
     tcp_socket_discard(sock);
     return ACCEPT_CLIENT_GONE;
@@ -1109,8 +1101,7 @@ static void tcp_accept_drain(struct tcp_socket *listener) {
   struct tcp_connection *con;
   while (q->parked_count > 0 && (con = accept_queue_first_ready(q))) {
     struct tcp_parked_accept a = q->parked[0];
-    if (ACCEPT_CONNECTION_DROPPED ==
-        tcp_accept_deliver(con, a.request_id, a.reply, a.flags)) {
+    if (ACCEPT_CONNECTION_DROPPED == tcp_accept_deliver(con, a.r, a.flags)) {
       continue;
     }
     q->parked_count--;
@@ -1243,10 +1234,10 @@ void tcp_handle(u32 src_ip, u32 dst_ip, const u8 *payload, size_t len) {
       struct tcp_socket *sock = con->sock;
       if (sock) {
         sock->state = SOCKET_CONNECTED;
-        if (sock->connect_pending) {
-          sock->connect_pending = false;
-          fs_server_reply(sock->connect_request_id, sock->connect_reply,
-                          ERROR_SUCCESS, NULL, 0, -1);
+        struct fs_server_request *r = sock->pending_connect;
+        if (r) {
+          sock->pending_connect = NULL;
+          fs_server_complete(r, ERROR_SUCCESS);
         }
       }
     }
@@ -1343,15 +1334,14 @@ err_t tcp_socket_open(int flags, int *out_client, int *out_server) {
 
 void tcp_close(struct tcp_socket *sock) {
   close(sock->od);
-  if (sock->connect_pending) {
-    fs_server_reply(sock->connect_request_id, sock->connect_reply,
-                    ERROR_CONNECTION_ABORTED, NULL, 0, -1);
+  if (sock->pending_connect) {
+    fs_server_complete(sock->pending_connect, ERROR_CONNECTION_ABORTED);
+    sock->pending_connect = NULL;
   }
   struct tcp_listen *q = sock->listen;
   if (q) {
     for (u32 i = 0; i < q->parked_count; i++) {
-      fs_server_reply(q->parked[i].request_id, q->parked[i].reply,
-                      ERROR_CONNECTION_ABORTED, NULL, 0, -1);
+      fs_server_complete(q->parked[i].r, ERROR_CONNECTION_ABORTED);
     }
     while (q->head) {
       struct tcp_connection *con = q->head;
@@ -1366,11 +1356,9 @@ void tcp_close(struct tcp_socket *sock) {
   struct tcp_connection *con = sock->con;
   if (con) {
     tcp_rx_eof(con);
-    if (con->write_pending) {
-      con->write_pending = false;
-      fs_server_reply(con->write_request_id, con->write_reply,
-                      ERROR_IPC_CHANNEL_CLOSED, NULL, 0, -1);
-      free(con->write_data);
+    if (con->pending_write) {
+      fs_server_complete(con->pending_write, ERROR_IPC_CHANNEL_CLOSED);
+      con->pending_write = NULL;
     }
     con->sock = NULL;
     tcp_graceful_close(con);
@@ -1388,18 +1376,23 @@ static err_t tcp_take_error(struct tcp_socket *sock) {
   return e;
 }
 
-err_t tcp_read(struct tcp_socket *sock, void *buf, size_t count,
-               size_t *out_len, u64 request_id, int reply) {
+// Where a read's bytes go when the client named no buffer of its own.
+static u8 read_scratch[FS_DATA_MAX];
+
+err_t tcp_read(struct tcp_socket *sock, struct fs_server_request *r) {
   struct tcp_connection *con = sock->con;
   if (!con) {
     if (SOCKET_DEAD != sock->state) {
       return ERROR_OD_NOT_CONNECTED;
     }
-    *out_len = 0; // EOF once the reason has been told
+    // EOF once the reason has been told.
     return tcp_take_error(sock);
   }
 
-  u32 n = ringbuffer_read(&con->rx_buffer, buf, (u32)count);
+  if (!r->buf) {
+    r->buf = read_scratch;
+  }
+  u32 n = ringbuffer_read(&con->rx_buffer, r->buf, (u32)r->count);
   if (n > 0) {
     // A peer that filled our window waits for this update before sending more.
     u32 edge = con->rcv_nxt + ringbuffer_unused(&con->rx_buffer);
@@ -1407,33 +1400,31 @@ err_t tcp_read(struct tcp_socket *sock, void *buf, size_t count,
         (i32)min(TCP_SEGMENT_MAX, ringbuffer_capacity(&con->rx_buffer) / 2)) {
       con->should_send_ack = true;
     }
-    *out_len = n;
+    r->length = n;
     return ERROR_SUCCESS;
   }
 
   // EOF once the peer has FINed and rx_buffer is drained; otherwise park.
   if (tcp_rx_ended(con)) {
-    *out_len = 0;
     return ERROR_SUCCESS;
   }
 
   if (fs_server_current_oflags() & O_NONBLOCK) {
-    fs_server_reply(request_id, reply, ERROR_READ_WOULD_BLOCK, NULL, 0, -1);
     return ERROR_READ_WOULD_BLOCK;
   }
-  if (con->read_pending) {
+  if (con->pending_read) {
     // One parked read per connection.
     return ERROR_GENERIC_TODO;
   }
-  con->read_pending = true;
-  con->pending_request_id = request_id;
-  con->pending_reply = reply;
-  con->pending_count = count;
-  return ERROR_READ_WOULD_BLOCK;
+  // Delivery points r->buf at the segment again if it was our scratch.
+  if (read_scratch == r->buf) {
+    r->buf = NULL;
+  }
+  con->pending_read = r;
+  return ERROR_COMPLETES_LATER;
 }
 
-err_t tcp_write(struct tcp_socket *sock, const void *buf, size_t count,
-                size_t *out_len, u64 request_id, int reply) {
+err_t tcp_write(struct tcp_socket *sock, struct fs_server_request *r) {
   struct tcp_connection *con = sock->con;
   if (!con) {
     if (SOCKET_DEAD != sock->state) {
@@ -1446,33 +1437,25 @@ err_t tcp_write(struct tcp_socket *sock, const void *buf, size_t count,
   if (TCP_STATE_ESTABLISHED != con->state && TCP_STATE_SYN_SENT != con->state &&
       TCP_STATE_SYN_RECEIVED != con->state &&
       TCP_STATE_CLOSE_WAIT != con->state) {
-    return ERROR_IPC_CHANNEL_CLOSED; // our FIN is queued or sent
+    // Our FIN is queued or sent.
+    return ERROR_IPC_CHANNEL_CLOSED;
   }
 
   // Only queues: tcp_poll() is the one send path.
-  u32 n = tcp_queue_data(con, buf, (u32)count);
-  if (0 == n && count != 0) {
-    if (fs_server_current_oflags() & O_NONBLOCK) {
-      fs_server_reply(request_id, reply, ERROR_WRITE_WOULD_BLOCK, NULL, 0, -1);
-      return ERROR_WRITE_WOULD_BLOCK;
-    }
-    // ERROR_WRITE_WOULD_BLOCK obliges us to answer this request later.
-    if (con->write_pending) {
-      return ERROR_GENERIC_TODO; // one writer at a time, as for reads
-    }
-    con->write_data = malloc(count);
-    if (!con->write_data) {
-      return ERROR_NO_MEMORY;
-    }
-    memcpy(con->write_data, buf, count);
-    con->write_len = count;
-    con->write_request_id = request_id;
-    con->write_reply = reply;
-    con->write_pending = true;
+  u32 n = tcp_queue_data(con, r->buf, (u32)r->count);
+  if (0 != n || 0 == r->count) {
+    r->length = n;
+    return ERROR_SUCCESS;
+  }
+  if (fs_server_current_oflags() & O_NONBLOCK) {
     return ERROR_WRITE_WOULD_BLOCK;
   }
-  *out_len = n;
-  return ERROR_SUCCESS;
+  if (con->pending_write) {
+    // One writer at a time, as for reads.
+    return ERROR_GENERIC_TODO;
+  }
+  con->pending_write = r;
+  return ERROR_COMPLETES_LATER;
 }
 
 // --- FS_OP_CTL ---
@@ -1529,8 +1512,9 @@ static err_t tcp_listen(struct tcp_socket *sock, u32 backlog) {
   return ERROR_SUCCESS;
 }
 
-static err_t tcp_connect(struct tcp_socket *sock, const struct net_addr *addr,
-                         u64 request_id, int reply) {
+// Sends the SYN. ERROR_SUCCESS once the socket is connecting.
+static err_t tcp_connect_start(struct tcp_socket *sock,
+                               const struct net_addr *addr) {
   switch (sock->state) {
   case SOCKET_NEW:
     break;
@@ -1581,40 +1565,45 @@ static err_t tcp_connect(struct tcp_socket *sock, const struct net_addr *addr,
   sock->local_port = local_port;
   sock->con = con;
   sock->state = SOCKET_CONNECTING;
+  return ERROR_SUCCESS;
+}
 
+static err_t tcp_connect(struct tcp_socket *sock, const struct net_addr *addr,
+                         struct fs_server_request *r) {
+  err_t e = tcp_connect_start(sock, addr);
+  if (ERROR_SUCCESS != e) {
+    return e;
+  }
   if (fs_server_current_oflags() & O_NONBLOCK) {
     return ERROR_IN_PROGRESS;
   }
-  sock->connect_pending = true;
-  sock->connect_request_id = request_id;
-  sock->connect_reply = reply;
-  return ERROR_CTL_WOULD_BLOCK;
+  sock->pending_connect = r;
+  return ERROR_COMPLETES_LATER;
 }
 
-static err_t tcp_accept(struct tcp_socket *sock, u32 flags, u64 request_id,
-                        int reply) {
+// tcp_accept_deliver() answers `r` itself, during this call or later.
+static err_t tcp_accept(struct tcp_socket *sock, u32 flags,
+                        struct fs_server_request *r) {
   if (SOCKET_LISTENING != sock->state) {
     return ERROR_INVALID_ARGUMENT;
   }
   struct tcp_listen *q = sock->listen;
   struct tcp_connection *con;
   while ((con = accept_queue_first_ready(q))) {
-    if (ACCEPT_CONNECTION_DROPPED !=
-        tcp_accept_deliver(con, request_id, reply, flags)) {
+    if (ACCEPT_CONNECTION_DROPPED != tcp_accept_deliver(con, r, flags)) {
       tcp_socket_settle(sock);
-      return ERROR_CTL_WOULD_BLOCK;
+      return ERROR_COMPLETES_LATER;
     }
   }
   if (fs_server_current_oflags() & O_NONBLOCK) {
-    fs_server_reply(request_id, reply, ERROR_CTL_WOULD_BLOCK, NULL, 0, -1);
     return ERROR_CTL_WOULD_BLOCK;
   }
   if (q->parked_count >= TCP_PARKED_ACCEPTS) {
     return ERROR_EXHAUSTED;
   }
-  q->parked[q->parked_count++] = (struct tcp_parked_accept){
-      .request_id = request_id, .reply = reply, .flags = flags};
-  return ERROR_CTL_WOULD_BLOCK;
+  q->parked[q->parked_count++] =
+      (struct tcp_parked_accept){.r = r, .flags = flags};
+  return ERROR_COMPLETES_LATER;
 }
 
 static err_t tcp_shutdown(struct tcp_socket *sock, u32 how) {
@@ -1631,11 +1620,9 @@ static err_t tcp_shutdown(struct tcp_socket *sock, u32 how) {
   if (con->fin_queued) {
     return ERROR_SUCCESS;
   }
-  if (con->write_pending) {
-    con->write_pending = false;
-    fs_server_reply(con->write_request_id, con->write_reply,
-                    ERROR_IPC_CHANNEL_CLOSED, NULL, 0, -1);
-    free(con->write_data);
+  if (con->pending_write) {
+    fs_server_complete(con->pending_write, ERROR_IPC_CHANNEL_CLOSED);
+    con->pending_write = NULL;
   }
   return tcp_queue_fin(con);
 }
@@ -1680,15 +1667,30 @@ static err_t tcp_setsockopt(struct tcp_socket *sock, u32 level, u32 name,
   return ERROR_NO_PROTOCOL_OPTION;
 }
 
-err_t tcp_ctl(struct tcp_socket *sock, const void *in, size_t in_len, void *out,
-              size_t out_max, size_t *out_len, u64 request_id, int reply) {
+// NET_CTL_GETSOCKNAME and NET_CTL_GETPEERNAME.
+// Static: the answer is sent after this returns.
+static err_t tcp_name(struct tcp_socket *sock, u32 op,
+                      struct fs_server_request *r) {
+  static struct net_addr addr;
+  if (NET_CTL_GETSOCKNAME == op) {
+    addr = net_addr_make(sock->local_ip, sock->local_port);
+  } else if (SOCKET_CONNECTED == sock->state) {
+    addr = net_addr_make(sock->con->remote_ip, sock->con->remote_port);
+  } else {
+    return ERROR_OD_NOT_CONNECTED;
+  }
+  net_output(r, &r->out, &addr, sizeof(addr));
+  return ERROR_SUCCESS;
+}
+
+err_t tcp_ctl(struct tcp_socket *sock, struct fs_server_request *r) {
   struct net_ctl ctl;
-  if (in_len < sizeof(ctl)) {
+  if (r->count < sizeof(ctl)) {
     return ERROR_INVALID_ARGUMENT;
   }
-  memcpy(&ctl, in, sizeof(ctl));
-  const u8 *payload = (const u8 *)in + sizeof(ctl);
-  size_t payload_len = in_len - sizeof(ctl);
+  memcpy(&ctl, r->buf, sizeof(ctl));
+  const u8 *payload = (const u8 *)r->buf + sizeof(ctl);
+  size_t payload_len = r->count - sizeof(ctl);
   tcp_now_ms = uptime_ms();
 
   switch (ctl.op) {
@@ -1697,34 +1699,21 @@ err_t tcp_ctl(struct tcp_socket *sock, const void *in, size_t in_len, void *out,
   case NET_CTL_LISTEN:
     return tcp_listen(sock, ctl.arg);
   case NET_CTL_CONNECT:
-    return tcp_connect(sock, &ctl.addr, request_id, reply);
+    return tcp_connect(sock, &ctl.addr, r);
   case NET_CTL_ACCEPT:
-    return tcp_accept(sock, ctl.arg, request_id, reply);
+    return tcp_accept(sock, ctl.arg, r);
   case NET_CTL_GETSOCKNAME:
-  case NET_CTL_GETPEERNAME: {
-    struct net_addr addr;
-    if (NET_CTL_GETSOCKNAME == ctl.op) {
-      addr = net_addr_make(sock->local_ip, sock->local_port);
-    } else if (SOCKET_CONNECTED == sock->state) {
-      addr = net_addr_make(sock->con->remote_ip, sock->con->remote_port);
-    } else {
-      return ERROR_OD_NOT_CONNECTED;
-    }
-    if (out_max < sizeof(addr)) {
-      return ERROR_INVALID_ARGUMENT;
-    }
-    memcpy(out, &addr, sizeof(addr));
-    *out_len = sizeof(addr);
-    return ERROR_SUCCESS;
-  }
+  case NET_CTL_GETPEERNAME:
+    return tcp_name(sock, ctl.op, r);
   case NET_CTL_GETSOCKOPT: {
-    i32 value = 0;
-    if (out_max < sizeof(value)) {
-      return ERROR_INVALID_ARGUMENT;
+    // Static: the answer is sent after this returns.
+    static i32 value;
+    value = 0;
+    err_t e = tcp_getsockopt(sock, ctl.level, ctl.name, &value);
+    if (ERROR_SUCCESS != e) {
+      return e;
     }
-    TRY(tcp_getsockopt(sock, ctl.level, ctl.name, &value));
-    memcpy(out, &value, sizeof(value));
-    *out_len = sizeof(value);
+    net_output(r, &r->out, &value, sizeof(value));
     return ERROR_SUCCESS;
   }
   case NET_CTL_SETSOCKOPT: {

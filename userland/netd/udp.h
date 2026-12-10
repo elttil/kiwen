@@ -13,15 +13,15 @@ struct udp_socket;
 // An open of "udp": a socket with no local port and no peer yet.
 err_t udp_socket_open(int flags, int *out_client, int *out_server);
 
-// One datagram, cut to `count`; the sender is NET_CTL_RECVFROM's to report.
-err_t udp_read(struct udp_socket *s, void *buf, size_t count, size_t *out_len,
-               u64 request_id, int reply);
+struct fs_server_request;
+
+// Each returns the answer, or ERROR_COMPLETES_LATER when it keeps `r`.
+// One datagram, cut to r->count; the sender is NET_CTL_RECVFROM's to report.
+err_t udp_read(struct udp_socket *s, struct fs_server_request *r);
 // To the peer connect() set; ERROR_DESTINATION_REQUIRED without one.
-err_t udp_write(struct udp_socket *s, const void *buf, size_t count,
-                size_t *out_len);
+err_t udp_write(struct udp_socket *s, struct fs_server_request *r);
 // The NET_CTL_* requests of sys/netproto.h.
-err_t udp_ctl(struct udp_socket *s, const void *in, size_t in_len, void *out,
-              size_t out_max, size_t *out_len, u64 request_id, int reply);
+err_t udp_ctl(struct udp_socket *s, struct fs_server_request *r);
 
 // netd.c's fs_server_ops.close.
 void udp_close(struct udp_socket *s);

@@ -19,9 +19,6 @@
 // Dumps any kpoll event that does not land on exactly one entry.
 #define FS_SERVER_DIAG 0
 
-// FS_OP_OPEN's server is the only channel try_handle_one() mints. The
-// array is on the stack.
-#define FS_SERVER_MAX_NEW_CHANNELS_PER_CALL 1
 #define FS_SERVER_MAX_EVENTS 32
 // Requests one connection gets handled per fs_server_dispatch().
 #define FS_SERVER_DRAIN_MAX 32
@@ -192,9 +189,6 @@ static struct fs_server_entry *add_entry(int od, int kind,
   return e;
 }
 
-// Removes every entry for `od`, not just the first: KEVENT_DEL_OD
-// tears down every listener on that od in one call, so a surviving row
-// would be stale and never fire again.
 static void polls_answer(int connection, u32 ready);
 static void buffers_drop(const u64 *held);
 
@@ -202,8 +196,9 @@ static bool buffer_held(const u64 *held, u64 id) {
   return 0 != (held[id / 64] & ((u64)1 << (id % 64)));
 }
 
-static int g_cursors_in_flight;
-
+// Removes every entry for `od`, not just the first: KEVENT_DEL_OD
+// tears down every listener on that od in one call, so a surviving row
+// would be stale and never fire again.
 static void remove_entry(int od) {
   bool found = false;
   bool was_client = false;
@@ -218,10 +213,7 @@ static void remove_entry(int od) {
       held[w] |= e->buffers[w];
       e->buffers[w] = 0;
     }
-    if (-1 != e->cursor_reply) {
-      e->cursor_reply = -1;
-      g_cursors_in_flight--;
-    }
+    e->cursor_reply = -1;
     free(e->scope);
     e->scope = NULL;
     e->ctx = NULL;
@@ -254,46 +246,51 @@ struct fs_server_buffer {
   int shm;
   u8 *base;
   size_t length;
+  // READ_BUFs and WRITE_BUFs not yet completed.
   u32 in_flight;
 };
 static struct fs_server_buffer g_buffers[FS_SERVER_MAX_BUFFERS];
 
-// A READ_BUF or WRITE_BUF not yet answered, found by its reply od.
-struct fs_server_transfer {
-  int reply_od;
-  struct fs_server_buffer *buffer;
-  u8 *at;
-  size_t max;
-  // An FS_OP_READV_BUF's first region: answered as one region filled.
-  bool vectored;
-};
-static struct fs_server_transfer *g_transfers;
-static size_t g_transfer_count;
-static size_t g_transfer_cap;
-
 static size_t g_transfer_max = FS_DATA_MAX;
 
-void fs_server_set_transfer_max(size_t max) {
-  g_transfer_max = max;
-}
+void fs_server_set_transfer_max(size_t max) { g_transfer_max = max; }
 
-static bool g_write_batching;
+// Bit n set: FS_OP n's output pointer arrives NULL.
+static u64 g_own_output;
 
-void fs_server_set_write_batching(bool enabled) {
-  g_write_batching = enabled;
-}
+void fs_server_set_own_output(i32 op) { g_own_output |= (u64)1 << op; }
 
-static bool (*g_try_read)(int connection, void *buf, size_t count,
-                          size_t *out_len);
+// A buffer a request is received into. A WRITE or CTL holds its own until
+// answered, since its input lies there.
+struct fs_server_receive {
+  struct fs_server_receive *next;
+  bool held;
+  struct fs_request req;
+};
+// Every one ever made: one, plus one per WRITE or CTL ever waiting at once.
+static struct fs_server_receive *g_receives;
+// The one the request being dispatched arrived in.
+static struct fs_server_receive *g_receive;
 
-void fs_server_set_try_read(bool (*try_read)(int connection, void *buf,
-                                             size_t count, size_t *out_len)) {
-  g_try_read = try_read;
+static struct fs_server_receive *receive_free(void) {
+  for (struct fs_server_receive *b = g_receives; b; b = b->next) {
+    if (!b->held) {
+      return b;
+    }
+  }
+  struct fs_server_receive *b = malloc(sizeof(*b));
+  if (!b) {
+    return NULL;
+  }
+  b->held = false;
+  b->next = g_receives;
+  g_receives = b;
+  return b;
 }
 
 static void buffer_release(struct fs_server_buffer *b) {
   (void)sa_munmap(b->base, b->length);
-  close(b->shm);
+  sa_close(b->shm);
   b->in_use = false;
 }
 
@@ -348,8 +345,11 @@ static err_t buffer_attach(struct fs_server_entry *conn, int shm, u64 length,
 }
 
 static struct fs_server_buffer *buffer_find(const struct fs_server_entry *conn,
-                                           u64 id) {
-  if (id >= FS_SERVER_MAX_BUFFERS || !buffer_held(conn->buffers, id)) {
+                                            u64 id) {
+  if (id >= FS_SERVER_MAX_BUFFERS) {
+    return NULL;
+  }
+  if (!buffer_held(conn->buffers, id)) {
     return NULL;
   }
   return &g_buffers[id];
@@ -360,9 +360,14 @@ static struct fs_server_buffer *buffer_find(const struct fs_server_entry *conn,
 static bool buffer_range(const struct fs_server_entry *conn,
                          const struct fs_request *req, size_t body_len,
                          struct fs_server_buffer **out_buffer, u8 **out_at) {
+  if (body_len < sizeof(req->buffer_offset)) {
+    return false;
+  }
   struct fs_server_buffer *b = buffer_find(conn, req->handle);
-  if (!b || body_len < sizeof(req->buffer_offset) ||
-      req->buffer_offset > b->length ||
+  if (!b) {
+    return false;
+  }
+  if (req->buffer_offset > b->length ||
       req->arg > b->length - req->buffer_offset) {
     return false;
   }
@@ -371,71 +376,10 @@ static bool buffer_range(const struct fs_server_entry *conn,
   return true;
 }
 
-// The buffer, address and length a region of a vectored request names, false
-// unless all of it lies inside a buffer `conn` holds.
-static bool entry_range(const struct fs_server_entry *conn,
-                        const struct fs_buf_entry *entry,
-                        struct fs_server_buffer **out_buffer, u8 **out_at,
-                        size_t *out_len) {
-  struct fs_server_buffer *b = buffer_find(conn, entry->handle);
-  if (!b || entry->buffer_offset > b->length ||
-      entry->length > b->length - entry->buffer_offset) {
-    return false;
+static void transfer_end(struct fs_server_buffer *b) {
+  if (0 == --b->in_flight && b->ended) {
+    buffer_release(b);
   }
-  *out_buffer = b;
-  *out_at = b->base + entry->buffer_offset;
-  *out_len = entry->length < g_transfer_max ? entry->length : g_transfer_max;
-  return true;
-}
-
-static bool transfer_begin(struct fs_server_buffer *b, int reply_od, u8 *at,
-                           size_t max, bool vectored) {
-  if (g_transfer_count == g_transfer_cap) {
-    size_t cap = g_transfer_cap ? 2 * g_transfer_cap : 32;
-    struct fs_server_transfer *grown =
-        realloc(g_transfers, cap * sizeof(*grown));
-    if (!grown) {
-      return false;
-    }
-    g_transfers = grown;
-    g_transfer_cap = cap;
-  }
-  g_transfers[g_transfer_count++] = (struct fs_server_transfer){
-      .reply_od = reply_od,
-      .buffer = b,
-      .at = at,
-      .max = max,
-      .vectored = vectored};
-  b->in_flight++;
-  return true;
-}
-
-// Ends the transfer answered on `reply_od`, false if there is none. `data`,
-// if not NULL, is copied to where the transfer's bytes go; *length is
-// clamped to what the request allowed.
-static bool transfer_finish(int reply_od, const void *data, size_t *length,
-                            bool *out_vectored) {
-  for (size_t i = 0; i < g_transfer_count; i++) {
-    if (g_transfers[i].reply_od != reply_od) {
-      continue;
-    }
-    struct fs_server_transfer t = g_transfers[i];
-    g_transfers[i] = g_transfers[--g_transfer_count];
-    if (*length > t.max) {
-      *length = t.max;
-    }
-    if (data && *length > 0) {
-      memcpy(t.at, data, *length);
-    }
-    if (0 == --t.buffer->in_flight && t.buffer->ended) {
-      buffer_release(t.buffer);
-    }
-    if (out_vectored) {
-      *out_vectored = t.vectored;
-    }
-    return true;
-  }
-  return false;
 }
 
 static u32 g_default_ready;
@@ -454,6 +398,32 @@ static u32 client_ready(const struct fs_server_entry *conn) {
   return conn->ready_set ? conn->ready : g_default_ready;
 }
 
+// ~32KB each, too big for the stack. g_reply's data[] is where an op puts
+// its answer during its call on a server that does not complete later;
+// g_answer carries every other reply.
+static struct fs_reply g_reply;
+static struct fs_reply g_answer;
+
+// -1 attaches nothing.
+static bool reply_send(int reply_od, const void *reply, size_t length,
+                       int attached_od) {
+  int attached = attached_od;
+  return ERROR_SUCCESS == sa_ipc_send(reply_od, reply, length, &attached,
+                                      (-1 == attached_od) ? 0 : 1, NULL,
+                                      TIMEOUT_IPC_DEFAULT);
+}
+
+// A reply without data or an od, for a request no op sees. Closes reply_od.
+static void reply_status(u64 request_id, int reply_od, err_t status,
+                         u64 length) {
+  memset(&g_answer, 0, FS_REPLY_HEADER_SIZE);
+  g_answer.request_id = request_id;
+  g_answer.status = status;
+  g_answer.length = length;
+  reply_send(reply_od, &g_answer, FS_REPLY_HEADER_SIZE, -1);
+  sa_close(reply_od);
+}
+
 // Answers and drops every poll parked on `connection` that `ready` satisfies.
 static void polls_answer(int connection, u32 ready) {
   for (int i = 0; i < g_entries_high_water; i++) {
@@ -469,14 +439,14 @@ static void polls_answer(int connection, u32 ready) {
     int reply = e->od;
     u64 request_id = e->poll_request_id;
     remove_entry(reply);
-    fs_server_reply(request_id, reply, ERROR_SUCCESS, NULL, revents, -1);
+    reply_status(request_id, reply, ERROR_SUCCESS, revents);
   }
 }
 
 // False means nothing was parked, and the caller still owns `reply`.
 static bool poll_park(int connection, u64 request_id, int reply, u32 events) {
-  struct fs_server_entry *e = add_entry(reply, FS_SERVER_ENTRY_POLL, NULL, 0,
-                                        NULL, O_RDWR, NULL, 0);
+  struct fs_server_entry *e =
+      add_entry(reply, FS_SERVER_ENTRY_POLL, NULL, 0, NULL, O_RDWR, NULL, 0);
   if (!e) {
     return false;
   }
@@ -506,11 +476,16 @@ static bool client_listen(struct fs_server_entry *conn, bool listen) {
 
 void fs_server_hold_client(int od, bool hold) {
   struct fs_server_entry *conn = find_client(od);
-  if (!conn || hold == conn->held) {
+  if (!conn) {
     return;
   }
-  if (!conn->cursor_parked && !client_listen(conn, !hold)) {
+  if (hold == conn->held) {
     return;
+  }
+  if (!conn->cursor_parked) {
+    if (!client_listen(conn, !hold)) {
+      return;
+    }
   }
   conn->held = hold;
 }
@@ -533,51 +508,38 @@ static bool request_offset(const struct fs_server_entry *conn, u64 sent,
   return true;
 }
 
-// Before the op runs: a deferring op may answer from inside its own call.
-static void cursor_begin(struct fs_server_entry *conn, bool at_cursor,
-                         int reply_od) {
-  if (at_cursor && FS_SERVER_OFFSETS_SEEKABLE == g_offsets) {
-    conn->cursor_reply = reply_od;
-    g_cursors_in_flight++;
-  }
-}
-
-static void cursor_end(struct fs_server_entry *conn, int conn_od,
-                       bool at_cursor, err_t status, size_t length) {
-  if (!at_cursor || !conn->in_use || conn->od != conn_od) {
+// Before the op runs: it may complete from inside its own call.
+static void cursor_begin(struct fs_server_request *r) {
+  if (!r->at_cursor) {
     return;
   }
-  if (-1 != conn->cursor_reply) {
-    conn->cursor_reply = -1;
-    g_cursors_in_flight--;
-  }
-  if (ERROR_SUCCESS == status) {
-    conn->position += length;
-  }
-}
-
-static void cursor_answered(int reply_od, bool delivered, err_t status,
-                            size_t length) {
-  if (0 == g_cursors_in_flight) {
+  if (FS_SERVER_OFFSETS_SEEKABLE != g_offsets) {
     return;
   }
-  for (int i = 0; i < g_entries_high_water; i++) {
-    struct fs_server_entry *conn = g_entries[i];
-    if (!conn->in_use || conn->cursor_reply != reply_od) {
-      continue;
-    }
+  r->conn->cursor_reply = r->reply_od;
+}
+
+static void cursor_end(struct fs_server_request *r, bool delivered,
+                       err_t status, size_t length) {
+  struct fs_server_entry *conn = r->conn;
+  if (!r->at_cursor) {
+    return;
+  }
+  // Closed meanwhile, its slot possibly taken by another connection.
+  if (!conn->in_use || conn->od != r->connection) {
+    return;
+  }
+  if (conn->cursor_reply == r->reply_od) {
     conn->cursor_reply = -1;
-    g_cursors_in_flight--;
-    if (delivered && ERROR_SUCCESS == status) {
-      conn->position += length;
-    }
     if (conn->cursor_parked) {
       conn->cursor_parked = false;
       if (!conn->held) {
         client_listen(conn, true);
       }
     }
-    return;
+  }
+  if (delivered && ERROR_SUCCESS == status) {
+    conn->position += length;
   }
 }
 
@@ -592,26 +554,22 @@ void fs_server_set_ready(int od, u32 ready) {
 }
 
 bool fs_server_watch_od(int od, void (*on_ready)(int od)) {
-  return NULL != add_entry(od, FS_SERVER_ENTRY_WATCHED, on_ready, KEVENT_CAN_READ, NULL,
-                   O_RDWR, NULL, 0);
+  return NULL != add_entry(od, FS_SERVER_ENTRY_WATCHED, on_ready,
+                           KEVENT_CAN_READ, NULL, O_RDWR, NULL, 0);
 }
 
-void fs_server_unwatch_od(int od) {
-  remove_entry(od);
-}
+void fs_server_unwatch_od(int od) { remove_entry(od); }
 
-void fs_server_remove_client(int od) {
-  remove_entry(od);
-}
+void fs_server_remove_client(int od) { remove_entry(od); }
 
 bool fs_server_add_client(int od) {
-  return NULL != add_entry(od, FS_SERVER_ENTRY_CLIENT, NULL, KEVENT_CAN_READ, NULL,
-                   O_RDWR, NULL, 0);
+  return NULL != add_entry(od, FS_SERVER_ENTRY_CLIENT, NULL, KEVENT_CAN_READ,
+                           NULL, O_RDWR, NULL, 0);
 }
 
 bool fs_server_add_client_ctx(int od, int oflags, void *ctx, int ctx_type) {
-  return NULL != add_entry(od, FS_SERVER_ENTRY_CLIENT, NULL, KEVENT_CAN_READ, NULL,
-                   oflags, ctx, ctx_type);
+  return NULL != add_entry(od, FS_SERVER_ENTRY_CLIENT, NULL, KEVENT_CAN_READ,
+                           NULL, oflags, ctx, ctx_type);
 }
 
 static void *g_current_ctx;
@@ -625,9 +583,7 @@ void *fs_server_current_ctx(int *out_type) {
   return g_current_ctx;
 }
 
-int fs_server_current_oflags(void) {
-  return g_current_oflags;
-}
+int fs_server_current_oflags(void) { return g_current_oflags; }
 
 bool fs_server_add_client_under(int od, const char *scope, int oflags) {
   char stored[FS_PATH_MAX];
@@ -641,7 +597,7 @@ bool fs_server_add_client_under(int od, const char *scope, int oflags) {
     }
   }
   return NULL != add_entry(od, FS_SERVER_ENTRY_CLIENT, NULL, KEVENT_CAN_READ,
-                   scope ? stored : NULL, oflags, NULL, 0);
+                           scope ? stored : NULL, oflags, NULL, 0);
 }
 
 static struct fs_server_entry *find_client(int od) {
@@ -661,63 +617,136 @@ void fs_server_inherit_buffers(int from, int to) {
     return;
   }
   for (int i = 0; i < FS_SERVER_MAX_BUFFERS; i++) {
-    if (buffer_held(parent->buffers, (u64)i) &&
-        !buffer_held(child->buffers, (u64)i)) {
-      g_buffers[i].holders++;
-      child->buffers[i / 64] |= (u64)1 << (i % 64);
+    if (!buffer_held(parent->buffers, (u64)i)) {
+      continue;
     }
+    if (buffer_held(child->buffers, (u64)i)) {
+      continue;
+    }
+    g_buffers[i].holders++;
+    child->buffers[i / 64] |= (u64)1 << (i % 64);
   }
 }
 
-// -1 attaches nothing.
-static bool reply_send(int reply_od, const void *reply, size_t length,
-                       int attached_od) {
-  int attached = attached_od;
-  return ERROR_SUCCESS == sa_ipc_send(reply_od, reply, length, &attached,
-                                      (-1 == attached_od) ? 0 : 1, NULL,
-                                      TIMEOUT_IPC_DEFAULT);
+// Requests are reused, never freed: one in flight per waiting client.
+static struct fs_server_request *g_free_requests;
+
+static struct fs_server_request *request_new(void) {
+  struct fs_server_request *r = g_free_requests;
+  if (!r) {
+    return malloc(sizeof(*r));
+  }
+  g_free_requests = r->next_free;
+  return r;
 }
 
-bool fs_server_reply(u64 request_id, int reply_od, err_t status,
-                     const void *data, size_t length, int attached_od) {
-  static struct fs_reply reply; // ~32KB, too big for the stack
-  memset(&reply, 0, sizeof(reply));
-  reply.request_id = request_id;
-  reply.status = status;
+static void request_free(struct fs_server_request *r) {
+  r->next_free = g_free_requests;
+  g_free_requests = r;
+}
+
+// An open mints a sibling handle, not a subtree, unless the server says
+// otherwise by registering the od itself before completing - which is the
+// only way a scoped view gets composed paths.
+static void register_new_conn(int od, int oflags) {
+  if (find_client(od)) {
+    return;
+  }
+  add_entry(od, FS_SERVER_ENTRY_CLIENT, NULL, KEVENT_CAN_READ, NULL, oflags,
+            NULL, 0);
+}
+
+// The bytes of an answer at `from`, at most `max`, into the reply. `from` is
+// already there when the op wrote into g_reply during its call.
+static size_t reply_data(const struct fs_server_request *r,
+                         struct fs_reply *reply, const void *from, size_t max,
+                         size_t length) {
+  size_t n = length < max ? length : max;
+  if (0 == n) {
+    return 0;
+  }
+  if (!r->output_in_reply) {
+    memcpy(reply->data, from, n);
+  }
+  return n;
+}
+
+bool fs_server_complete(struct fs_server_request *r, err_t status) {
+  size_t length = r->length;
+  struct fs_reply *reply = r->output_in_reply ? &g_reply : &g_answer;
   size_t data_len = 0;
-  bool vectored = false;
-  if (g_transfer_count > 0 &&
-      transfer_finish(reply_od, data, &length, &vectored)) {
-    reply.length = length;
-    if (vectored) {
-      u32 filled = (u32)length;
-      memcpy(reply.data, &filled, sizeof(filled));
-      reply.length = 1;
-      data_len = sizeof(filled);
+  int attached = r->handoff;
+  memset(reply, 0, FS_REPLY_HEADER_SIZE);
+  reply->request_id = r->request_id;
+  reply->status = status;
+  reply->handle = r->handle;
+  switch (r->op) {
+  case FS_OP_OPEN:
+    if (ERROR_SUCCESS == status && -1 != r->server) {
+      register_new_conn(r->server, r->flags);
     }
-  } else if (data && length > 0) {
-    if (length > FS_DATA_MAX) {
-      length = FS_DATA_MAX;
+    break;
+  case FS_OP_READ:
+    data_len = reply_data(r, reply, r->buf, r->count, length);
+    reply->length = data_len;
+    break;
+  case FS_OP_READ_BUF:
+  case FS_OP_WRITE_BUF:
+    reply->length = length < r->count ? length : r->count;
+    break;
+  case FS_OP_GETDENT:
+    if (ERROR_SUCCESS == status && 0 == length) {
+      reply->status = ERROR_END_OF_DIRECTORY;
+      break;
     }
-    memcpy(reply.data, data, length);
-    reply.length = length;
-    data_len = length;
-  } else {
-    reply.length = length; // a deferred write's byte count
+    if (ERROR_SUCCESS == status) {
+      data_len = reply_data(r, reply, r->buf, r->count, length);
+      reply->length = data_len;
+    }
+    break;
+  case FS_OP_STAT:
+    if (ERROR_SUCCESS == status) {
+      memcpy(reply->data, &r->stat, sizeof(r->stat));
+      data_len = sizeof(r->stat);
+      reply->length = sizeof(r->stat);
+    }
+    break;
+  case FS_OP_CTL:
+    if (ERROR_SUCCESS != status) {
+      attached = -1;
+      break;
+    }
+    data_len = reply_data(r, reply, r->out, r->out_max, length);
+    reply->length = data_len;
+    break;
+  default:
+    reply->length = length;
+    break;
   }
   bool delivered =
-      reply_send(reply_od, &reply, FS_REPLY_HEADER_SIZE + data_len, attached_od);
-  cursor_answered(reply_od, delivered, status, reply.length);
-  close(reply_od);
+      reply_send(r->reply_od, reply, FS_REPLY_HEADER_SIZE + data_len, attached);
+  cursor_end(r, delivered, reply->status, reply->length);
+  sa_close(r->reply_od);
+  sa_close(r->offered);
+  sa_close(r->handoff);
+  if (r->transfer) {
+    transfer_end(r->transfer);
+  }
+  if (r->input) {
+    r->input->held = false;
+  }
+  request_free(r);
   return delivered;
 }
 
-// Carries what the dispatch loop cannot otherwise know about the
-// connection FS_OP_OPEN just minted.
-struct fs_server_new_conn {
-  int od;
-  int oflags;
-};
+// What an op returned: its answer, or ERROR_COMPLETES_LATER when it kept `r`,
+// which may already be answered and gone.
+static void op_returned(struct fs_server_request *r, err_t status) {
+  if (ERROR_COMPLETES_LATER == status) {
+    return;
+  }
+  fs_server_complete(r, status);
+}
 
 static bool fs_conn_writable(const struct fs_server_entry *conn) {
   return 0 != (conn->oflags & O_WRITE);
@@ -810,8 +839,8 @@ static bool path_join_scoped(char *out, size_t out_size, const char *scope,
                              const char *rel) {
   // An empty `rel` means the connection's own directory, so it keeps
   // the trailing slash rather than composing to the bare scope.
-  int n = snprintf(out, out_size, "%s%s%s", scope,
-                   ('\0' != *scope) ? "/" : "", rel);
+  int n = snprintf(out, out_size, "%s%s%s", scope, ('\0' != *scope) ? "/" : "",
+                   rel);
   // Truncation would shorten the composed path and so widen the scope.
   return n >= 0 && (size_t)n < out_size;
 }
@@ -857,607 +886,603 @@ bool fs_dirents_put(struct fs_dirents *out, u64 d_off, u32 ino,
   return true;
 }
 
-// The connection the OPEN being dispatched offered, until a handler takes
-// it; closed once the handler returns.
-static int g_offered = -1;
+static const struct fs_server_ops *g_ops;
 
-int fs_server_take_offered(void) {
-  int offered = g_offered;
-  g_offered = -1;
-  return offered;
+// ops->stat for libfsserver's own use. The op must answer during its call.
+static err_t stat_now(struct fs_server_entry *conn, struct stat *out) {
+  struct fs_server_request r = {
+      .connection = conn->od,
+      .offered = -1,
+      .handoff = -1,
+      .server = -1,
+      .op = FS_OP_STAT,
+      .reply_od = -1,
+      .conn = conn,
+  };
+  err_t e = g_ops->stat(&r);
+  if (ERROR_COMPLETES_LATER == e) {
+    LOG("ops->stat answered after its call; SEEK_END and O_APPEND need it "
+        "during\n");
+    abort();
+  }
+  *out = r.stat;
+  return e;
+}
+
+static bool op_takes_od(i32 op) {
+  switch (op) {
+  case FS_OP_OPEN:
+  case FS_OP_ATTACH:
+  case FS_OP_GET_BUF:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Every path-taking op resolves its path here and nowhere else.
+static bool request_path(struct fs_server_request *r, struct fs_request *req,
+                         size_t body_len) {
+  size_t end = body_len < FS_PATH_MAX ? body_len : FS_PATH_MAX - 1;
+  req->path[end] = '\0';
+  return path_resolve(r->conn, req->path, r->path);
+}
+
+// The `count` input bytes at `from`, inside the received request, which the
+// request holds until it is answered.
+static void request_input(struct fs_server_request *r, void *from,
+                          size_t count) {
+  r->buf = from;
+  r->count = count;
+  r->input = g_receive;
+  g_receive->held = true;
+}
+
+// Where the op answers into, unless it brings its own.
+static void *request_output(struct fs_server_request *r) {
+  if (g_own_output & ((u64)1 << r->op)) {
+    return NULL;
+  }
+  r->output_in_reply = true;
+  return g_reply.data;
+}
+
+static void handle_open(struct fs_server_request *r, struct fs_request *req,
+                        size_t body_len, int supplied) {
+  r->offered = supplied;
+  // Without this a read-only connection hands out read-write children,
+  // so a caller can reopen its way back to the access it was denied.
+  r->flags = (int)req->arg & (r->conn->oflags | ~O_ACCMODE);
+  if (!request_path(r, req, body_len)) {
+    fs_server_complete(r, ERROR_NO_FILE);
+    return;
+  }
+  if (r->flags & (O_CREAT | O_TRUNC)) {
+    if (!fs_conn_writable(r->conn)) {
+      fs_server_complete(r, ERROR_PERMISSION_DENIED);
+      return;
+    }
+  }
+  if (!g_ops->open) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  op_returned(r, g_ops->open(r));
+}
+
+static void run_read(struct fs_server_request *r, struct fs_request *req) {
+  if (!fs_conn_readable(r->conn)) {
+    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    return;
+  }
+  if (!request_offset(r->conn, req->offset, &r->at_cursor, &r->offset)) {
+    fs_server_complete(r, ERROR_OD_HAS_NO_LSEEK);
+    return;
+  }
+  if (!g_ops->read) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  cursor_begin(r);
+  op_returned(r, g_ops->read(r));
+}
+
+static void handle_read(struct fs_server_request *r, struct fs_request *req) {
+  r->count = req->arg < FS_DATA_MAX ? req->arg : FS_DATA_MAX;
+  r->buf = request_output(r);
+  run_read(r, req);
+}
+
+static void handle_read_buf(struct fs_server_request *r, struct fs_request *req,
+                            size_t body_len) {
+  struct fs_server_buffer *buffer;
+  u8 *at;
+  if (!buffer_range(r->conn, req, body_len, &buffer, &at)) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  buffer->in_flight++;
+  r->transfer = buffer;
+  r->buf = at;
+  r->count = req->arg < g_transfer_max ? req->arg : g_transfer_max;
+  run_read(r, req);
+}
+
+static void run_write(struct fs_server_request *r, struct fs_request *req) {
+  struct fs_server_entry *conn = r->conn;
+  // No open is involved here, so the flag mask on open cannot gate it.
+  if (!fs_conn_writable(conn)) {
+    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    return;
+  }
+  if (!request_offset(conn, req->offset, &r->at_cursor, &r->offset)) {
+    fs_server_complete(r, ERROR_OD_HAS_NO_LSEEK);
+    return;
+  }
+  // Atomic only while the size is not changed before the write lands:
+  // nothing else is dispatched between reading it and calling ops->write.
+  if (conn->oflags & O_APPEND) {
+    if (g_ops->stat) {
+      struct stat st;
+      if (ERROR_SUCCESS == stat_now(conn, &st)) {
+        r->offset = (u64)st.st_size;
+      }
+    }
+  }
+  if (r->at_cursor) {
+    conn->position = r->offset;
+  }
+  if (!g_ops->write) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  cursor_begin(r);
+  op_returned(r, g_ops->write(r));
+}
+
+static void handle_write(struct fs_server_request *r, struct fs_request *req,
+                         size_t body_len) {
+  size_t count = req->arg < body_len ? req->arg : body_len;
+  request_input(r, req->data, count);
+  run_write(r, req);
+}
+
+static void handle_write_buf(struct fs_server_request *r,
+                             struct fs_request *req, size_t body_len) {
+  struct fs_server_buffer *buffer;
+  u8 *at;
+  if (!buffer_range(r->conn, req, body_len, &buffer, &at)) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  buffer->in_flight++;
+  r->transfer = buffer;
+  r->buf = at;
+  r->count = req->arg < g_transfer_max ? req->arg : g_transfer_max;
+  run_write(r, req);
+}
+
+static void handle_attach(struct fs_server_request *r, struct fs_request *req,
+                          int supplied) {
+  if (-1 == supplied) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  err_t e = buffer_attach(r->conn, supplied, req->arg, &r->handle);
+  if (ERROR_SUCCESS != e) {
+    sa_close(supplied);
+  }
+  fs_server_complete(r, e);
+}
+
+static void handle_get_buf(struct fs_server_request *r, struct fs_request *req,
+                           int supplied) {
+  int shm;
+  if (-1 == supplied) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  err_t e = sa_shm_create_from(supplied, req->arg, &shm);
+  sa_close(supplied);
+  if (ERROR_SUCCESS != e) {
+    fs_server_complete(r, e);
+    return;
+  }
+  // The buffer keeps `shm`; the client gets a dup of it.
+  e = sa_dup(shm, 0, &r->handoff);
+  if (ERROR_SUCCESS != e) {
+    sa_close(shm);
+    fs_server_complete(r, e);
+    return;
+  }
+  e = buffer_attach(r->conn, shm, req->arg, &r->handle);
+  if (ERROR_SUCCESS != e) {
+    sa_close(shm);
+    fs_server_complete(r, e);
+    return;
+  }
+  fs_server_complete(r, ERROR_SUCCESS);
+}
+
+static void handle_detach(struct fs_server_request *r, struct fs_request *req) {
+  u64 id = req->handle;
+  struct fs_server_buffer *b = buffer_find(r->conn, id);
+  if (!b) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  r->conn->buffers[id / 64] &= ~((u64)1 << (id % 64));
+  buffer_unhold(b);
+  fs_server_complete(r, ERROR_SUCCESS);
+}
+
+static void handle_ctl(struct fs_server_request *r, struct fs_request *req,
+                       size_t body_len) {
+  size_t in_len = req->arg < body_len ? req->arg : body_len;
+  if (!g_ops->ctl) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  request_input(r, req->data, in_len);
+  r->out = request_output(r);
+  r->out_max = FS_DATA_MAX;
+  op_returned(r, g_ops->ctl(r));
+}
+
+static void handle_getdent(struct fs_server_request *r,
+                           struct fs_request *req) {
+  size_t size = req->arg < FS_DATA_MAX ? req->arg : FS_DATA_MAX;
+  if (size < FS_DIRENT_SIZE(255)) {
+    size = FS_DIRENT_SIZE(255);
+  }
+  if (!g_ops->getdent) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  r->offset = req->offset;
+  r->buf = request_output(r);
+  r->count = size;
+  op_returned(r, g_ops->getdent(r));
+}
+
+static void handle_stat(struct fs_server_request *r) {
+  if (!g_ops->stat) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  op_returned(r, g_ops->stat(r));
+}
+
+static void handle_mkdir(struct fs_server_request *r, struct fs_request *req,
+                         size_t body_len) {
+  if (!request_path(r, req, body_len)) {
+    fs_server_complete(r, ERROR_NO_FILE);
+    return;
+  }
+  if (!fs_conn_writable(r->conn)) {
+    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    return;
+  }
+  if (!g_ops->mkdir) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  r->flags = (int)req->arg;
+  op_returned(r, g_ops->mkdir(r));
+}
+
+static void handle_unlink(struct fs_server_request *r, struct fs_request *req,
+                          size_t body_len) {
+  if (!request_path(r, req, body_len)) {
+    fs_server_complete(r, ERROR_NO_FILE);
+    return;
+  }
+  if (!fs_conn_writable(r->conn)) {
+    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    return;
+  }
+  if (!g_ops->unlink) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  op_returned(r, g_ops->unlink(r));
+}
+
+static void handle_rmdir(struct fs_server_request *r, struct fs_request *req,
+                         size_t body_len) {
+  bool dotdot;
+  if (!request_path(r, req, body_len)) {
+    fs_server_complete(r, ERROR_NO_FILE);
+    return;
+  }
+  if (!fs_conn_writable(r->conn)) {
+    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    return;
+  }
+  if (path_ends_in_dot(req->path, &dotdot)) {
+    fs_server_complete(r, dotdot ? ERROR_FILE_ALREADY_EXISTS
+                                 : ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  if (!g_ops->rmdir) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  op_returned(r, g_ops->rmdir(r));
+}
+
+// data[] holds the source path in its first FS_PATH_MAX bytes and the
+// destination after them.
+static void handle_rename(struct fs_server_request *r, struct fs_request *req,
+                          size_t body_len) {
+  char *raw_to = (char *)req->data + FS_PATH_MAX;
+  size_t to_len = body_len > FS_PATH_MAX ? body_len - FS_PATH_MAX : 0;
+  bool dotdot;
+  if (0 == to_len) {
+    fs_server_complete(r, ERROR_NO_FILE);
+    return;
+  }
+  raw_to[to_len < FS_PATH_MAX ? to_len : FS_PATH_MAX - 1] = '\0';
+  if (!request_path(r, req, body_len)) {
+    fs_server_complete(r, ERROR_NO_FILE);
+    return;
+  }
+  if (!path_resolve(r->conn, raw_to, r->to)) {
+    fs_server_complete(r, ERROR_NO_FILE);
+    return;
+  }
+  if (!fs_conn_writable(r->conn)) {
+    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    return;
+  }
+  if (path_ends_in_dot(req->path, &dotdot)) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  if (path_ends_in_dot(raw_to, &dotdot)) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  if (!g_ops->rename) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  op_returned(r, g_ops->rename(r));
+}
+
+static void handle_truncate(struct fs_server_request *r,
+                            struct fs_request *req) {
+  if (!fs_conn_writable(r->conn)) {
+    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    return;
+  }
+  if (!g_ops->truncate) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  r->offset = req->offset;
+  op_returned(r, g_ops->truncate(r));
+}
+
+static void handle_sync(struct fs_server_request *r) {
+  if (!g_ops->sync) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  op_returned(r, g_ops->sync(r));
+}
+
+static void handle_poll(struct fs_server_request *r, struct fs_request *req) {
+  u32 events = (u32)req->arg;
+  if (!client_reports_ready(r->conn)) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  u32 revents = client_ready(r->conn) & (events | FS_POLL_HUP | FS_POLL_ERR);
+  if (0 == revents && (req->arg & FS_POLL_WAIT)) {
+    // The parked poll owns reply_od from here on.
+    if (poll_park(r->connection, r->request_id, r->reply_od, events)) {
+      request_free(r);
+      return;
+    }
+  }
+  r->length = revents;
+  fs_server_complete(r, ERROR_SUCCESS);
+}
+
+static void handle_seek(struct fs_server_request *r, struct fs_request *req) {
+  u64 whence = req->arg;
+  i64 base;
+  i64 target;
+  if (FS_SERVER_OFFSETS_SEEKABLE != g_offsets) {
+    fs_server_complete(r, ERROR_OD_HAS_NO_LSEEK);
+    return;
+  }
+  if (SEEK_SET == whence) {
+    base = 0;
+  } else if (SEEK_CUR == whence) {
+    base = (i64)r->conn->position;
+  } else if (SEEK_END == whence) {
+    struct stat st;
+    if (!g_ops->stat) {
+      fs_server_complete(r, ERROR_OD_HAS_NO_LSEEK);
+      return;
+    }
+    err_t e = stat_now(r->conn, &st);
+    if (ERROR_SUCCESS != e) {
+      fs_server_complete(r, e);
+      return;
+    }
+    base = (i64)st.st_size;
+  } else {
+    fs_server_complete(r, ERROR_INVALID_WHENCE);
+    return;
+  }
+  if (__builtin_add_overflow(base, (i64)req->offset, &target)) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  if (target < 0) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  r->conn->position = (u64)target;
+  r->length = (u64)target;
+  fs_server_complete(r, ERROR_SUCCESS);
+}
+
+static void handle_setfl(struct fs_server_request *r, struct fs_request *req) {
+  struct fs_server_entry *conn = r->conn;
+  conn->oflags = (conn->oflags & ~O_NONBLOCK) | ((int)req->arg & O_NONBLOCK);
+  fs_server_complete(r, ERROR_SUCCESS);
+}
+
+static void handle_close(struct fs_server_request *r) {
+  remove_entry(r->connection);
+  if (g_ops->close) {
+    g_ops->close(r->connection);
+  }
+  fs_server_complete(r, ERROR_SUCCESS);
+}
+
+static void handle(struct fs_server_request *r, struct fs_request *req,
+                   size_t body_len, int supplied) {
+  switch (req->op) {
+  case FS_OP_OPEN:
+    handle_open(r, req, body_len, supplied);
+    return;
+  case FS_OP_READ:
+    handle_read(r, req);
+    return;
+  case FS_OP_READ_BUF:
+    handle_read_buf(r, req, body_len);
+    return;
+  case FS_OP_WRITE:
+    handle_write(r, req, body_len);
+    return;
+  case FS_OP_WRITE_BUF:
+    handle_write_buf(r, req, body_len);
+    return;
+  case FS_OP_ATTACH:
+    handle_attach(r, req, supplied);
+    return;
+  case FS_OP_GET_BUF:
+    handle_get_buf(r, req, supplied);
+    return;
+  case FS_OP_DETACH:
+    handle_detach(r, req);
+    return;
+  case FS_OP_CTL:
+    handle_ctl(r, req, body_len);
+    return;
+  case FS_OP_GETDENT:
+    handle_getdent(r, req);
+    return;
+  case FS_OP_STAT:
+    handle_stat(r);
+    return;
+  case FS_OP_MKDIR:
+    handle_mkdir(r, req, body_len);
+    return;
+  case FS_OP_UNLINK:
+    handle_unlink(r, req, body_len);
+    return;
+  case FS_OP_RMDIR:
+    handle_rmdir(r, req, body_len);
+    return;
+  case FS_OP_RENAME:
+    handle_rename(r, req, body_len);
+    return;
+  case FS_OP_TRUNCATE:
+    handle_truncate(r, req);
+    return;
+  case FS_OP_SYNC:
+    handle_sync(r);
+    return;
+  case FS_OP_POLL:
+    handle_poll(r, req);
+    return;
+  case FS_OP_SEEK:
+    handle_seek(r, req);
+    return;
+  case FS_OP_SETFL:
+    handle_setfl(r, req);
+    return;
+  case FS_OP_CLOSE:
+    handle_close(r);
+    return;
+  default:
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
 }
 
 // False once `conn` has no request waiting. `timeout` 0 never waits for one.
-static bool try_handle_one(struct fs_server_entry *conn,
-                           const struct fs_server_ops *ops,
-                           struct fs_server_new_conn *new_channels,
-                           size_t *num_new, u64 timeout) {
+static bool try_handle_one(struct fs_server_entry *conn, u64 timeout) {
   int conn_od = conn->od;
-  // ~32KB each, too big for the stack. Safe because dispatch never
-  // reenters this.
-  static struct fs_request req;
-  u64 n, incoming_count = 0;
+  u64 n;
+  u64 incoming_count = 0;
   int incoming[2];
-  err_t e = sa_ipc_recv(conn_od, &req, sizeof(req), &n, incoming, 2,
+  g_receive = receive_free();
+  if (!g_receive) {
+    LOG("no memory to receive a request on od=%d into\n", conn_od);
+    return false;
+  }
+  struct fs_request *req = &g_receive->req;
+  err_t e = sa_ipc_recv(conn_od, req, sizeof(*req), &n, incoming, 2,
                         &incoming_count, timeout);
   if (ERROR_IPC_CHANNEL_CLOSED == e) {
     // Closed and drained. Without remove_entry() the slot is never reused
     // and every scan grows by one per closed connection.
     remove_entry(conn_od);
-    if (ops->close) {
-      ops->close(conn_od);
+    if (g_ops->close) {
+      g_ops->close(conn_od);
     }
     return true;
   }
   if (ERROR_SUCCESS != e) {
     return false;
   }
-  int incoming_od = (0 < incoming_count) ? incoming[0] : -1;
-  // What the request carries besides its reply channel, for the ops that
-  // take one. Closed here for every other op.
+  // Replies never go over conn_od, which is shared.
+  int reply_od = (0 < incoming_count) ? incoming[0] : -1;
   int supplied = (1 < incoming_count) ? incoming[1] : -1;
-  // Bytes past `n` are this buffer's previous contents, not the peer's.
-  if (n < FS_REQUEST_HEADER_SIZE ||
-      (FS_OP_READ_INTO != req.op && FS_OP_OPEN != req.op &&
-       FS_OP_ATTACH != req.op && FS_OP_GET_BUF != req.op)) {
-    if (-1 != supplied) {
-      close(supplied);
-      supplied = -1;
-    }
-  }
   if (n < FS_REQUEST_HEADER_SIZE) {
-    if (-1 != incoming_od) {
-      close(incoming_od);
-    }
+    sa_close(reply_od);
+    sa_close(supplied);
     return false;
   }
-  size_t body_len = (size_t)n - FS_REQUEST_HEADER_SIZE;
-  // A reply od arriving again means its last request was dropped unanswered.
-  if (g_transfer_count > 0 && -1 != incoming_od) {
-    size_t none = 0;
-    (void)transfer_finish(incoming_od, NULL, &none, NULL);
+  if (!op_takes_od(req->op)) {
+    sa_close(supplied);
+    supplied = -1;
   }
-  if (-1 == incoming_od) {
-    // Replies never go over conn_od, which is shared, so there is
-    // nowhere to answer; the sender's timeout reports it.
-    if (-1 != supplied) {
-      close(supplied);
-    }
+  if (-1 == reply_od) {
+    // There is nowhere to answer; the sender's timeout reports it.
+    sa_close(supplied);
     return true;
   }
-
-  // Every path-taking op resolves here and nowhere else.
-  char resolved[FS_PATH_MAX];
-  char resolved_to[FS_PATH_MAX];
-  resolved[0] = '\0';
-  resolved_to[0] = '\0';
-  bool path_ok = false;
-  char *to_path = (char *)req.data + FS_PATH_MAX;
-  if (FS_OP_OPEN == req.op || FS_OP_MKDIR == req.op ||
-      FS_OP_UNLINK == req.op || FS_OP_RMDIR == req.op ||
-      FS_OP_RENAME == req.op) {
-    req.path[body_len < FS_PATH_MAX ? body_len : FS_PATH_MAX - 1] = '\0';
-    path_ok = path_resolve(conn, req.path, resolved);
+  struct fs_server_request *r = request_new();
+  if (!r) {
+    sa_close(supplied);
+    reply_status(req->request_id, reply_od, ERROR_NO_MEMORY, 0);
+    return true;
   }
-  if (FS_OP_RENAME == req.op) {
-    size_t to_len = body_len > FS_PATH_MAX ? body_len - FS_PATH_MAX : 0;
-    to_path[to_len < FS_PATH_MAX ? to_len : FS_PATH_MAX - 1] = '\0';
-    path_ok = path_ok && 0 < to_len && path_resolve(conn, to_path, resolved_to);
-  }
-
-  // Without this a read-only connection hands out read-write children,
-  // so a caller can reopen its way back to the access it was denied.
-  int open_flags = (int)req.arg & (conn->oflags | ~O_ACCMODE);
-
-  static struct fs_reply reply;
-  memset(&reply, 0, sizeof(reply));
-  reply.request_id = req.request_id;
-  int reply_od = -1;
-  // Our copy of the od attached to the reply, closed once it is sent.
-  int client_od_to_close = -1;
-  // Not reply.length: FS_OP_WRITE puts a byte count there and no data.
-  size_t reply_data_len = 0;
-  static struct stat st; // this frame is already tight on ~20KB stacks
-
-  switch (req.op) {
-  case FS_OP_OPEN: {
-    int client = -1;
-    int server = -1;
-    g_offered = supplied;
-    reply.status = !path_ok ? ERROR_NO_FILE
-                   : (open_flags & (O_CREAT | O_TRUNC)) &&
-                           !fs_conn_writable(conn)
-                       ? ERROR_PERMISSION_DENIED
-                   : ops->open
-                       ? ops->open(conn_od, resolved, open_flags, &client,
-                                   &server, req.request_id, incoming_od)
-                       : ERROR_OPERATION_NOT_SUPPORTED;
-    if (-1 != g_offered) {
-      close(g_offered);
-      g_offered = -1;
-    }
-    if (ERROR_OPEN_WOULD_BLOCK == reply.status) {
-      return true; // the callback owns incoming_od and replies itself
-    }
-    reply_od = client;
-    if (ERROR_SUCCESS == reply.status && -1 != server &&
-        *num_new < FS_SERVER_MAX_NEW_CHANNELS_PER_CALL) {
-      struct fs_server_new_conn *n = &new_channels[(*num_new)++];
-      n->od = server;
-      n->oflags = open_flags;
-      // With a second connection minted, client is only a handoff. Ours
-      // must close, or the client's close() never drops the last reference.
-      client_od_to_close = client;
-    }
-    break;
-  }
-  case FS_OP_READ:
-  case FS_OP_READ_BUF: {
-    size_t len = (size_t)req.arg;
-    u8 *dest = reply.data;
-    struct fs_server_buffer *buffer = NULL;
-    if (FS_OP_READ_BUF == req.op) {
-      if (!buffer_range(conn, &req, body_len, &buffer, &dest)) {
-        reply.status = ERROR_INVALID_ARGUMENT;
-        break;
-      }
-      if (len > g_transfer_max) {
-        len = g_transfer_max;
-      }
-    } else if (len > FS_DATA_MAX) {
-      len = FS_DATA_MAX;
-    }
-    if (!fs_conn_readable(conn)) {
-      reply.status = ERROR_PERMISSION_DENIED;
-      break;
-    }
-    size_t out_len = 0;
-    bool at_cursor;
-    u64 offset;
-    if (!request_offset(conn, req.offset, &at_cursor, &offset)) {
-      reply.status = ERROR_OD_HAS_NO_LSEEK;
-      break;
-    }
-    if (buffer && !transfer_begin(buffer, incoming_od, dest, len, false)) {
-      reply.status = ERROR_NO_MEMORY;
-      break;
-    }
-    cursor_begin(conn, at_cursor, incoming_od);
-    reply.status = ops->read ? ops->read(conn_od, dest, len, offset, &out_len,
-                                         req.request_id, incoming_od)
-                             : ERROR_OPERATION_NOT_SUPPORTED;
-    if (ERROR_READ_WOULD_BLOCK == reply.status) {
-      return true; // the callback owns incoming_od and replies itself
-    }
-    cursor_end(conn, conn_od, at_cursor, reply.status, out_len);
-    if (buffer) {
-      (void)transfer_finish(incoming_od, NULL, &out_len, NULL);
-    } else {
-      reply_data_len = out_len;
-    }
-    reply.length = out_len;
-    break;
-  }
-  case FS_OP_READV_BUF: {
-    struct fs_buf_entry entry;
-    u64 count = req.arg;
-    bool at_cursor;
-    u64 offset;
-    if (0 == count || count > body_len / sizeof(entry)) {
-      reply.status = ERROR_INVALID_ARGUMENT;
-      break;
-    }
-    if (!fs_conn_readable(conn)) {
-      reply.status = ERROR_PERMISSION_DENIED;
-      break;
-    }
-    if (!request_offset(conn, req.offset, &at_cursor, &offset)) {
-      reply.status = ERROR_OD_HAS_NO_LSEEK;
-      break;
-    }
-    // A parked first region is answered with a count, not the bytes a cursor
-    // advances by.
-    if (at_cursor && FS_SERVER_OFFSETS_SEEKABLE == g_offsets) {
-      reply.status = ERROR_INVALID_ARGUMENT;
-      break;
-    }
-    struct fs_server_buffer *b;
-    u8 *at;
-    size_t len;
-    memcpy(&entry, req.data, sizeof(entry));
-    if (!entry_range(conn, &entry, &b, &at, &len)) {
-      reply.status = ERROR_INVALID_ARGUMENT;
-      break;
-    }
-    if (!transfer_begin(b, incoming_od, at, len, true)) {
-      reply.status = ERROR_NO_MEMORY;
-      break;
-    }
-    size_t out_len = 0;
-    reply.status = ops->read ? ops->read(conn_od, at, len, offset, &out_len,
-                                         req.request_id, incoming_od)
-                             : ERROR_OPERATION_NOT_SUPPORTED;
-    if (ERROR_READ_WOULD_BLOCK == reply.status) {
-      return true; // the callback owns incoming_od and replies itself
-    }
-    (void)transfer_finish(incoming_od, NULL, &out_len, NULL);
-    if (ERROR_SUCCESS != reply.status) {
-      break;
-    }
-    u64 filled = 0;
-    for (;;) {
-      u32 length = (u32)out_len;
-      memcpy(reply.data + filled * sizeof(length), &length, sizeof(length));
-      filled++;
-      if (filled == count || !g_try_read) {
-        break;
-      }
-      memcpy(&entry, req.data + filled * sizeof(entry), sizeof(entry));
-      if (!entry_range(conn, &entry, &b, &at, &len) ||
-          !g_try_read(conn_od, at, len, &out_len)) {
-        break;
-      }
-    }
-    reply.length = filled;
-    reply_data_len = filled * sizeof(u32);
-    break;
-  }
-  case FS_OP_READ_INTO: {
-    size_t count = (size_t)req.arg; // 0 = whole file
-    if (-1 == supplied) {
-      reply.status = ERROR_INVALID_ARGUMENT;
-    } else if (!fs_conn_readable(conn)) {
-      close(supplied);
-      reply.status = ERROR_PERMISSION_DENIED;
-    } else if (!ops->read_into) {
-      close(supplied);
-      reply.status = ERROR_OPERATION_NOT_SUPPORTED;
-    } else {
-      reply.status = ops->read_into(conn_od, supplied, count, req.offset,
-                                    req.request_id, incoming_od);
-    }
-    if (ERROR_READ_WOULD_BLOCK == reply.status) {
-      return true; // the callback owns incoming_od and replies itself
-    }
-    break;
-  }
-  case FS_OP_WRITEV_BUF: {
-    struct fs_buf_entry entry;
-    u64 count = req.arg;
-    if (0 == count || count > body_len / sizeof(entry)) {
-      reply.status = ERROR_INVALID_ARGUMENT;
-      break;
-    }
-    if (!g_write_batching) {
-      // The WRITE_BUF below, of the first region; data[] holds both.
-      memcpy(&entry, req.data, sizeof(entry));
-      req.op = FS_OP_WRITE_BUF;
-      req.handle = entry.handle;
-      req.arg = entry.length;
-      req.buffer_offset = entry.buffer_offset;
-    } else {
-      bool at_cursor;
-      u64 offset;
-      if (!fs_conn_writable(conn)) {
-        reply.status = ERROR_PERMISSION_DENIED;
-        break;
-      }
-      if (!request_offset(conn, req.offset, &at_cursor, &offset)) {
-        reply.status = ERROR_OD_HAS_NO_LSEEK;
-        break;
-      }
-      if (at_cursor) {
-        conn->position = offset;
-      }
-      size_t total = 0;
-      reply.status = ERROR_SUCCESS;
-      for (u64 i = 0; i < count; i++) {
-        memcpy(&entry, req.data + i * sizeof(entry), sizeof(entry));
-        struct fs_server_buffer *b = buffer_find(conn, entry.handle);
-        if (!b || entry.buffer_offset > b->length ||
-            entry.length > b->length - entry.buffer_offset) {
-          reply.status = ERROR_INVALID_ARGUMENT;
-          break;
-        }
-        size_t out_len = 0;
-        reply.status =
-            ops->write ? ops->write(conn_od, b->base + entry.buffer_offset,
-                                    entry.length, offset + total, &out_len,
-                                    req.request_id, incoming_od)
-                       : ERROR_OPERATION_NOT_SUPPORTED;
-        if (ERROR_SUCCESS != reply.status) {
-          break;
-        }
-        total += out_len;
-        if (out_len < entry.length) {
-          break;
-        }
-      }
-      // Regions already written make this a short write, not a failure.
-      if (total > 0) {
-        reply.status = ERROR_SUCCESS;
-      }
-      cursor_end(conn, conn_od, at_cursor, reply.status, total);
-      reply.length = total;
-      break;
-    }
-  }
-  // fallthrough
-  case FS_OP_WRITE:
-  case FS_OP_WRITE_BUF: {
-    size_t len = (size_t)req.arg;
-    u8 *src = req.data;
-    struct fs_server_buffer *buffer = NULL;
-    if (FS_OP_WRITE_BUF == req.op) {
-      if (!buffer_range(conn, &req, body_len, &buffer, &src)) {
-        reply.status = ERROR_INVALID_ARGUMENT;
-        break;
-      }
-      if (len > g_transfer_max) {
-        len = g_transfer_max;
-      }
-    } else if (len > body_len) {
-      len = body_len;
-    }
-    // No open is involved here, so the flag mask above cannot gate it.
-    if (!fs_conn_writable(conn)) {
-      reply.status = ERROR_PERMISSION_DENIED;
-      break;
-    }
-    size_t out_len = 0;
-    bool at_cursor;
-    u64 offset;
-    if (!request_offset(conn, req.offset, &at_cursor, &offset)) {
-      reply.status = ERROR_OD_HAS_NO_LSEEK;
-      break;
-    }
-    // Atomic only while ops->write runs to completion: nothing else is
-    // dispatched between reading the size and writing at it.
-    if ((conn->oflags & O_APPEND) && ops->stat &&
-        ERROR_SUCCESS == ops->stat(conn_od, &st)) {
-      offset = (u64)st.st_size;
-    }
-    if (at_cursor) {
-      conn->position = offset;
-    }
-    if (buffer && !transfer_begin(buffer, incoming_od, src, len, false)) {
-      reply.status = ERROR_NO_MEMORY;
-      break;
-    }
-    cursor_begin(conn, at_cursor, incoming_od);
-    reply.status = ops->write ? ops->write(conn_od, src, len, offset, &out_len,
-                                           req.request_id, incoming_od)
-                              : ERROR_OPERATION_NOT_SUPPORTED;
-    if (ERROR_WRITE_WOULD_BLOCK == reply.status) {
-      return true; // the callback owns incoming_od and replies itself
-    }
-    cursor_end(conn, conn_od, at_cursor, reply.status, out_len);
-    if (buffer) {
-      (void)transfer_finish(incoming_od, NULL, &out_len, NULL);
-    }
-    reply.length = out_len;
-    break;
-  }
-  case FS_OP_ATTACH: {
-    u64 id = 0;
-    reply.status = (-1 == supplied)
-                       ? ERROR_INVALID_ARGUMENT
-                       : buffer_attach(conn, supplied, req.arg, &id);
-    if (ERROR_SUCCESS == reply.status) {
-      reply.handle = id;
-    } else if (-1 != supplied) {
-      close(supplied);
-    }
-    break;
-  }
-  case FS_OP_GET_BUF: {
-    if (-1 == supplied) {
-      reply.status = ERROR_INVALID_ARGUMENT;
-      break;
-    }
-    int shm = -1;
-    u64 id = 0;
-    reply.status = sa_shm_create_from(supplied, req.arg, &shm);
-    close(supplied);
-    if (ERROR_SUCCESS != reply.status) {
-      break;
-    }
-    reply.status = buffer_attach(conn, shm, req.arg, &id);
-    if (ERROR_SUCCESS != reply.status) {
-      close(shm);
-      break;
-    }
-    reply.handle = id;
-    reply_od = shm; // the buffer keeps it
-    break;
-  }
-  case FS_OP_DETACH: {
-    struct fs_server_buffer *b = buffer_find(conn, req.handle);
-    if (!b) {
-      reply.status = ERROR_INVALID_ARGUMENT;
-      break;
-    }
-    conn->buffers[req.handle / 64] &= ~((u64)1 << (req.handle % 64));
-    buffer_unhold(b);
-    reply.status = ERROR_SUCCESS;
-    break;
-  }
-  case FS_OP_CTL: {
-    size_t out_len = 0;
-    int out_od = -1;
-    size_t in_len = req.arg;
-    if (in_len > body_len) {
-      in_len = body_len;
-    }
-    reply.status = ops->ctl ? ops->ctl(conn_od, req.data, in_len, reply.data,
-                                       sizeof(reply.data), &out_len, &out_od,
-                                       req.request_id, incoming_od)
-                            : ERROR_OPERATION_NOT_SUPPORTED;
-    if (ERROR_CTL_WOULD_BLOCK == reply.status) {
-      return true; // the callback owns incoming_od and replies itself
-    }
-    if (ERROR_SUCCESS == reply.status) {
-      reply.length = out_len;
-      reply_data_len = out_len;
-      reply_od = out_od;
-    }
-    client_od_to_close = out_od;
-    break;
-  }
-  case FS_OP_GETDENT: {
-    size_t size = req.arg > FS_DATA_MAX ? FS_DATA_MAX : (size_t)req.arg;
-    if (size < FS_DIRENT_SIZE(255)) {
-      size = FS_DIRENT_SIZE(255);
-    }
-    struct fs_dirents out = {reply.data, size, 0};
-    reply.status = ops->getdent ? ops->getdent(conn_od, req.offset, &out)
-                                : ERROR_OPERATION_NOT_SUPPORTED;
-    if (ERROR_SUCCESS == reply.status && 0 == out.used) {
-      reply.status = ERROR_END_OF_DIRECTORY;
-    }
-    if (ERROR_SUCCESS == reply.status) {
-      reply.length = out.used;
-      reply_data_len = out.used;
-    }
-    break;
-  }
-  case FS_OP_STAT: {
-    reply.status =
-        ops->stat ? ops->stat(conn_od, &st) : ERROR_OPERATION_NOT_SUPPORTED;
-    if (ERROR_SUCCESS == reply.status) {
-      memcpy(reply.data, &st, sizeof(st));
-      reply.length = sizeof(st);
-      reply_data_len = sizeof(st);
-    }
-    break;
-  }
-  case FS_OP_MKDIR:
-    reply.status = !path_ok                  ? ERROR_NO_FILE
-                   : !fs_conn_writable(conn) ? ERROR_PERMISSION_DENIED
-                   : ops->mkdir ? ops->mkdir(conn_od, resolved, (int)req.arg)
-                                : ERROR_OPERATION_NOT_SUPPORTED;
-    break;
-  case FS_OP_UNLINK:
-    reply.status = !path_ok                  ? ERROR_NO_FILE
-                   : !fs_conn_writable(conn) ? ERROR_PERMISSION_DENIED
-                   : ops->unlink             ? ops->unlink(conn_od, resolved)
-                                             : ERROR_OPERATION_NOT_SUPPORTED;
-    break;
-  case FS_OP_RMDIR: {
-    bool dotdot;
-    bool dot = path_ends_in_dot(req.path, &dotdot);
-    reply.status = !path_ok                  ? ERROR_NO_FILE
-                   : !fs_conn_writable(conn) ? ERROR_PERMISSION_DENIED
-                   : dotdot                  ? ERROR_FILE_ALREADY_EXISTS
-                   : dot                     ? ERROR_INVALID_ARGUMENT
-                   : ops->rmdir              ? ops->rmdir(conn_od, resolved)
-                                             : ERROR_OPERATION_NOT_SUPPORTED;
-    break;
-  }
-  case FS_OP_RENAME: {
-    bool dotdot;
-    bool dot = path_ok && (path_ends_in_dot(req.path, &dotdot) ||
-                           path_ends_in_dot(to_path, &dotdot));
-    reply.status = !path_ok                  ? ERROR_NO_FILE
-                   : !fs_conn_writable(conn) ? ERROR_PERMISSION_DENIED
-                   : dot                     ? ERROR_INVALID_ARGUMENT
-                   : ops->rename ? ops->rename(conn_od, resolved, resolved_to)
-                                 : ERROR_OPERATION_NOT_SUPPORTED;
-    break;
-  }
-  case FS_OP_TRUNCATE:
-    reply.status = !fs_conn_writable(conn) ? ERROR_INVALID_ARGUMENT
-                   : ops->truncate         ? ops->truncate(conn_od, req.offset)
-                                           : ERROR_OPERATION_NOT_SUPPORTED;
-    break;
-  case FS_OP_SYNC:
-    reply.status =
-        ops->sync ? ops->sync(conn_od) : ERROR_OPERATION_NOT_SUPPORTED;
-    break;
-  case FS_OP_POLL: {
-    if (!client_reports_ready(conn)) {
-      reply.status = ERROR_OPERATION_NOT_SUPPORTED;
-      break;
-    }
-    u32 events = (u32)req.arg;
-    u32 revents = client_ready(conn) & (events | FS_POLL_HUP | FS_POLL_ERR);
-    if (0 == revents && (req.arg & FS_POLL_WAIT) &&
-        poll_park(conn_od, req.request_id, incoming_od, events)) {
-      return true;
-    }
-    reply.status = ERROR_SUCCESS;
-    reply.length = revents;
-    break;
-  }
-  case FS_OP_SEEK: {
-    if (FS_SERVER_OFFSETS_SEEKABLE != g_offsets) {
-      reply.status = ERROR_OD_HAS_NO_LSEEK;
-      break;
-    }
-    i64 base = 0;
-    if (SEEK_CUR == req.arg) {
-      base = (i64)conn->position;
-    } else if (SEEK_END == req.arg) {
-      reply.status =
-          ops->stat ? ops->stat(conn_od, &st) : ERROR_OD_HAS_NO_LSEEK;
-      if (ERROR_SUCCESS != reply.status) {
-        break;
-      }
-      base = (i64)st.st_size;
-    } else if (SEEK_SET != req.arg) {
-      reply.status = ERROR_INVALID_WHENCE;
-      break;
-    }
-    i64 target;
-    if (__builtin_add_overflow(base, (i64)req.offset, &target) || target < 0) {
-      reply.status = ERROR_INVALID_ARGUMENT;
-      break;
-    }
-    conn->position = (u64)target;
-    reply.status = ERROR_SUCCESS;
-    reply.length = (u64)target;
-    break;
-  }
-  case FS_OP_SETFL:
-    conn->oflags = (conn->oflags & ~O_NONBLOCK) | ((int)req.arg & O_NONBLOCK);
-    reply.status = ERROR_SUCCESS;
-    break;
-  case FS_OP_CLOSE:
-    remove_entry(conn_od);
-    if (ops->close) {
-      ops->close(conn_od);
-    }
-    reply.status = ERROR_SUCCESS;
-    break;
-  default:
-    reply.status = ERROR_OPERATION_NOT_SUPPORTED;
-    break;
-  }
-
-  // reply_od is the od the reply carries, not the channel it travels on.
-  reply_send(incoming_od, &reply, FS_REPLY_HEADER_SIZE + reply_data_len,
-             reply_od);
-  close(incoming_od);
-  if (-1 != client_od_to_close) {
-    close(client_od_to_close);
-  }
+  *r = (struct fs_server_request){
+      .connection = conn_od,
+      .offered = -1,
+      .handoff = -1,
+      .server = -1,
+      .op = req->op,
+      .request_id = req->request_id,
+      .reply_od = reply_od,
+      .conn = conn,
+  };
+  // Bytes past `n` are a previous request's, not this one's.
+  handle(r, req, (size_t)n - FS_REQUEST_HEADER_SIZE, supplied);
   return true;
-}
-
-// An open mints a sibling handle, not a subtree, unless the server says
-// otherwise by registering the od itself before returning it - which is
-// the only way a scoped view gets composed paths.
-static void register_new_conn(const struct fs_server_new_conn *n) {
-  if (find_client(n->od)) {
-    return;
-  }
-  add_entry(n->od, FS_SERVER_ENTRY_CLIENT, NULL, KEVENT_CAN_READ, NULL,
-            n->oflags, NULL, 0);
 }
 
 // Collected by fs_server_wait(), consumed by the fs_server_dispatch()
 // that follows it.
-static const struct fs_server_ops *g_ops;
 static struct kevent g_events[FS_SERVER_MAX_EVENTS];
 static size_t g_nevents;
 
@@ -1506,7 +1531,7 @@ void fs_server_dispatch(void) {
     if (FS_SERVER_ENTRY_POLL == e->kind) {
       // The client stopped waiting and closed its end.
       remove_entry(od);
-      close(od);
+      sa_close(od);
       continue;
     }
     if (FS_SERVER_ENTRY_WATCHED == e->kind) {
@@ -1519,22 +1544,15 @@ void fs_server_dispatch(void) {
     }
     // Bounded, so one busy connection cannot keep every other one waiting.
     for (int round = 0; round < FS_SERVER_DRAIN_MAX; round++) {
-      struct fs_server_new_conn
-          new_channels[FS_SERVER_MAX_NEW_CHANNELS_PER_CALL];
-      size_t num_new = 0;
       // Captured before the call: an EOF removes the entry before ops->close
       // runs, and ops->close still needs the context.
       g_current_ctx = e->ctx;
       g_current_ctx_type = e->ctx_type;
       g_current_oflags = e->oflags;
-      bool handled = try_handle_one(e, g_ops, new_channels, &num_new,
-                                    0 == round ? TIMEOUT_IPC_DEFAULT : 0);
+      bool handled = try_handle_one(e, 0 == round ? TIMEOUT_IPC_DEFAULT : 0);
       g_current_ctx = NULL;
       g_current_ctx_type = 0;
       g_current_oflags = 0;
-      for (size_t k = 0; k < num_new; k++) {
-        register_new_conn(&new_channels[k]);
-      }
       if (!handled || !e->in_use || e->od != od || e->held ||
           -1 != e->cursor_reply) {
         break;

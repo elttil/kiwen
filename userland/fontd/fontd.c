@@ -41,6 +41,12 @@ struct face {
   unsigned char *data;
   size_t len;
   int fd;
+  // `data`'s memory, attached to `fd` as `buffer` so the file's server
+  // reads chunks straight into it. Not attached: chunks are read with
+  // pread() instead.
+  int shm;
+  u64 buffer;
+  bool attached;
   u8 *loaded;
   u8 *wanted;
   stbtt_fontinfo info;
@@ -114,7 +120,7 @@ static bool face_want(struct face *f, size_t offset, size_t length) {
 
 struct face_run {
   u64 request;
-  int shm;
+  bool sent;
   size_t start;
   size_t length;
 };
@@ -129,30 +135,49 @@ static bool face_read_run(struct face *f, size_t start, size_t length) {
   return true;
 }
 
+// [start, start + length) into `data` through the attached buffer, asking
+// again for what each reply falls short of. The bytes that arrived.
+static size_t face_read_buf(struct face *f, size_t start, size_t length) {
+  size_t got = 0;
+  while (got < length) {
+    u64 request;
+    size_t n = 0;
+    if (ERROR_SUCCESS != pread_buf_async(f->fd, f->buffer, start + got,
+                                         length - got, start + got,
+                                         &request)) {
+      break;
+    }
+    if (ERROR_SUCCESS != pread_buf_result(request, &n)) {
+      break;
+    }
+    if (0 == n) {
+      break;
+    }
+    got += n;
+  }
+  return got;
+}
+
 static bool face_collect(struct face *f, struct face_run *run) {
-  u64 got = 0;
-  void *view = NULL;
-  bool ok = -1 != run->shm &&
-            ERROR_SUCCESS == read_into_result(run->request, &got) &&
-            got == run->length &&
-            ERROR_SUCCESS == sa_mmap(NULL, run->length, PROT_READ, MAP_SHARED,
-                                     run->shm, 0, &view);
-  if (ok) {
-    memcpy(f->data + run->start, view, run->length);
-    UNUSED(sa_munmap(view, run->length));
-  } else {
-    ok = face_read_run(f, run->start, run->length);
-  }
-  if (-1 != run->shm) {
-    close(run->shm);
-  }
-  if (ok) {
-    size_t last = (run->start + run->length - 1) / FACE_CHUNK;
-    for (size_t c = run->start / FACE_CHUNK; c <= last; c++) {
-      chunk_set(f->loaded, c);
+  size_t got = 0;
+  if (run->sent) {
+    if (ERROR_SUCCESS == pread_buf_result(run->request, &got)) {
+      if (0 < got) {
+        got += face_read_buf(f, run->start + got, run->length - got);
+      }
     }
   }
-  return ok;
+  // What the buffer did not bring, read with pread().
+  if (got < run->length) {
+    if (!face_read_run(f, run->start + got, run->length - got)) {
+      return false;
+    }
+  }
+  size_t last = (run->start + run->length - 1) / FACE_CHUNK;
+  for (size_t c = run->start / FACE_CHUNK; c <= last; c++) {
+    chunk_set(f->loaded, c);
+  }
+  return true;
 }
 
 static bool chunk_wanted(const struct face *f, size_t chunk) {
@@ -179,14 +204,14 @@ static bool face_fetch(struct face *f) {
       r->length = f->len - r->start;
     }
     c += run - 1;
-    // A server without FS_OP_READ_INTO is read with pread() instead.
-    if (ERROR_SUCCESS != sa_shm_create(r->length, &r->shm)) {
-      r->shm = -1;
-    } else if (ERROR_SUCCESS !=
-               read_into_async(f->fd, r->shm, r->length, r->start,
-                               &r->request)) {
-      close(r->shm);
-      r->shm = -1;
+    // Not sent: face_collect() reads it with pread().
+    r->sent = false;
+    if (f->attached) {
+      if (ERROR_SUCCESS == pread_buf_async(f->fd, f->buffer, r->start,
+                                           r->length, r->start,
+                                           &r->request)) {
+        r->sent = true;
+      }
     }
     if (FACE_FETCH_MAX == num_runs) {
       for (size_t i = 0; i < num_runs; i++) {
@@ -312,6 +337,31 @@ static bool face_ensure_glyph(struct face *f, int glyph) {
   return true;
 }
 
+// Shared memory, so the file's server can read into it, and lazily backed,
+// so pages no chunk is read into are never backed. Attaching it to `fd` may
+// fail; chunks are then read with pread().
+static bool face_memory(struct face *f, int fd, size_t len) {
+  void *mapped;
+  if (ERROR_SUCCESS != sa_shm_create(len, &f->shm)) {
+    return false;
+  }
+  if (ERROR_SUCCESS != sa_mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED,
+                               f->shm, 0, &mapped)) {
+    sa_close(f->shm);
+    return false;
+  }
+  f->data = mapped;
+  f->len = len;
+  f->attached = ERROR_SUCCESS == fs_attach_once(fd, f->shm, len, &f->buffer);
+  return true;
+}
+
+// Before `fd` closes, which ends the attachment.
+static void face_memory_free(struct face *f) {
+  (void)sa_munmap(f->data, f->len);
+  sa_close(f->shm);
+}
+
 static bool face_load(const char *name, int *out_slot) {
   int slot = face_find(name);
   if (-1 != slot) {
@@ -336,22 +386,23 @@ static bool face_load(const char *name, int *out_slot) {
     return false;
   }
   size_t len = (size_t)st.st_size;
-  // Anonymous, so pages no chunk is read into are never backed.
-  void *buf = mmap(NULL, len, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  size_t bitmap_bytes = (len + FACE_CHUNK - 1) / FACE_CHUNK / 8 + 1;
-  u8 *loaded = calloc(bitmap_bytes, 1);
-  u8 *wanted = calloc(bitmap_bytes, 1);
-  if (MAP_FAILED == buf || !loaded || !wanted) {
+  slot = num_faces;
+  struct face *f = &faces[slot];
+  if (!face_memory(f, fd, len)) {
     LOG("no memory for %s (%lu bytes)\n", path, (unsigned long)len);
     close(fd);
     return false;
   }
+  size_t bitmap_bytes = (len + FACE_CHUNK - 1) / FACE_CHUNK / 8 + 1;
+  u8 *loaded = calloc(bitmap_bytes, 1);
+  u8 *wanted = calloc(bitmap_bytes, 1);
+  if (!loaded || !wanted) {
+    LOG("no memory for %s (%lu bytes)\n", path, (unsigned long)len);
+    face_memory_free(f);
+    close(fd);
+    return false;
+  }
 
-  slot = num_faces;
-  struct face *f = &faces[slot];
-  f->data = buf;
-  f->len = len;
   f->fd = fd;
   f->loaded = loaded;
   f->wanted = wanted;
@@ -360,7 +411,7 @@ static bool face_load(const char *name, int *out_slot) {
       !stbtt_InitFont(&f->info, f->data,
                       stbtt_GetFontOffsetForIndex(f->data, 0))) {
     LOG("%s is not a font we understand\n", name);
-    munmap(buf, len);
+    face_memory_free(f);
     free(loaded);
     free(wanted);
     close(fd);
@@ -579,22 +630,15 @@ static int conn_find(int od) {
 // stream takes two: an OPEN reply carries exactly one od, and the
 // channel is what lets a client ask for a glyph afterwards.
 
-static err_t fontd_open(int connection, const char *path, int flags,
-                        int *out_client, int *out_server, u64 request_id,
-                        int reply) {
-  (void)flags;
-  (void)request_id;
-  (void)reply;
-
-  int slot = conn_find(connection);
+static err_t fontd_open(struct fs_server_request *r) {
+  const char *path = r->path;
+  int slot = conn_find(r->connection);
   if (-1 != slot) {
     if (0 != strcmp(path, "atlas")) {
       return ERROR_NO_FILE;
     }
-    struct atlas *a = &atlases[conns[slot].atlas];
-    *out_client = a->shm;
-    *out_server = -1;
-    return ERROR_SUCCESS;
+    // The atlas stays ours; the client gets a dup.
+    return sa_dup(atlases[conns[slot].atlas].shm, 0, &r->handoff);
   }
 
   // "<face>/<pixels>" on the public connection.
@@ -636,27 +680,21 @@ static err_t fontd_open(int connection, const char *path, int flags,
   conns[num_conns].atlas = atlas;
   num_conns++;
 
-  *out_client = writer;
-  *out_server = reader;
+  r->handoff = writer;
+  r->server = reader;
   return ERROR_SUCCESS;
 }
 
-static err_t fontd_write(int connection, const void *buf, size_t count,
-                         size_t offset, size_t *out_len, u64 request_id,
-                         int reply) {
-  (void)offset;
-  (void)request_id;
-  (void)reply;
-
-  int slot = conn_find(connection);
+static err_t fontd_write(struct fs_server_request *r) {
+  int slot = conn_find(r->connection);
   if (-1 == slot) {
     return ERROR_INVALID_ARGUMENT;
   }
-  if (count < sizeof(struct font_request)) {
+  if (r->count < sizeof(struct font_request)) {
     return ERROR_INVALID_ARGUMENT;
   }
   struct font_request req;
-  memcpy(&req, buf, sizeof(req));
+  memcpy(&req, r->buf, sizeof(req));
   if (FONT_REQ_GLYPH != req.type) {
     return ERROR_OPERATION_NOT_SUPPORTED;
   }
@@ -664,30 +702,40 @@ static err_t fontd_write(int connection, const void *buf, size_t count,
   if (!atlas_append(&atlases[conns[slot].atlas], req.codepoint)) {
     return ERROR_EXHAUSTED;
   }
-  *out_len = count;
+  r->length = r->count;
   return ERROR_SUCCESS;
 }
 
 // Lists what is installed, not what is loaded.
 // Passes FONT_DIR's own cookies through.
-static err_t fontd_getdent(int connection, u64 cookie,
-                           struct fs_dirents *out) {
-  if (-1 != conn_find(connection)) {
+static err_t fontd_getdent(struct fs_server_request *r) {
+  struct fs_dirents out = {r->buf, r->count, 0};
+  u64 cookie = r->offset;
+  struct dirent e;
+  err_t status;
+  if (-1 != conn_find(r->connection)) {
     return ERROR_NOT_A_DIRECTORY;
   }
   int dir = open(FONT_DIR, O_RDONLY);
   if (-1 == dir) {
     return ERROR_NO_FILE;
   }
-  struct dirent e;
-  err_t status;
-  while (ERROR_SUCCESS == (status = fs_getdent_once(dir, cookie, &e)) &&
-         ('.' == e.d_name[0] ||
-          fs_dirents_put(out, e.d_off, e.d_ino, e.d_name, e.d_namelength))) {
+  for (;;) {
+    status = fs_getdent_once(dir, cookie, &e);
+    if (ERROR_SUCCESS != status) {
+      break;
+    }
+    if ('.' != e.d_name[0]) {
+      if (!fs_dirents_put(&out, e.d_off, e.d_ino, e.d_name,
+                          e.d_namelength)) {
+        break;
+      }
+    }
     cookie = e.d_off;
   }
   close(dir);
-  if (ERROR_END_OF_DIRECTORY == status && 0 != out->used) {
+  r->length = out.used;
+  if (ERROR_END_OF_DIRECTORY == status && 0 != out.used) {
     return ERROR_SUCCESS;
   }
   return status;

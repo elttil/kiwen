@@ -450,13 +450,18 @@ static void poll_once(void) {
 static int keyboard_conn = -1;
 static int mouse_conn = -1;
 
-struct parked_read {
-  bool parked;
-  u64 request_id;
-  int reply;
-  size_t count;
-};
-static struct parked_read keyboard_parked, mouse_parked;
+// A read waiting on an empty queue, NULL for none.
+static struct fs_server_request *keyboard_parked, *mouse_parked;
+
+static struct fs_server_request **parked_slot(int connection) {
+  if (connection == keyboard_conn) {
+    return &keyboard_parked;
+  }
+  if (connection == mouse_conn) {
+    return &mouse_parked;
+  }
+  return NULL;
+}
 
 static size_t take_events(int connection, void *buf, size_t count) {
   size_t n = 0;
@@ -476,54 +481,59 @@ static size_t take_events(int connection, void *buf, size_t count) {
   return n;
 }
 
-static void answer_parked(int connection, struct parked_read *p) {
-  static u8 buf[FS_DATA_MAX];
-  if (!p->parked) {
+// Queued events into r's answer, 0 when there were none. Into the client's
+// buffer when it named one, else into ours.
+static size_t take_into(struct fs_server_request *r) {
+  static u8 bytes[FS_DATA_MAX];
+  if (!r->buf) {
+    r->buf = bytes;
+  }
+  return take_events(r->connection, r->buf, r->count);
+}
+
+static void answer_parked(struct fs_server_request **p) {
+  if (!*p) {
     return;
   }
-  size_t n = take_events(connection, buf, p->count);
+  size_t n = take_into(*p);
   if (0 == n) {
     return;
   }
-  fs_server_reply(p->request_id, p->reply, ERROR_SUCCESS, buf, n, -1);
-  p->parked = false;
+  (*p)->length = n;
+  fs_server_complete(*p, ERROR_SUCCESS);
+  *p = NULL;
 }
 
 // An empty queue parks the read until an event arrives.
-static err_t ps2d_read(int connection, void *buf, size_t count, size_t offset,
-                       size_t *out_len, u64 request_id, int reply) {
-  (void)offset;
-  struct parked_read *p = connection == keyboard_conn ? &keyboard_parked
-                          : connection == mouse_conn  ? &mouse_parked
-                                                      : NULL;
+static err_t ps2d_read(struct fs_server_request *r) {
+  struct fs_server_request **p = parked_slot(r->connection);
   if (!p) {
     return ERROR_INVALID_ARGUMENT;
   }
-  size_t event_size = connection == keyboard_conn ? sizeof(struct key_event)
-                                                  : sizeof(struct mouse_event);
-  *out_len = take_events(connection, buf, count);
-  if (0 != *out_len || count < event_size) {
+  size_t event_size = r->connection == keyboard_conn
+                          ? sizeof(struct key_event)
+                          : sizeof(struct mouse_event);
+  r->length = take_into(r);
+  if (0 != r->length || r->count < event_size) {
     return ERROR_SUCCESS;
   }
-  if (p->parked) {
-    fs_server_reply(p->request_id, p->reply, ERROR_SUCCESS, NULL, 0, -1);
+  if (*p) {
+    fs_server_complete(*p, ERROR_SUCCESS);
   }
-  p->parked = true;
-  p->request_id = request_id;
-  p->reply = reply;
-  p->count = count;
-  return ERROR_READ_WOULD_BLOCK;
+  *p = r;
+  return ERROR_COMPLETES_LATER;
 }
 
 static void ps2d_close(int connection) {
-  struct parked_read *p = connection == keyboard_conn ? &keyboard_parked
-                          : connection == mouse_conn  ? &mouse_parked
-                                                      : NULL;
-  if (p && p->parked) {
-    fs_server_reply(p->request_id, p->reply, ERROR_IPC_CHANNEL_CLOSED, NULL, 0,
-                    -1);
-    p->parked = false;
+  struct fs_server_request **p = parked_slot(connection);
+  if (!p) {
+    return;
   }
+  if (!*p) {
+    return;
+  }
+  fs_server_complete(*p, ERROR_IPC_CHANNEL_CLOSED);
+  *p = NULL;
 }
 
 // Without these ods, only the poll timeout wakes us.
@@ -561,8 +571,8 @@ static void ps2d_poll(void) {
     }
   }
   poll_once();
-  answer_parked(keyboard_conn, &keyboard_parked);
-  answer_parked(mouse_conn, &mouse_parked);
+  answer_parked(&keyboard_parked);
+  answer_parked(&mouse_parked);
   irq_watch();
 }
 
@@ -610,5 +620,6 @@ int main(int argc, char **argv) {
 
   int server_channels[] = {keyboard_conn, mouse_conn};
   irq_watch();
+  fs_server_set_own_output(FS_OP_READ);
   fs_server_run(server_channels, 2, &ps2d_ops, ps2d_poll);
 }

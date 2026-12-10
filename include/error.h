@@ -63,6 +63,8 @@ enum {
   ERROR_NOT_A_GROUP,
   ERROR_NO_GROUP,
   ERROR_OD_HAS_NO_ADJTIME,
+  // A libfsserver op keeps its request and completes it itself. Never sent.
+  ERROR_COMPLETES_LATER,
 };
 
 #define WARN_UNUSED __attribute__((warn_unused_result))

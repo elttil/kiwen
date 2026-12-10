@@ -150,9 +150,8 @@ static struct queued_frame rx_queue[RX_QUEUE_CAPACITY];
 static int rx_queue_head = 0;
 static int rx_queue_count = 0;
 
-static bool rx_read_pending = false;
-static u64 rx_pending_request_id;
-static int rx_pending_reply = -1;
+// The read waiting for a frame, NULL for none.
+static struct fs_server_request *rx_pending;
 
 static void rx_queue_push(const u8 *data, u16 len) {
   if (rx_queue_count >= RX_QUEUE_CAPACITY) {
@@ -166,27 +165,28 @@ static void rx_queue_push(const u8 *data, u16 len) {
   rx_queue_count++;
 }
 
-static bool rx_queue_pop(u8 *out, u16 *out_len) {
-  if (0 == rx_queue_count) {
-    return false;
+// Puts `frame` in `r`'s answer. `frame` has to last until `r` is answered.
+static void rx_fill(struct fs_server_request *r, const u8 *frame, u16 len) {
+  size_t n = len > r->count ? r->count : len;
+  if (r->buf) {
+    memcpy(r->buf, frame, n);
+  } else {
+    r->buf = (void *)frame;
   }
-  memcpy(out, rx_queue[rx_queue_head].data, rx_queue[rx_queue_head].len);
-  *out_len = rx_queue[rx_queue_head].len;
-  rx_queue_head = (rx_queue_head + 1) % RX_QUEUE_CAPACITY;
-  rx_queue_count--;
-  return true;
+  r->length = n;
 }
 
 static void relay_frame_to_client(const u8 *frame, u16 len) {
 #if RTL8139D_HOP_LOGGING
   LOG("HOP rtl8139d<-hw: t=%lu len=%u pending=%d\n",
-     (unsigned long)uptime_ms(), len, rx_read_pending);
+     (unsigned long)uptime_ms(), len, NULL != rx_pending);
 #endif
-  if (rx_read_pending) {
-    rx_read_pending = false;
+  if (rx_pending) {
+    struct fs_server_request *r = rx_pending;
+    rx_pending = NULL;
     u16 copy_len = len > RX_PACKET_MAX ? RX_PACKET_MAX : len;
-    fs_server_reply(rx_pending_request_id, rx_pending_reply, ERROR_SUCCESS,
-                    frame, copy_len, -1);
+    rx_fill(r, frame, copy_len);
+    fs_server_complete(r, ERROR_SUCCESS);
   } else {
     rx_queue_push(frame, len);
   }
@@ -272,90 +272,59 @@ static void rtl8139_arm_irq(void) {
   reg_write16(REG_IMR, ISR_ROK);
 }
 
-static err_t rtl8139d_ctl(int connection, const void *in, size_t in_len,
-                          void *out, size_t out_max, size_t *out_len,
-                          int *out_od, u64 request_id, int reply) {
-  (void)connection;
-  (void)out_od;
-  (void)request_id;
-  (void)reply;
+static err_t rtl8139d_ctl(struct fs_server_request *r) {
   struct nic_ctl req;
-  if (in_len < sizeof(req)) {
+  if (r->count < sizeof(req)) {
     return ERROR_INVALID_ARGUMENT;
   }
-  memcpy(&req, in, sizeof(req));
+  memcpy(&req, r->buf, sizeof(req));
   if (NIC_CTL_MTU == req.op) {
     u32 mtu = 1500;
-    if (out_max < sizeof(mtu)) {
-      return ERROR_BUFFER_TOO_SMALL;
-    }
-    memcpy(out, &mtu, sizeof(mtu));
-    *out_len = sizeof(mtu);
+    memcpy(r->out, &mtu, sizeof(mtu));
+    r->length = sizeof(mtu);
     return ERROR_SUCCESS;
   }
   if (NIC_CTL_MAC != req.op) {
     return ERROR_INVALID_ARGUMENT;
   }
-  if (out_max < sizeof(mac)) {
-    return ERROR_BUFFER_TOO_SMALL;
-  }
-  memcpy(out, mac, sizeof(mac));
-  *out_len = sizeof(mac);
+  memcpy(r->out, mac, sizeof(mac));
+  r->length = sizeof(mac);
   return ERROR_SUCCESS;
 }
 
-static bool rtl8139d_try_read(int connection, void *buf, size_t count,
-                              size_t *out_len) {
-  (void)connection;
-  u8 frame[RX_PACKET_MAX];
-  u16 frame_len;
-  if (!rx_queue_pop(frame, &frame_len)) {
-    return false;
-  }
-  size_t n = frame_len > count ? count : frame_len;
-  memcpy(buf, frame, n);
-  *out_len = n;
-  return true;
-}
-
-static err_t rtl8139d_read(int connection, void *buf, size_t count,
-                           size_t offset, size_t *out_len, u64 request_id,
-                           int reply) {
-  (void)offset;
-
-  if (rtl8139d_try_read(connection, buf, count, out_len)) {
+static err_t rtl8139d_read(struct fs_server_request *r) {
+  if (rx_queue_count > 0) {
+    // The slot keeps its bytes until a later frame is pushed, which happens
+    // only after this request has been answered.
+    struct queued_frame *f = &rx_queue[rx_queue_head];
+    rx_fill(r, f->data, f->len);
+    rx_queue_head = (rx_queue_head + 1) % RX_QUEUE_CAPACITY;
+    rx_queue_count--;
     return ERROR_SUCCESS;
   }
-
-  if (rx_read_pending) {
+  if (rx_pending) {
     // One parked read at a time; a second would overwrite the first's state.
-    LOG("rtl8139d_read: request_id=%lu reply=%d REJECTED already "
-        "pending (existing request_id=%lu reply=%d)\n",
-        (unsigned long)request_id, reply, (unsigned long)rx_pending_request_id,
-        rx_pending_reply);
+    LOG("rtl8139d_read: request_id=%lu REJECTED already pending (existing "
+        "request_id=%lu)\n",
+        (unsigned long)r->request_id, (unsigned long)rx_pending->request_id);
     return ERROR_GENERIC_TODO;
   }
-  rx_read_pending = true;
-  rx_pending_request_id = request_id;
-  rx_pending_reply = reply;
-  return ERROR_READ_WOULD_BLOCK;
+  rx_pending = r;
+  return ERROR_COMPLETES_LATER;
 }
 
-static err_t rtl8139d_write(int connection, const void *buf, size_t count,
-                            size_t offset, size_t *out_len, u64 request_id,
-                            int reply) {
-  (void)connection;
-  (void)offset;
-  (void)request_id;
-  (void)reply;
+static err_t rtl8139d_write(struct fs_server_request *r) {
 #if RTL8139D_HOP_LOGGING
   LOG("HOP rtl8139d dispatched netd write: t=%lu count=%lu\n",
-     (unsigned long)uptime_ms(), (unsigned long)count);
+     (unsigned long)uptime_ms(), (unsigned long)r->count);
 #endif
-  if (count > 0xFFFF || !rtl8139_send((const u8 *)buf, (u16)count)) {
+  if (r->count > 0xFFFF) {
     return ERROR_GENERIC_TODO;
   }
-  *out_len = count;
+  if (!rtl8139_send(r->buf, (u16)r->count)) {
+    return ERROR_GENERIC_TODO;
+  }
+  r->length = r->count;
   return ERROR_SUCCESS;
 }
 
@@ -441,8 +410,7 @@ int main(int argc, char **argv) {
   rtl8139_arm_irq();
 
   int server_channels[] = {serve_reader};
-  fs_server_set_write_batching(true);
-  fs_server_set_try_read(rtl8139d_try_read);
+  fs_server_set_own_output(FS_OP_READ);
   fs_server_run(server_channels, 1, &rtl8139d_ops, NULL);
 
 }

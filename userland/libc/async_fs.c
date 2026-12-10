@@ -232,10 +232,6 @@ static size_t fs_request_wire_size(const struct fs_request *req) {
   case FS_OP_READ_BUF:
   case FS_OP_WRITE_BUF:
     return FS_REQUEST_HEADER_SIZE + sizeof(req->buffer_offset);
-  case FS_OP_WRITEV_BUF:
-  case FS_OP_READV_BUF:
-    return FS_REQUEST_HEADER_SIZE +
-           (size_t)req->arg * sizeof(struct fs_buf_entry);
   default:
     return FS_REQUEST_HEADER_SIZE;
   }
@@ -562,24 +558,6 @@ ssize_t read_result(u64 request_id, void *buf, size_t count) {
   return (ssize_t)n;
 }
 
-err_t read_into_async(int fd, int shm, size_t count, size_t offset,
-                      u64 *out_request_id) {
-  memset(&g_req, 0, sizeof(g_req));
-  g_req.op = FS_OP_READ_INTO;
-  g_req.arg = count; // 0 = whole file
-  g_req.offset = offset;
-  return send_request_status_ex(fd, &g_req, out_request_id, shm,
-                                -1);
-}
-
-err_t read_into_result(u64 request_id, u64 *out_length) {
-  err_t status = recv_reply(request_id, &g_reply, NULL);
-  if (ERROR_SUCCESS == status) {
-    *out_length = g_reply.length;
-  }
-  return status;
-}
-
 err_t fs_attach_async(int connection, int shm, size_t length,
                       u64 *out_request_id) {
   memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
@@ -663,42 +641,6 @@ err_t pwrite_buf_async(int connection, u64 buffer, size_t buffer_offset,
                        size_t count, size_t offset, u64 *out_request_id) {
   return buffer_request(connection, FS_OP_WRITE_BUF, buffer, buffer_offset,
                         count, offset, out_request_id);
-}
-
-static err_t buffer_vector_request(int connection, int op,
-                                   const struct fs_buf_entry *entries,
-                                   size_t count, size_t offset,
-                                   u64 *out_request_id) {
-  if (0 == count || count > FS_DATA_MAX / sizeof(*entries)) {
-    return ERROR_INVALID_ARGUMENT;
-  }
-  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
-  g_req.op = op;
-  g_req.arg = count;
-  g_req.offset = offset;
-  memcpy(g_req.data, entries, count * sizeof(*entries));
-  return send_request_status_ex(connection, &g_req, out_request_id, -1, -1);
-}
-
-err_t pwritev_buf_async(int connection, const struct fs_buf_entry *entries,
-                        size_t count, size_t offset, u64 *out_request_id) {
-  return buffer_vector_request(connection, FS_OP_WRITEV_BUF, entries, count,
-                               offset, out_request_id);
-}
-
-err_t preadv_buf_async(int connection, const struct fs_buf_entry *entries,
-                       size_t count, size_t offset, u64 *out_request_id) {
-  return buffer_vector_request(connection, FS_OP_READV_BUF, entries, count,
-                               offset, out_request_id);
-}
-
-err_t preadv_buf_result(u64 request_id, u32 *lengths, size_t max,
-                        size_t *out_count) {
-  TRY(recv_reply(request_id, &g_reply, NULL));
-  size_t count = g_reply.length < max ? g_reply.length : max;
-  memcpy(lengths, g_reply.data, count * sizeof(*lengths));
-  *out_count = count;
-  return ERROR_SUCCESS;
 }
 
 err_t pwrite_buf_result(u64 request_id, size_t *out_n) {

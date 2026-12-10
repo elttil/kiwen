@@ -28,31 +28,19 @@ static err_t take_snapshot(void) {
   return ERROR_SUCCESS;
 }
 
-static err_t usaged_open(int connection, const char *path, int flags,
-                         int *out_client, int *out_server, u64 request_id,
-                         int reply) {
-  (void)connection;
-  (void)path;
-  (void)flags;
-  (void)out_client;
-  (void)out_server;
-  (void)request_id;
-  (void)reply;
+static err_t usaged_open(struct fs_server_request *r) {
+  (void)r;
   return ERROR_NO_FILE;
 }
 
-static err_t usaged_ctl(int connection, const void *in, size_t in_len,
-                        void *out, size_t out_max, size_t *out_len,
-                        int *out_od, u64 request_id, int reply) {
-  (void)connection;
-  (void)out_od;
-  (void)request_id;
-  (void)reply;
+static err_t usaged_ctl(struct fs_server_request *r) {
+  void *out = r->out;
+  size_t out_max = r->out_max;
   struct usage_request req;
-  if (in_len < sizeof(req)) {
+  if (r->count < sizeof(req)) {
     return ERROR_INVALID_ARGUMENT;
   }
-  memcpy(&req, in, sizeof(req));
+  memcpy(&req, r->buf, sizeof(req));
 
   switch (req.op) {
   case USAGE_OP_SYSTEM: {
@@ -62,7 +50,7 @@ static err_t usaged_ctl(int connection, const void *in, size_t in_len,
     struct usage_system sys;
     TRY(sa_system_usage(system_od, &sys));
     memcpy(out, &sys, sizeof(sys));
-    *out_len = sizeof(sys);
+    r->length = sizeof(sys);
     return ERROR_SUCCESS;
   }
   case USAGE_OP_PROCESSES: {
@@ -79,7 +67,7 @@ static err_t usaged_ctl(int connection, const void *in, size_t in_len,
          i < snapshot_count && reply->count < USAGE_RECORDS_PER_REPLY; i++) {
       reply->records[reply->count++] = snapshot[i];
     }
-    *out_len = 2 * sizeof(u64) + reply->count * sizeof(struct usage_process);
+    r->length = 2 * sizeof(u64) + reply->count * sizeof(struct usage_process);
     return ERROR_SUCCESS;
   }
   case USAGE_OP_LOG: {
@@ -89,7 +77,7 @@ static err_t usaged_ctl(int connection, const void *in, size_t in_len,
     struct usage_log_reply *reply = out;
     TRY(sa_system_log(system_od, req.index, reply->data, sizeof(reply->data),
                       &reply->span));
-    *out_len = sizeof(reply->span) + reply->span.length;
+    r->length = sizeof(reply->span) + reply->span.length;
     return ERROR_SUCCESS;
   }
   default:

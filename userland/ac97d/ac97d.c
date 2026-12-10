@@ -417,14 +417,8 @@ static void ac97d_poll(void) {
 
 // "stream" mints the channel whose closure ends the stream; "region" then
 // lends the ring on that channel.
-static err_t ac97d_open(int connection, const char *path, int flags,
-                        int *out_client, int *out_server, u64 request_id,
-                        int reply) {
-  (void)flags;
-  (void)request_id;
-  (void)reply;
-
-  if (0 == strcmp(path, "stream")) {
+static err_t ac97d_open(struct fs_server_request *r) {
+  if (0 == strcmp(r->path, "stream")) {
     if (-1 != stream_conn) {
       return ERROR_FILE_ALREADY_EXISTS;
     }
@@ -433,19 +427,18 @@ static err_t ac97d_open(int connection, const char *path, int flags,
       return ERROR_NO_MEMORY;
     }
     stream_conn = reader;
-    *out_client = writer;
-    *out_server = reader; // fs_server_run starts watching this for us
+    r->handoff = writer;
+    r->server = reader; // libfsserver serves it from here on
     return ERROR_SUCCESS;
   }
 
-  if (0 == strcmp(path, "region")) {
-    if (connection != stream_conn) {
+  if (0 == strcmp(r->path, "region")) {
+    if (r->connection != stream_conn) {
       return ERROR_NO_FILE;
     }
-    *out_client = region_od;
-    // -1 so fsserver never closes region_od: the BDL points into it.
-    *out_server = -1;
-    return ERROR_SUCCESS;
+    // The region stays ours, since the BDL points into it; the client gets a
+    // dup.
+    return sa_dup(region_od, 0, &r->handoff);
   }
 
   return ERROR_NO_FILE;

@@ -50,11 +50,11 @@ struct udp_socket {
   int rx_head;
   int rx_count;
 
-  // One parked receive: a read, or a NET_CTL_RECVFROM if it wants the sender.
-  bool read_pending;
+  // One parked receive: a read, or a NET_CTL_RECVFROM if it wants the
+  // sender. NULL for none. pending_out is its r->buf or r->out.
+  struct fs_server_request *pending;
+  void **pending_out;
   bool pending_wants_sender;
-  u64 pending_request_id;
-  int pending_reply;
   size_t pending_count;
 
   u32 ready; // the FS_POLL_* set last given to libfsserver
@@ -186,13 +186,14 @@ static size_t udp_answer(u8 *out, bool wants_sender, size_t count, u32 src_ip,
 
 static void udp_deliver(struct udp_socket *s, u32 src_ip, u16 src_port,
                         const u8 *data, u16 len) {
-  if (s->read_pending) {
-    s->read_pending = false;
+  struct fs_server_request *r = s->pending;
+  if (r) {
+    s->pending = NULL;
     u8 answer[sizeof(struct net_addr) + UDP_DATAGRAM_MAX];
     size_t n = udp_answer(answer, s->pending_wants_sender, s->pending_count,
                           src_ip, src_port, data, len);
-    if (fs_server_reply(s->pending_request_id, s->pending_reply, ERROR_SUCCESS,
-                        answer, n, -1)) {
+    net_output(r, s->pending_out, answer, n);
+    if (fs_server_complete(r, ERROR_SUCCESS)) {
       return;
     }
   }
@@ -268,9 +269,9 @@ err_t udp_socket_open(int flags, int *out_client, int *out_server) {
 
 void udp_close(struct udp_socket *s) {
   close(s->od);
-  if (s->read_pending) {
-    fs_server_reply(s->pending_request_id, s->pending_reply,
-                    ERROR_CONNECTION_ABORTED, NULL, 0, -1);
+  if (s->pending) {
+    fs_server_complete(s->pending, ERROR_CONNECTION_ABORTED);
+    s->pending = NULL;
   }
   s->in_use = false;
 }
@@ -325,9 +326,10 @@ static err_t udp_send(struct udp_socket *s, u32 dst_ip, u16 dst_port,
 }
 
 // Parks the receive if nothing is queued. `wants_sender` is recvfrom().
-static err_t udp_receive(struct udp_socket *s, bool wants_sender, void *out,
-                         size_t out_max, size_t count, size_t *out_len,
-                         u64 request_id, int reply) {
+// `out` is r->buf or r->out, which holds `out_max` bytes.
+static err_t udp_receive(struct udp_socket *s, struct fs_server_request *r,
+                         bool wants_sender, void **out, size_t out_max,
+                         size_t count) {
   err_t would_block =
       wants_sender ? ERROR_CTL_WOULD_BLOCK : ERROR_READ_WOULD_BLOCK;
   if (out_max < (wants_sender ? sizeof(struct net_addr) : 0) +
@@ -336,39 +338,42 @@ static err_t udp_receive(struct udp_socket *s, bool wants_sender, void *out,
   }
   const struct udp_datagram *d = rx_queue_pop(s);
   if (d) {
-    *out_len = udp_answer(out, wants_sender, count, d->src_ip, d->src_port,
+    // Static: the answer is sent after this returns.
+    static u8 answer[sizeof(struct net_addr) + UDP_DATAGRAM_MAX];
+    size_t n = udp_answer(answer, wants_sender, count, d->src_ip, d->src_port,
                           d->data, d->len);
     udp_settle(s);
+    net_output(r, out, answer, n);
     return ERROR_SUCCESS;
   }
 
   if (fs_server_current_oflags() & O_NONBLOCK) {
-    fs_server_reply(request_id, reply, would_block, NULL, 0, -1);
     return would_block;
   }
-  if (s->read_pending) {
-    return ERROR_GENERIC_TODO; // one parked receive per socket
+  if (s->pending) {
+    // One parked receive per socket.
+    return ERROR_GENERIC_TODO;
   }
-  s->read_pending = true;
+  s->pending = r;
+  s->pending_out = out;
   s->pending_wants_sender = wants_sender;
-  s->pending_request_id = request_id;
-  s->pending_reply = reply;
   s->pending_count = count;
-  return would_block;
+  return ERROR_COMPLETES_LATER;
 }
 
-err_t udp_read(struct udp_socket *s, void *buf, size_t count, size_t *out_len,
-               u64 request_id, int reply) {
-  return udp_receive(s, false, buf, count, count, out_len, request_id, reply);
+err_t udp_read(struct udp_socket *s, struct fs_server_request *r) {
+  return udp_receive(s, r, false, &r->buf, r->count, r->count);
 }
 
-err_t udp_write(struct udp_socket *s, const void *buf, size_t count,
-                size_t *out_len) {
+err_t udp_write(struct udp_socket *s, struct fs_server_request *r) {
   if (!s->connected) {
     return ERROR_DESTINATION_REQUIRED;
   }
-  TRY(udp_send(s, s->remote_ip, s->remote_port, buf, count));
-  *out_len = count;
+  err_t e = udp_send(s, s->remote_ip, s->remote_port, r->buf, r->count);
+  if (ERROR_SUCCESS != e) {
+    return e;
+  }
+  r->length = r->count;
   return ERROR_SUCCESS;
 }
 
@@ -391,15 +396,46 @@ static err_t udp_getsockopt(u32 level, u32 name, i32 *out) {
   }
 }
 
-err_t udp_ctl(struct udp_socket *s, const void *in, size_t in_len, void *out,
-              size_t out_max, size_t *out_len, u64 request_id, int reply) {
+static err_t udp_connect(struct udp_socket *s, u32 ip, u16 port) {
+  if (s->connected) {
+    return ERROR_ALREADY_CONNECTED;
+  }
+  if (0 == ip || 0 == port) {
+    return ERROR_ADDRESS_NOT_AVAILABLE;
+  }
+  if (!s->bound) {
+    TRY(udp_bind(s, 0, 0));
+  }
+  s->connected = true;
+  s->remote_ip = ip;
+  s->remote_port = port;
+  return ERROR_SUCCESS;
+}
+
+// NET_CTL_GETSOCKNAME and NET_CTL_GETPEERNAME.
+// Static: the answer is sent after this returns.
+static err_t udp_name(struct udp_socket *s, u32 op,
+                      struct fs_server_request *r) {
+  static struct net_addr addr;
+  if (NET_CTL_GETSOCKNAME == op) {
+    addr = net_addr_make(s->connected ? netd_ip : 0, s->local_port);
+  } else if (s->connected) {
+    addr = net_addr_make(s->remote_ip, s->remote_port);
+  } else {
+    return ERROR_OD_NOT_CONNECTED;
+  }
+  net_output(r, &r->out, &addr, sizeof(addr));
+  return ERROR_SUCCESS;
+}
+
+err_t udp_ctl(struct udp_socket *s, struct fs_server_request *r) {
   struct net_ctl ctl;
-  if (in_len < sizeof(ctl)) {
+  if (r->count < sizeof(ctl)) {
     return ERROR_INVALID_ARGUMENT;
   }
-  memcpy(&ctl, in, sizeof(ctl));
-  const u8 *payload = (const u8 *)in + sizeof(ctl);
-  size_t payload_len = in_len - sizeof(ctl);
+  memcpy(&ctl, r->buf, sizeof(ctl));
+  const u8 *payload = (const u8 *)r->buf + sizeof(ctl);
+  size_t payload_len = r->count - sizeof(ctl);
   bool takes_addr = NET_CTL_BIND == ctl.op || NET_CTL_CONNECT == ctl.op ||
                     NET_CTL_SENDTO == ctl.op;
   if (takes_addr && NET_AF_INET != ctl.addr.family) {
@@ -411,52 +447,26 @@ err_t udp_ctl(struct udp_socket *s, const void *in, size_t in_len, void *out,
   case NET_CTL_BIND:
     return udp_bind(s, ctl.addr.ip, port);
   case NET_CTL_CONNECT:
-    if (s->connected) {
-      return ERROR_ALREADY_CONNECTED;
-    }
-    if (0 == ctl.addr.ip || 0 == port) {
-      return ERROR_ADDRESS_NOT_AVAILABLE;
-    }
-    if (!s->bound) {
-      TRY(udp_bind(s, 0, 0));
-    }
-    s->connected = true;
-    s->remote_ip = ctl.addr.ip;
-    s->remote_port = port;
-    return ERROR_SUCCESS;
+    return udp_connect(s, ctl.addr.ip, port);
   case NET_CTL_SENDTO:
     if (s->connected) {
       return ERROR_ALREADY_CONNECTED;
     }
     return udp_send(s, ctl.addr.ip, port, payload, payload_len);
   case NET_CTL_RECVFROM:
-    return udp_receive(s, true, out, out_max, ctl.arg, out_len, request_id,
-                       reply);
+    return udp_receive(s, r, true, &r->out, r->out_max, ctl.arg);
   case NET_CTL_GETSOCKNAME:
-  case NET_CTL_GETPEERNAME: {
-    struct net_addr addr;
-    if (NET_CTL_GETSOCKNAME == ctl.op) {
-      addr = net_addr_make(s->connected ? netd_ip : 0, s->local_port);
-    } else if (s->connected) {
-      addr = net_addr_make(s->remote_ip, s->remote_port);
-    } else {
-      return ERROR_OD_NOT_CONNECTED;
-    }
-    if (out_max < sizeof(addr)) {
-      return ERROR_INVALID_ARGUMENT;
-    }
-    memcpy(out, &addr, sizeof(addr));
-    *out_len = sizeof(addr);
-    return ERROR_SUCCESS;
-  }
+  case NET_CTL_GETPEERNAME:
+    return udp_name(s, ctl.op, r);
   case NET_CTL_GETSOCKOPT: {
-    i32 value = 0;
-    if (out_max < sizeof(value)) {
-      return ERROR_INVALID_ARGUMENT;
+    // Static: the answer is sent after this returns.
+    static i32 value;
+    value = 0;
+    err_t e = udp_getsockopt(ctl.level, ctl.name, &value);
+    if (ERROR_SUCCESS != e) {
+      return e;
     }
-    TRY(udp_getsockopt(ctl.level, ctl.name, &value));
-    memcpy(out, &value, sizeof(value));
-    *out_len = sizeof(value);
+    net_output(r, &r->out, &value, sizeof(value));
     return ERROR_SUCCESS;
   }
   case NET_CTL_SETSOCKOPT:

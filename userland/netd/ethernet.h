@@ -18,8 +18,6 @@ void ethernet_handle_frame(const u8 *frame, size_t len);
 
 // No FCS and no minimum-size padding: the emulated NIC generates and requires
 // neither. Do not add either without re-verifying against a real capture.
-// Hands the NIC every frame ethernet_send() has built since the last call.
-void ethernet_flush(void);
 void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
                    size_t payload_length);
 

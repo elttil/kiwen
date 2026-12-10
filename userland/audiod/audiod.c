@@ -304,14 +304,8 @@ static void audiod_mix(void) {
 
 // "stream" mints the channel whose closure ends the stream; "region" then
 // lends the ring on that channel.
-static err_t audiod_open(int connection, const char *path, int flags,
-                         int *out_client, int *out_server, u64 request_id,
-                         int reply) {
-  (void)flags;
-  (void)request_id;
-  (void)reply;
-
-  if (0 == strcmp(path, "stream")) {
+static err_t audiod_open(struct fs_server_request *r) {
+  if (0 == strcmp(r->path, "stream")) {
     struct stream *s = NULL;
     for (int i = 0; i < MAX_STREAMS; i++) {
       if (!streams[i].in_use) {
@@ -338,20 +332,22 @@ static err_t audiod_open(int connection, const char *path, int flags,
       return ERROR_NO_MEMORY;
     }
 
-    *out_client = writer;
-    *out_server = reader; // fs_server_run starts watching this for us
+    r->handoff = writer;
+    r->server = reader; // libfsserver serves it from here on
     LOG("stream opened, %d active\n", count_active_streams());
     return ERROR_SUCCESS;
   }
 
-  if (0 == strcmp(path, "region")) {
-    struct stream *s = stream_by_conn(connection);
-    if (!s || !s->region) {
+  if (0 == strcmp(r->path, "region")) {
+    struct stream *s = stream_by_conn(r->connection);
+    if (!s) {
       return ERROR_NO_FILE;
     }
-    *out_client = s->region_od;
-    *out_server = -1;
-    return ERROR_SUCCESS;
+    if (!s->region) {
+      return ERROR_NO_FILE;
+    }
+    // The region stays ours; the client gets a dup.
+    return sa_dup(s->region_od, 0, &r->handoff);
   }
 
   return ERROR_NO_FILE;

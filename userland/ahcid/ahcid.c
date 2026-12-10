@@ -197,8 +197,7 @@ static struct pci_dma sync_buf;
 // Indexed by NCQ tag.
 struct ncq_slot {
   bool in_use;
-  u64 request_id;
-  int reply;
+  struct fs_server_request *request;
   size_t sector_offset;
   size_t byte_count;
   u32 lba;          // kept only for error-path logging
@@ -209,8 +208,7 @@ struct ncq_slot {
 static struct ncq_slot ncq_slots[AHCID_NCQ_SLOTS];
 
 struct pending_read {
-  u64 request_id;
-  int reply;
+  struct fs_server_request *request;
   u32 lba;
   u32 sector_count;
   size_t sector_offset;
@@ -455,15 +453,13 @@ static void ahcid_pump_read_queue(void) {
 
     if (!ahci_issue_ncq_read(tag, next.lba, next.sector_count)) {
       LOG("ahci_issue_ncq_read failed for request_id=%lu\n",
-         (unsigned long)next.request_id);
-      fs_server_reply(next.request_id, next.reply, ERROR_GENERIC_TODO, NULL, 0,
-                      -1);
+         (unsigned long)next.request->request_id);
+      fs_server_complete(next.request, ERROR_GENERIC_TODO);
       continue;
     }
     ncq_slots[tag] = (struct ncq_slot){
         .in_use = true,
-        .request_id = next.request_id,
-        .reply = next.reply,
+        .request = next.request,
         .sector_offset = next.sector_offset,
         .byte_count = next.byte_count,
         .lba = next.lba,
@@ -487,10 +483,17 @@ static u32 ahcid_complete_done_tags(const char *via) {
     u8 *src = (u8 *)ncq_buf[tag].virt + done.sector_offset;
     #if AHCID_DIAG_LOGGING
     LOG("DIAG ahcid completion tag=%u request_id=%lu via=%s\n", tag,
-        (unsigned long)done.request_id, via);
+        (unsigned long)done.request->request_id, via);
     #endif
-    fs_server_reply(done.request_id, done.reply, ERROR_SUCCESS, src,
-                    done.byte_count, -1);
+    // An attached buffer gets the bytes; a plain read is answered from the
+    // slot, which stays untouched until the completion returns.
+    if (done.request->buf) {
+      memcpy(done.request->buf, src, done.byte_count);
+    } else {
+      done.request->buf = src;
+    }
+    done.request->length = done.byte_count;
+    fs_server_complete(done.request, ERROR_SUCCESS);
     completed++;
   }
   return completed;
@@ -518,10 +521,9 @@ static void ahcid_on_irq(int od) {
       ncq_slots[tag].in_use = false;
       LOG("AHCI NCQ read failed (request_id=%lu) is=%x tfd=%x serr=%x "
          "lba=%u sector_count=%u\n",
-         (unsigned long)done.request_id, is, active_port->tfd,
+         (unsigned long)done.request->request_id, is, active_port->tfd,
          active_port->serr, done.lba, done.sector_count);
-      fs_server_reply(done.request_id, done.reply, ERROR_GENERIC_TODO, NULL, 0,
-                      -1);
+      fs_server_complete(done.request, ERROR_GENERIC_TODO);
     }
     // A stale PxSACT bit would make its tag look outstanding forever.
     active_port->sact = 0;
@@ -562,7 +564,7 @@ static void ahcid_poll(void) {
     }
     ncq_slots[tag].overdue_logged = true;
     LOG("NCQ tag=%u request_id=%lu outstanding %lums, hardware still busy\n",
-        tag, (unsigned long)ncq_slots[tag].request_id,
+        tag, (unsigned long)ncq_slots[tag].request->request_id,
         (unsigned long)(now - ncq_slots[tag].issued_at_ms));
   }
 }
@@ -574,13 +576,10 @@ static void ahcid_arm_irq(void) {
   active_port->ie = AHCI_PxIE_DHRE | AHCI_PxIE_SDBE | HBA_PxIS_TFES;
 }
 
-// Always async: the reply is sent from ncq_buf[tag] on completion, so
-// buf/out_len go unused.
-static err_t ahcid_read(int connection, void *buf, size_t count, size_t offset,
-                        size_t *out_len, u64 request_id, int reply) {
-  (void)connection;
-  (void)buf;
-  (void)out_len;
+// Answered from ncq_buf[tag] once the command completes.
+static err_t ahcid_read(struct fs_server_request *r) {
+  size_t count = r->count;
+  size_t offset = r->offset;
   if (!active_port) {
     return ERROR_NO_FILE;
   }
@@ -593,7 +592,7 @@ static err_t ahcid_read(int connection, void *buf, size_t count, size_t offset,
   }
   #if AHCID_DIAG_LOGGING
   LOG("DIAG ahcid_read request_id=%lu read_queue_count=%d busy_slots=%d\n",
-     (unsigned long)request_id, read_queue_count, busy);
+     (unsigned long)r->request_id, read_queue_count, busy);
   #endif
 
   u32 lba = (u32)(offset / SECTOR_SIZE);
@@ -609,27 +608,23 @@ static err_t ahcid_read(int connection, void *buf, size_t count, size_t offset,
   }
   if (read_queue_count >= AHCID_READ_QUEUE_MAX) {
     LOG("read queue full, rejecting request_id=%lu\n",
-       (unsigned long)request_id);
+       (unsigned long)r->request_id);
     return ERROR_GENERIC_TODO;
   }
   read_queue[read_queue_count++] = (struct pending_read){
-      .request_id = request_id,
-      .reply = reply,
+      .request = r,
       .lba = lba,
       .sector_count = sector_count,
       .sector_offset = sector_offset,
       .byte_count = count,
   };
   ahcid_pump_read_queue();
-  return ERROR_READ_WOULD_BLOCK;
+  return ERROR_COMPLETES_LATER;
 }
 
-static err_t ahcid_write(int connection, const void *buf, size_t count,
-                         size_t offset, size_t *out_len, u64 request_id,
-                         int reply) {
-  (void)connection;
-  (void)request_id;
-  (void)reply;
+static err_t ahcid_write(struct fs_server_request *r) {
+  size_t count = r->count;
+  size_t offset = r->offset;
   if (!active_port) {
     return ERROR_NO_FILE;
   }
@@ -650,11 +645,11 @@ static err_t ahcid_write(int connection, const void *buf, size_t count,
   if (!ahci_raw_read(lba, 0, sector_count, sync_buf.device_addr)) {
     return ERROR_GENERIC_TODO;
   }
-  memcpy((u8 *)sync_buf.virt + sector_offset, buf, count);
+  memcpy((u8 *)sync_buf.virt + sector_offset, r->buf, count);
   if (!ahci_raw_write(lba, 0, sector_count, sync_buf.device_addr)) {
     return ERROR_GENERIC_TODO;
   }
-  *out_len = count;
+  r->length = count;
   return ERROR_SUCCESS;
 }
 
@@ -764,6 +759,7 @@ int main(int argc, char **argv) {
   int server_channels[] = {serve_reader};
   fs_server_set_offsets(FS_SERVER_OFFSETS_SEEKABLE);
   fs_server_set_transfer_max(READ_SLOT_SECTORS * SECTOR_SIZE);
+  fs_server_set_own_output(FS_OP_READ);
   fs_server_run(server_channels, 1, &ahcid_ops, ahcid_poll);
 
 }

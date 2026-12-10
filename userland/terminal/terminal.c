@@ -155,22 +155,27 @@ static size_t shell_in_pop(void *out, size_t max, bool *out_eof) {
   return n;
 }
 
-// A read of sh's stdin waiting for the next keystroke.
-static struct {
-  bool active;
-  u64 request_id;
-  int reply;
-  size_t count;
-} parked_in;
+// A read of sh's stdin waiting for the next keystroke, NULL for none.
+static struct fs_server_request *parked_in;
+
+// Where up to FS_DATA_MAX bytes of r's answer go: the client's buffer when
+// it named one, else ours, which fs_server_complete() copies from.
+static char *answer_bytes(struct fs_server_request *r) {
+  static char bytes[FS_DATA_MAX];
+  if (!r->buf) {
+    r->buf = bytes;
+  }
+  return r->buf;
+}
 
 static void parked_in_answer(void) {
-  static char out[SHELL_IN_MAX];
+  struct fs_server_request *r = parked_in;
   bool eof;
-  size_t n = shell_in_peek(
-      out, parked_in.count < sizeof(out) ? parked_in.count : sizeof(out), &eof);
-  parked_in.active = false;
-  if (fs_server_reply(parked_in.request_id, parked_in.reply, ERROR_SUCCESS, out,
-                      n, -1)) {
+  size_t max = r->count < SHELL_IN_MAX ? r->count : SHELL_IN_MAX;
+  size_t n = shell_in_peek(answer_bytes(r), max, &eof);
+  parked_in = NULL;
+  r->length = n;
+  if (fs_server_complete(r, ERROR_SUCCESS)) {
     shell_in_drop(eof ? 1 : n);
   }
 }
@@ -182,7 +187,7 @@ static size_t shell_in_push(const void *data, size_t len) {
   }
   memcpy(shell_in_buf + shell_in_len, data, len);
   shell_in_len += len;
-  if (parked_in.active && shell_in_len > 0) {
+  if (parked_in && shell_in_len > 0) {
     parked_in_answer();
   }
   shell_in_settle();
@@ -1088,79 +1093,51 @@ static void term_feed(char c) {
 
 // A displaced waiting reader gets ERROR_READ_WOULD_BLOCK, never 0 bytes:
 // to read() 0 is end of input.
-static err_t term_shell_read(int connection, void *buf, size_t count,
-                             size_t offset, size_t *out_len, u64 request_id,
-                             int reply) {
-  (void)connection;
-  (void)offset;
+static err_t term_shell_read(struct fs_server_request *r) {
   bool eof;
-  *out_len = shell_in_pop(buf, count, &eof);
-  if (*out_len > 0 || eof) {
+  r->length = shell_in_pop(answer_bytes(r), r->count, &eof);
+  if (r->length > 0 || eof) {
     return ERROR_SUCCESS;
   }
   if (fs_server_current_oflags() & O_NONBLOCK) {
-    fs_server_reply(request_id, reply, ERROR_READ_WOULD_BLOCK, NULL, 0, -1);
     return ERROR_READ_WOULD_BLOCK;
   }
-  if (parked_in.active) {
-    parked_in.active = false;
-    fs_server_reply(parked_in.request_id, parked_in.reply,
-                    ERROR_READ_WOULD_BLOCK, NULL, 0, -1);
+  if (parked_in) {
+    fs_server_complete(parked_in, ERROR_READ_WOULD_BLOCK);
   }
-  parked_in.active = true;
-  parked_in.request_id = request_id;
-  parked_in.reply = reply;
-  parked_in.count = count;
-  return ERROR_READ_WOULD_BLOCK;
+  parked_in = r;
+  return ERROR_COMPLETES_LATER;
 }
 
-static err_t term_shell_write(int connection, const void *buf, size_t count,
-                              size_t offset, size_t *out_len, u64 request_id,
-                              int reply) {
-  (void)connection;
-  (void)offset;
-  (void)request_id;
-  (void)reply;
-  const char *p = buf;
-  for (size_t i = 0; i < count; i++) {
+static err_t term_shell_write(struct fs_server_request *r) {
+  const char *p = r->buf;
+  for (size_t i = 0; i < r->count; i++) {
     term_feed(p[i]);
   }
-  *out_len = count;
+  r->length = r->count;
   return ERROR_SUCCESS;
 }
 
-static err_t term_control(int connection, const void *in, size_t in_len,
-                          void *out, size_t out_max, size_t *out_len,
-                          int *out_od, u64 request_id, int reply) {
-  (void)connection;
-  (void)out_od;
-  (void)request_id;
-  (void)reply;
-  if (in_len < sizeof(struct term_ctl)) {
+static err_t term_control(struct fs_server_request *r) {
+  struct term_ctl req;
+  if (r->count < sizeof(req)) {
     return ERROR_INVALID_ARGUMENT;
   }
-  struct term_ctl req;
-  memcpy(&req, in, sizeof(req));
+  memcpy(&req, r->buf, sizeof(req));
 
   switch (req.op) {
   case TERM_CTL_SIZE: {
-    if (out_max < sizeof(struct term_ctl_size)) {
-      return ERROR_INVALID_ARGUMENT;
-    }
     struct term_ctl_size size = {.cols = (u32)cols,
                                  .rows = (u32)rows,
                                  .width = win.width,
                                  .height = win.height};
-    memcpy(out, &size, sizeof(size));
-    *out_len = sizeof(size);
+    memcpy(r->out, &size, sizeof(size));
+    r->length = sizeof(size);
     return ERROR_SUCCESS;
   }
   case TERM_CTL_GET_MODE:
-    if (out_max < sizeof(term_mode)) {
-      return ERROR_INVALID_ARGUMENT;
-    }
-    memcpy(out, &term_mode, sizeof(term_mode));
-    *out_len = sizeof(term_mode);
+    memcpy(r->out, &term_mode, sizeof(term_mode));
+    r->length = sizeof(term_mode);
     return ERROR_SUCCESS;
   case TERM_CTL_SET_MODE:
     term_mode = req.a & (TERM_MODE_INTERRUPT | TERM_MODE_EOF);
@@ -1554,6 +1531,7 @@ int main(void) {
   }
 
   fs_server_set_offsets(FS_SERVER_OFFSETS_STREAM);
+  fs_server_set_own_output(FS_OP_READ);
   if (!fs_server_init(channels, num_channels, &term_ops)) {
     LOG("could not start serving the shell\n");
     return 1;

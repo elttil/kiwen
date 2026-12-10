@@ -23,10 +23,9 @@ extern u32 netd_ip;
 extern u32 netd_gateway;
 extern u32 netd_netmask;
 
-// The buffer netd shares with the NIC, NULL when the NIC gave none. The
-// first NIC_RX_SLOTS slots receive; the TX slots follow them.
+// The buffer netd shares with the NIC, NULL when the NIC gave none. Slot 0
+// receives; TX slot i is slot 1 + i.
 extern size_t nic_slot_bytes;
-#define NIC_RX_SLOTS 32
 #define NIC_TX_SLOTS 256
 extern u64 nic_buffer;
 extern u8 *nic_buffer_base;
@@ -42,5 +41,12 @@ enum {
 
 // `port` in host order.
 struct net_addr net_addr_make(u32 ip, u16 port);
+
+struct fs_server_request;
+// The `n` bytes at `from` as `r`'s answer. `*out` is r->buf or r->out:
+// copied into when the client named a buffer, else pointed at `from`, which
+// must last until the request is answered.
+void net_output(struct fs_server_request *r, void **out, const void *from,
+                size_t n);
 
 #endif // NETD_NET_H

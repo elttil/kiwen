@@ -23,22 +23,13 @@ enum {
   PIPE_END_WRITE = 2,
 };
 
-#define PIPE_MAPPING_SIZE (PIPE_BUFFER_SIZE + PIPE_PARKED_WRITE_SIZE)
+#define PIPE_MAPPING_SIZE PIPE_BUFFER_SIZE
 #define PIPE_PARKED_READS 8
-
-_Static_assert(FS_DATA_MAX <= PIPE_PARKED_WRITE_SIZE,
-               "a parked write is copied whole");
-
-struct parked_read {
-  u64 request_id;
-  int reply;
-  size_t count;
-};
 
 // A connection is held only while its next request could not be parked.
 struct pipe {
   int allocator;
-  // PIPE_BUFFER_SIZE of ring, then the parked write's bytes.
+  // PIPE_BUFFER_SIZE of ring.
   u8 *ring;
   size_t head;
   size_t length;
@@ -47,19 +38,16 @@ struct pipe {
   int reader;
   int writer;
 
-  struct parked_read reads[PIPE_PARKED_READS];
+  struct fs_server_request *reads[PIPE_PARKED_READS];
   size_t reads_head;
   size_t reads_count;
 
-  bool write_parked;
-  u64 write_request_id;
-  int write_reply;
+  // NULL for none; its bytes are at write->buf until it is answered.
+  struct fs_server_request *write;
   size_t write_count;
 };
 
 static u64 live_pipes = 0;
-
-static struct fs_reply g_reply;
 
 static void ring_peek(const struct pipe *p, u8 *out, size_t n) {
   size_t first = PIPE_BUFFER_SIZE - p->head;
@@ -93,47 +81,46 @@ static size_t pipe_room(const struct pipe *p) {
   return PIPE_BUFFER_SIZE - p->length;
 }
 
-static u8 *parked_write_bytes(const struct pipe *p) {
-  return p->ring + PIPE_BUFFER_SIZE;
-}
-
-static bool reply_send(int reply, u64 request_id, err_t status, size_t length,
-                       size_t data_length) {
-  g_reply.request_id = request_id;
-  g_reply.status = status;
-  g_reply.length = length;
-  err_t e = sa_ipc_send(reply, &g_reply, FS_REPLY_HEADER_SIZE + data_length,
-                        NULL, 0, NULL, 0);
-  close(reply);
-  return ERROR_SUCCESS == e;
+// Where up to FS_DATA_MAX bytes of r's answer go: the client's buffer when
+// it named one, else ours, which fs_server_complete() copies from.
+static u8 *answer_bytes(struct fs_server_request *r) {
+  static u8 bytes[FS_DATA_MAX];
+  if (!r->buf) {
+    r->buf = bytes;
+  }
+  return r->buf;
 }
 
 // The oldest parked read gets what is buffered, or EOF.
 static void read_answer(struct pipe *p) {
-  struct parked_read r = p->reads[p->reads_head];
+  struct fs_server_request *r = p->reads[p->reads_head];
   p->reads_head = (p->reads_head + 1) % PIPE_PARKED_READS;
   p->reads_count--;
-  size_t n = (r.count < p->length) ? r.count : p->length;
+  size_t n = (r->count < p->length) ? r->count : p->length;
   if (n > FS_DATA_MAX) {
     n = FS_DATA_MAX;
   }
-  ring_peek(p, g_reply.data, n);
+  ring_peek(p, answer_bytes(r), n);
   err_t status = (n > 0) ? ERROR_SUCCESS : ERROR_IPC_CHANNEL_CLOSED;
+  r->length = n;
   // A reader that gave up has closed its reply channel; the bytes stay for
   // the next read.
-  if (reply_send(r.reply, r.request_id, status, n, n)) {
+  if (fs_server_complete(r, status)) {
     ring_drop(p, n);
   }
 }
 
-// The bytes go in only if the writer is still there to be told they did.
+// The bytes stay in only if the writer is still there to be told they went
+// in. They are put before answering, since r->buf ends with the answer.
 static void write_answer(struct pipe *p, err_t status) {
-  p->write_parked = false;
+  struct fs_server_request *r = p->write;
+  p->write = NULL;
   size_t n = (ERROR_SUCCESS == status) ? p->write_count : 0;
-  if (reply_send(p->write_reply, p->write_request_id, status, n, 0) && n > 0) {
-    ring_put(p, parked_write_bytes(p), n);
+  ring_put(p, r->buf, n);
+  r->length = n;
+  if (!fs_server_complete(r, status)) {
+    p->length -= n;
   }
-  p->write_reply = -1;
 }
 
 // Completes whatever parked requests can now complete, then republishes
@@ -142,9 +129,9 @@ static void pipe_settle(struct pipe *p) {
   for (;;) {
     if (p->reads_count > 0 && (p->length > 0 || -1 == p->writer)) {
       read_answer(p);
-    } else if (p->write_parked && -1 == p->reader) {
+    } else if (p->write && -1 == p->reader) {
       write_answer(p, ERROR_IPC_CHANNEL_CLOSED);
-    } else if (p->write_parked && pipe_room(p) >= p->write_count) {
+    } else if (p->write && pipe_room(p) >= p->write_count) {
       write_answer(p, ERROR_SUCCESS);
     } else {
       break;
@@ -163,11 +150,11 @@ static void pipe_settle(struct pipe *p) {
     fs_server_set_ready(p->reader, ready);
   }
   if (-1 != p->writer) {
-    fs_server_hold_client(p->writer, p->write_parked);
+    fs_server_hold_client(p->writer, NULL != p->write);
     u32 ready = 0;
     if (-1 == p->reader) {
       ready = FS_POLL_OUT | FS_POLL_ERR;
-    } else if (!p->write_parked && pipe_room(p) >= FS_DATA_MAX) {
+    } else if (!p->write && pipe_room(p) >= FS_DATA_MAX) {
       ready = FS_POLL_OUT;
     }
     fs_server_set_ready(p->writer, ready);
@@ -179,10 +166,11 @@ static void pipe_maybe_free(struct pipe *p) {
     return;
   }
   for (size_t i = 0; i < p->reads_count; i++) {
-    close(p->reads[(p->reads_head + i) % PIPE_PARKED_READS].reply);
+    fs_server_complete(p->reads[(p->reads_head + i) % PIPE_PARKED_READS],
+                       ERROR_IPC_CHANNEL_CLOSED);
   }
-  if (p->write_parked) {
-    close(p->write_reply);
+  if (p->write) {
+    fs_server_complete(p->write, ERROR_IPC_CHANNEL_CLOSED);
   }
   UNUSED(sa_munmap(p->ring, PIPE_MAPPING_SIZE));
   close(p->allocator);
@@ -194,52 +182,40 @@ static struct pipe *current_pipe(int *out_end) {
   return fs_server_current_ctx(out_end);
 }
 
-static err_t piped_read(int connection, void *buf, size_t count,
-                        size_t offset, size_t *out_len, u64 request_id,
-                        int reply) {
-  (void)connection;
-  (void)offset;
+static err_t piped_read(struct fs_server_request *r) {
   int end;
   struct pipe *p = current_pipe(&end);
   if (!p || PIPE_END_READ != end) {
     return ERROR_OD_HAS_NO_READ;
   }
   if (0 == p->reads_count && p->length > 0) {
-    size_t n = (count < p->length) ? count : p->length;
-    ring_peek(p, buf, n);
+    size_t n = (r->count < p->length) ? r->count : p->length;
+    ring_peek(p, answer_bytes(r), n);
     ring_drop(p, n);
-    *out_len = n;
+    r->length = n;
     pipe_settle(p);
     return ERROR_SUCCESS;
   }
   if (0 == p->reads_count && -1 == p->writer) {
     return ERROR_IPC_CHANNEL_CLOSED;
   }
-  if (0 == count) {
-    *out_len = 0;
+  if (0 == r->count) {
     return ERROR_SUCCESS;
   }
   if (fs_server_current_oflags() & O_NONBLOCK) {
-    reply_send(reply, request_id, ERROR_READ_WOULD_BLOCK, 0, 0);
     return ERROR_READ_WOULD_BLOCK;
   }
   if (PIPE_PARKED_READS == p->reads_count) {
     return ERROR_EXHAUSTED;
   }
   size_t slot = (p->reads_head + p->reads_count) % PIPE_PARKED_READS;
-  p->reads[slot].request_id = request_id;
-  p->reads[slot].reply = reply;
-  p->reads[slot].count = count;
+  p->reads[slot] = r;
   p->reads_count++;
   pipe_settle(p);
-  return ERROR_READ_WOULD_BLOCK;
+  return ERROR_COMPLETES_LATER;
 }
 
-static err_t piped_write(int connection, const void *buf, size_t count,
-                         size_t offset, size_t *out_len, u64 request_id,
-                         int reply) {
-  (void)connection;
-  (void)offset;
+static err_t piped_write(struct fs_server_request *r) {
   int end;
   struct pipe *p = current_pipe(&end);
   if (!p || PIPE_END_WRITE != end) {
@@ -248,30 +224,27 @@ static err_t piped_write(int connection, const void *buf, size_t count,
   if (-1 == p->reader) {
     return ERROR_IPC_CHANNEL_CLOSED;
   }
-  if (count > PIPE_PARKED_WRITE_SIZE) {
-    count = PIPE_PARKED_WRITE_SIZE;
+  size_t count = r->count;
+  if (count > PIPE_BUFFER_SIZE) {
+    count = PIPE_BUFFER_SIZE;
   }
-  if (!p->write_parked && pipe_room(p) >= count) {
-    ring_put(p, buf, count);
-    *out_len = count;
+  if (!p->write && pipe_room(p) >= count) {
+    ring_put(p, r->buf, count);
+    r->length = count;
     pipe_settle(p);
     return ERROR_SUCCESS;
   }
   // All or nothing, so writes from several writers never interleave.
   if (fs_server_current_oflags() & O_NONBLOCK) {
-    reply_send(reply, request_id, ERROR_WRITE_WOULD_BLOCK, 0, 0);
     return ERROR_WRITE_WOULD_BLOCK;
   }
-  if (p->write_parked) {
+  if (p->write) {
     return ERROR_EXHAUSTED;
   }
-  memcpy(parked_write_bytes(p), buf, count);
-  p->write_parked = true;
-  p->write_request_id = request_id;
-  p->write_reply = reply;
+  p->write = r;
   p->write_count = count;
   pipe_settle(p);
-  return ERROR_WRITE_WOULD_BLOCK;
+  return ERROR_COMPLETES_LATER;
 }
 
 static void piped_close(int connection) {
@@ -286,7 +259,7 @@ static void piped_close(int connection) {
     p->head = 0;
     p->length = 0;
     for (; p->reads_count > 0; p->reads_count--) {
-      close(p->reads[p->reads_head].reply);
+      fs_server_complete(p->reads[p->reads_head], ERROR_IPC_CHANNEL_CLOSED);
       p->reads_head = (p->reads_head + 1) % PIPE_PARKED_READS;
     }
   } else {
@@ -296,13 +269,12 @@ static void piped_close(int connection) {
   pipe_maybe_free(p);
 }
 
-static err_t piped_stat(int connection, struct stat *out) {
-  (void)connection;
+static err_t piped_stat(struct fs_server_request *r) {
   int end;
   struct pipe *p = current_pipe(&end);
-  memset(out, 0, sizeof(*out));
-  out->st_mode = S_IFIFO | ((PIPE_END_READ == end) ? S_IRUSR : S_IWUSR);
-  out->st_size = p ? (off_t)p->length : 0;
+  memset(&r->stat, 0, sizeof(r->stat));
+  r->stat.st_mode = S_IFIFO | ((PIPE_END_READ == end) ? S_IRUSR : S_IWUSR);
+  r->stat.st_size = p ? (off_t)p->length : 0;
   return ERROR_SUCCESS;
 }
 
@@ -331,7 +303,6 @@ static err_t pipe_create(int allocator, int ends[2]) {
   p->allocator = allocator;
   p->reader = -1;
   p->writer = -1;
-  p->write_reply = -1;
   int read_client = -1;
   int write_client = -1;
   bool reader_served = false;
@@ -486,6 +457,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   fs_server_set_offsets(FS_SERVER_OFFSETS_STREAM);
+  fs_server_set_own_output(FS_OP_READ);
   if (!fs_server_init(NULL, 0, &piped_ops) ||
       !fs_server_watch_od(endpoint, on_endpoint)) {
     LOG("could not start serving\n");

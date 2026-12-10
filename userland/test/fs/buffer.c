@@ -169,15 +169,29 @@ static uint8_t *long_file_make(const char *path) {
   return want;
 }
 
-static u8 *read_into(int fd, size_t count, size_t offset, u64 *out_length) {
+// `count` bytes from `offset` through an attached buffer, asking again for
+// the rest until the file ends. 0 reads to the end of the file.
+static u8 *read_long(int fd, size_t count, size_t offset, u64 *out_length) {
   int shm;
   void *mapped = NULL;
+  u64 buffer;
+  size_t want = (0 == count) ? LONG_SHM_BYTES : count;
+  size_t total = 0;
+  REQUIRE(want <= LONG_SHM_BYTES);
   REQUIRE_OK(sa_shm_create(LONG_SHM_BYTES, &shm));
-  u64 request_id;
-  REQUIRE_OK(read_into_async(fd, shm, count, offset, &request_id));
-  REQUIRE_OK(read_into_result(request_id, out_length));
   REQUIRE_OK(sa_mmap(NULL, LONG_SHM_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED,
                      shm, 0, &mapped));
+  REQUIRE_OK(fs_attach_once(fd, shm, LONG_SHM_BYTES, &buffer));
+  while (total < want) {
+    size_t n = 0;
+    REQUIRE_OK(read_buf(fd, buffer, total, want - total, offset + total, &n));
+    if (0 == n) {
+      break;
+    }
+    total += n;
+  }
+  REQUIRE_OK(fs_detach_once(fd, buffer));
+  *out_length = total;
   return mapped;
 }
 
@@ -191,7 +205,7 @@ static void check_bytes(const u8 *got, const uint8_t *want, size_t n) {
   }
 }
 
-TEST_CASE(read_into_longer_than_cache_matches_file, 60000, 0) {
+TEST_CASE(read_buf_longer_than_cache_matches_file, 60000, 0) {
   char dir[FS_PATH], path[FS_PATH];
   scratch_make(dir, sizeof(dir), "long");
   path_join(path, sizeof(path), dir, "f");
@@ -200,19 +214,19 @@ TEST_CASE(read_into_longer_than_cache_matches_file, 60000, 0) {
   int fd = open(path, O_RDONLY);
   REQUIRE_POSIX(fd);
   u64 length = 0;
-  u8 *got = read_into(fd, 0, 0, &length);
+  u8 *got = read_long(fd, 0, 0, &length);
   CHECK_EQ(length, LONG_BYTES);
   check_bytes(got, want, LONG_BYTES);
 
   // Unaligned at both ends, across the hole.
   size_t offset = (4u << 20) + 4099;
   size_t count = (4u << 20) + 777;
-  got = read_into(fd, count, offset, &length);
+  got = read_long(fd, count, offset, &length);
   CHECK_EQ(length, count);
   check_bytes(got, want + offset, count);
 
   // Past the end is cut to the file.
-  got = read_into(fd, LONG_BYTES, 4099, &length);
+  got = read_long(fd, LONG_BYTES, 4099, &length);
   CHECK_EQ(length, LONG_BYTES - 4099);
   check_bytes(got, want + 4099, LONG_BYTES - 4099);
 
@@ -243,7 +257,7 @@ static int truncate_repeatedly(void *arg) {
 
 // A read racing a truncate may be short or see zeroes for what was cut, but
 // every byte it does return is the file's own or zero.
-TEST_CASE(read_into_survives_truncation, 120000, 0) {
+TEST_CASE(read_buf_survives_truncation, 120000, 0) {
   char dir[FS_PATH], path[FS_PATH];
   scratch_make(dir, sizeof(dir), "longt");
   path_join(path, sizeof(path), dir, "f");
@@ -255,7 +269,7 @@ TEST_CASE(read_into_survives_truncation, 120000, 0) {
   REQUIRE_POSIX(fd);
   for (int round = 0; round < 6; round++) {
     u64 length = 0;
-    u8 *got = read_into(fd, 0, 0, &length);
+    u8 *got = read_long(fd, 0, 0, &length);
     CHECK(length <= LONG_BYTES);
     for (size_t i = 0; i < length; i++) {
       if (got[i] != want[i] && 0 != got[i]) {

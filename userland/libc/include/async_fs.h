@@ -47,13 +47,6 @@ ssize_t read_result(u64 request_id, void *buf, size_t count);
 err_t read_result_status(u64 request_id, void *buf, size_t count,
                         size_t *out_n);
 
-// FS_OP_READ_INTO the shared-memory object `shm`, which stays the caller's;
-// count 0 reads to EOF. *out_length is the bytes written from its start.
-// Any error means fall back to pread_async().
-err_t read_into_async(int fd, int shm, size_t count, size_t offset,
-                      u64 *out_request_id);
-err_t read_into_result(u64 request_id, u64 *out_length);
-
 // FS_OP_ATTACH: the first `length` bytes of shared-memory object `shm`,
 // which stays the caller's, become a buffer of `connection`. It lasts
 // until fs_detach_once() or the connection closes.
@@ -82,17 +75,6 @@ err_t pread_buf_result(u64 request_id, size_t *out_n);
 err_t pwrite_buf_async(int connection, u64 buffer, size_t buffer_offset,
                        size_t count, size_t offset, u64 *out_request_id);
 err_t pwrite_buf_result(u64 request_id, size_t *out_n);
-// pwrite_buf_async() of `count` regions in order, as one request. Its
-// pwrite_buf_result() is the bytes written across them.
-err_t pwritev_buf_async(int connection, const struct fs_buf_entry *entries,
-                        size_t count, size_t offset, u64 *out_request_id);
-// One read into up to `count` regions. It waits for the first as
-// pread_buf_async() does; the rest get only what the server already has.
-// The first *out_count regions were filled, lengths[i] bytes into region i.
-err_t preadv_buf_async(int connection, const struct fs_buf_entry *entries,
-                       size_t count, size_t offset, u64 *out_request_id);
-err_t preadv_buf_result(u64 request_id, u32 *lengths, size_t max,
-                        size_t *out_count);
 
 // The reply channel of a pending request, to wait on before its *_result().
 // Not consumed. -1 if request_id isn't pending.

@@ -32,61 +32,53 @@ static err_t open_on(int od, const char *path, int flags, int *out_od) {
   return open_result_status(request_id, out_od);
 }
 
-// Replied here rather than returned: this process would keep a reference
-// to a returned od, and holding "ctl" would hide wmx going away.
-static err_t hand_over(int od, u64 request_id, int reply) {
-  fs_server_reply(request_id, reply, ERROR_SUCCESS, NULL, 0, od);
-  close(od);
-  return ERROR_OPEN_WOULD_BLOCK;
-}
-
-static err_t seat_open(int connection, const char *path, int flags,
-                       int *out_client, int *out_server, u64 request_id,
-                       int reply) {
-  if (connection == seat_conn) {
-    if (0 != strcmp(path, "claim")) {
-      return ERROR_NO_FILE;
-    }
-    if (-1 != claim_conn) {
-      return ERROR_FILE_ALREADY_EXISTS;
-    }
-    err_t e;
-    if (ERROR_SUCCESS !=
-        (e = open_on(display, "claim", flags, &display_claim))) {
-      return e;
-    }
-    int reader, writer;
-    if (ERROR_SUCCESS != (e = sa_channel(&reader, &writer))) {
-      close(display_claim);
-      display_claim = -1;
-      return e;
-    }
-    claim_conn = reader;
-    *out_client = writer;
-    *out_server = reader;
-    return ERROR_SUCCESS;
-  }
-  if (connection != claim_conn) {
+static err_t seat_open_claim(struct fs_server_request *r) {
+  int reader, writer;
+  err_t e;
+  if (0 != strcmp(r->path, "claim")) {
     return ERROR_NO_FILE;
   }
-  if (0 == strcmp(path, "frame") || 0 == strcmp(path, "ctl")) {
-    int od;
-    err_t e;
-    if (ERROR_SUCCESS != (e = open_on(display_claim, path, flags, &od))) {
-      return e;
-    }
-    return hand_over(od, request_id, reply);
+  if (-1 != claim_conn) {
+    return ERROR_FILE_ALREADY_EXISTS;
   }
-  if (0 == strcmp(path, "keyboard") && !keyboard_given) {
-    keyboard_given = true;
-    *out_client = keyboard_fd;
-    *out_server = -1;
+  TRY(open_on(display, "claim", r->flags, &display_claim));
+  e = sa_channel(&reader, &writer);
+  if (ERROR_SUCCESS != e) {
+    goto err_seat_open_claim;
+  }
+  claim_conn = reader;
+  r->server = reader;
+  r->handoff = writer;
+  return ERROR_SUCCESS;
+err_seat_open_claim:
+  sa_close(display_claim);
+  display_claim = -1;
+  return e;
+}
+
+static err_t seat_open(struct fs_server_request *r) {
+  if (r->connection == seat_conn) {
+    return seat_open_claim(r);
+  }
+  if (r->connection != claim_conn) {
+    return ERROR_NO_FILE;
+  }
+  // Handed over, not kept: holding "ctl" would hide wmx going away.
+  if (0 == strcmp(r->path, "frame") || 0 == strcmp(r->path, "ctl")) {
+    int od;
+    TRY(open_on(display_claim, r->path, r->flags, &od));
+    r->handoff = od;
     return ERROR_SUCCESS;
   }
-  if (0 == strcmp(path, "mouse") && !mouse_given) {
+  // Kept for the next claim; the client gets a dup.
+  if (0 == strcmp(r->path, "keyboard") && !keyboard_given) {
+    TRY(sa_dup(keyboard_fd, 0, &r->handoff));
+    keyboard_given = true;
+    return ERROR_SUCCESS;
+  }
+  if (0 == strcmp(r->path, "mouse") && !mouse_given) {
+    TRY(sa_dup(mouse_fd, 0, &r->handoff));
     mouse_given = true;
-    *out_client = mouse_fd;
-    *out_server = -1;
     return ERROR_SUCCESS;
   }
   return ERROR_NO_FILE;

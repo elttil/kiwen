@@ -964,39 +964,32 @@ static struct partition *node_for(int connection) {
   return NULL;
 }
 
-static err_t usbd_io(bool write, int connection, void *buf, size_t count,
-                     size_t offset, size_t *out_len) {
-  struct partition *part = node_for(connection);
+// Answers during the call, so r->buf is always valid to read or fill.
+static err_t usbd_io(bool write, struct fs_server_request *r) {
+  struct partition *part = node_for(r->connection);
+  size_t count = r->count;
   if (!part) {
     return ERROR_NO_FILE;
   }
-  if (offset >= part->size) {
-    *out_len = 0;
+  if (r->offset >= part->size) {
     return ERROR_SUCCESS;
   }
-  if (count > part->size - offset) {
-    count = (size_t)(part->size - offset);
+  if (count > part->size - r->offset) {
+    count = (size_t)(part->size - r->offset);
   }
-  if (!disk_io(write, part->start + offset, buf, count)) {
+  if (!disk_io(write, part->start + r->offset, r->buf, count)) {
     return ERROR_GENERIC_TODO;
   }
-  *out_len = count;
+  r->length = count;
   return ERROR_SUCCESS;
 }
 
-static err_t usbd_read(int connection, void *buf, size_t count, size_t offset,
-                       size_t *out_len, u64 request_id, int reply) {
-  (void)request_id;
-  (void)reply;
-  return usbd_io(false, connection, buf, count, offset, out_len);
+static err_t usbd_read(struct fs_server_request *r) {
+  return usbd_io(false, r);
 }
 
-static err_t usbd_write(int connection, const void *buf, size_t count,
-                        size_t offset, size_t *out_len, u64 request_id,
-                        int reply) {
-  (void)request_id;
-  (void)reply;
-  return usbd_io(true, connection, (void *)buf, count, offset, out_len);
+static err_t usbd_write(struct fs_server_request *r) {
+  return usbd_io(true, r);
 }
 
 static const struct fs_server_ops usbd_ops = {

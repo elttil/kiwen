@@ -54,8 +54,7 @@ u32 netd_netmask = IPV4(255, 255, 255, 0);
 u64 nic_buffer;
 u8 *nic_buffer_base;
 
-#define NIC_BUFFER_BYTES                                                       \
-  ((size_t)(NIC_RX_SLOTS + NIC_TX_SLOTS) * nic_slot_bytes)
+#define NIC_BUFFER_BYTES ((size_t)(1 + NIC_TX_SLOTS) * nic_slot_bytes)
 
 // A NIC that does not answer is taken to carry 1500. False for one that
 // carries less than every IPv4 host has to accept.
@@ -129,24 +128,13 @@ static void arm_nic_watch(void) {
   }
 }
 
-// False once the NIC has answered that it has no FS_OP_READV_BUF: one frame
-// a read from then on.
-static bool nic_reads_many = true;
-
 static void arm_nic_read(void) {
   u64 request_id;
   if (nic_buffer_base) {
-    static struct fs_buf_entry slots[NIC_RX_SLOTS];
-    for (size_t i = 0; i < NIC_RX_SLOTS; i++) {
-      slots[i] = (struct fs_buf_entry){.handle = nic_buffer,
-                                       .buffer_offset = i * nic_slot_bytes,
-                                       .length = nic_slot_bytes};
-    }
-    err_t e;
-    if (ERROR_SUCCESS !=
-        (e = preadv_buf_async(nic, slots, nic_reads_many ? NIC_RX_SLOTS : 1, 0,
-                              &request_id))) {
-      LOG("preadv_buf_async(nic) failed: %s (%d)\n", error_name(e), e);
+    err_t e = pread_buf_async(nic, nic_buffer, 0, nic_slot_bytes, 0,
+                              &request_id);
+    if (ERROR_SUCCESS != e) {
+      LOG("pread_buf_async(nic) failed: %s (%d)\n", error_name(e), e);
       return;
     }
   } else if (-1 == pread_async(nic, FRAME_MAX, 0, &request_id)) {
@@ -182,20 +170,12 @@ static void nic_on_frame_ready(int od) {
 #endif // NETD_MALLOC_STATS_LOGGING
   }
   if (nic_buffer_base) {
-    u32 lengths[NIC_RX_SLOTS];
-    size_t count = 0;
-    err_t e = preadv_buf_result(nic_read_request_id, lengths, NIC_RX_SLOTS,
-                                &count);
-    if (ERROR_OPERATION_NOT_SUPPORTED == e && nic_reads_many) {
-      nic_reads_many = false;
-    }
-    for (size_t i = 0; ERROR_SUCCESS == e && i < count; i++) {
-      if (0 == lengths[i] || lengths[i] > sizeof(frame)) {
-        continue;
-      }
+    size_t n = 0;
+    err_t e = pread_buf_result(nic_read_request_id, &n);
+    if (ERROR_SUCCESS == e && 0 < n && n <= sizeof(frame)) {
       // Parsed from a private copy: the NIC can rewrite the slot at any time.
-      memcpy(frame, nic_buffer_base + i * nic_slot_bytes, lengths[i]);
-      ethernet_handle_frame(frame, lengths[i]);
+      memcpy(frame, nic_buffer_base, n);
+      ethernet_handle_frame(frame, n);
     }
   } else {
     ssize_t n = pread_result(nic_read_request_id, frame, sizeof(frame));
@@ -225,7 +205,6 @@ static void netd_poll(void) {
   arm_nic_watch();
   tcp_poll();
   udp_poll();
-  ethernet_flush();
 }
 
 // Owns no socket: netd_read()/netd_write() refuse it, netd_close() closes it.
@@ -245,12 +224,8 @@ static err_t netd_open_root(int *out_client, int *out_server) {
 }
 
 // Each open of "tcp" or "udp" is a new socket: netd's only two names.
-static err_t netd_open(int connection, const char *path, int flags,
-                       int *out_client, int *out_server, u64 request_id,
-                       int reply) {
-  (void)connection;
-  (void)request_id;
-  (void)reply;
+static err_t netd_open_path(const char *path, int flags, int *out_client,
+                            int *out_server) {
   int type;
   (void)fs_server_current_ctx(&type);
   if (0 != type) {
@@ -268,66 +243,65 @@ static err_t netd_open(int connection, const char *path, int flags,
   return ERROR_NO_FILE;
 }
 
-static err_t netd_read(int connection, void *buf, size_t count, size_t offset,
-                       size_t *out_len, u64 request_id, int reply) {
-  (void)connection;
-  (void)offset;
+static err_t netd_open(struct fs_server_request *r) {
+  int client = -1;
+  err_t e = netd_open_path(r->path, r->flags, &client, &r->server);
+  if (ERROR_SUCCESS != e) {
+    return e;
+  }
+  // Every success mints a channel, whose client end is handed over.
+  r->handoff = client;
+  return ERROR_SUCCESS;
+}
+
+static err_t netd_read(struct fs_server_request *r) {
   int type;
   void *ctx = fs_server_current_ctx(&type);
   switch (type) {
   case NET_CTX_TCP:
-    return tcp_read(ctx, buf, count, out_len, request_id, reply);
+    return tcp_read(ctx, r);
   case NET_CTX_UDP:
-    return udp_read(ctx, buf, count, out_len, request_id, reply);
+    return udp_read(ctx, r);
   default:
     return ERROR_INVALID_OD;
   }
 }
 
-static err_t netd_write(int connection, const void *buf, size_t count,
-                        size_t offset, size_t *out_len, u64 request_id,
-                        int reply) {
-  (void)connection;
-  (void)offset;
+static err_t netd_write(struct fs_server_request *r) {
   int type;
   void *ctx = fs_server_current_ctx(&type);
   switch (type) {
   case NET_CTX_TCP:
-    return tcp_write(ctx, buf, count, out_len, request_id, reply);
+    return tcp_write(ctx, r);
   case NET_CTX_UDP:
-    return udp_write(ctx, buf, count, out_len);
+    return udp_write(ctx, r);
   default:
     return ERROR_INVALID_OD;
   }
 }
 
-static err_t netd_ctl(int connection, const void *in, size_t in_len, void *out,
-                      size_t out_max, size_t *out_len, int *out_od,
-                      u64 request_id, int reply) {
-  (void)connection;
-  (void)out_od;
+static err_t netd_ctl(struct fs_server_request *r) {
   int type;
   void *ctx = fs_server_current_ctx(&type);
   switch (type) {
   case NET_CTX_TCP:
-    return tcp_ctl(ctx, in, in_len, out, out_max, out_len, request_id, reply);
+    return tcp_ctl(ctx, r);
   case NET_CTX_UDP:
-    return udp_ctl(ctx, in, in_len, out, out_max, out_len, request_id, reply);
+    return udp_ctl(ctx, r);
   // Not a socket: what a server with no ctl at all would answer.
   default:
     return ERROR_OPERATION_NOT_SUPPORTED;
   }
 }
 
-static err_t netd_stat(int connection, struct stat *out) {
-  (void)connection;
+static err_t netd_stat(struct fs_server_request *r) {
   int type;
   (void)fs_server_current_ctx(&type);
   if (NET_CTX_TCP != type && NET_CTX_UDP != type) {
     return ERROR_OD_HAS_NO_STAT;
   }
-  memset(out, 0, sizeof(*out));
-  out->st_mode = S_IFSOCK;
+  memset(&r->stat, 0, sizeof(r->stat));
+  r->stat.st_mode = S_IFSOCK;
   return ERROR_SUCCESS;
 }
 
@@ -416,6 +390,9 @@ int main(int argc, char **argv) {
   LOG("serving '%s'\n", argv[2]);
 
   int server_channels[] = {serve_reader};
+  // A socket's read, accept, connect and recvfrom can wait.
+  fs_server_set_own_output(FS_OP_READ);
+  fs_server_set_own_output(FS_OP_CTL);
   fs_server_set_offsets(FS_SERVER_OFFSETS_STREAM);
   fs_server_run(server_channels, 1, &netd_ops, netd_poll);
 

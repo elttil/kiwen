@@ -70,41 +70,28 @@ static struct virtio_ctx v_ctx;
 static struct virtq_ctx recv;
 static struct virtq_ctx send;
 
-static err_t virtio_netd_ctl(int connection, const void *in, size_t in_len,
-                             void *out, size_t out_max, size_t *out_len,
-                             int *out_od, u64 request_id, int reply) {
-  (void)connection;
-  (void)out_od;
-  (void)request_id;
-  (void)reply;
+static err_t virtio_netd_ctl(struct fs_server_request *r) {
   struct nic_ctl req;
-  if (in_len < sizeof(req)) {
+  if (r->count < sizeof(req)) {
     return ERROR_INVALID_ARGUMENT;
   }
-  memcpy(&req, in, sizeof(req));
+  memcpy(&req, r->buf, sizeof(req));
   if (NIC_CTL_MTU == req.op) {
     u32 answer = mtu;
-    if (out_max < sizeof(answer)) {
-      return ERROR_BUFFER_TOO_SMALL;
-    }
-    memcpy(out, &answer, sizeof(answer));
-    *out_len = sizeof(answer);
+    memcpy(r->out, &answer, sizeof(answer));
+    r->length = sizeof(answer);
     return ERROR_SUCCESS;
   }
   if (NIC_CTL_MAC != req.op) {
     return ERROR_INVALID_ARGUMENT;
   }
-  if (out_max < sizeof(mac)) {
-    return ERROR_BUFFER_TOO_SMALL;
-  }
-  memcpy(out, mac, sizeof(mac));
-  *out_len = sizeof(mac);
+  memcpy(r->out, mac, sizeof(mac));
+  r->length = sizeof(mac);
   return ERROR_SUCCESS;
 }
 
-static bool rx_read_pending = false;
-static u64 rx_pending_request_id;
-static int rx_pending_reply = -1;
+// The read waiting on an empty ring, NULL for none.
+static struct fs_server_request *rx_pending;
 
 static u32 rx_frame_len(u32 len) {
   if (len < sizeof(struct virtio_net_hdr)) {
@@ -115,8 +102,9 @@ static u32 rx_frame_len(u32 len) {
   return len - sizeof(struct virtio_net_hdr);
 }
 
-// Copies the oldest received frame out and gives its buffer back.
-static bool rx_take(void *buf, size_t count, size_t *out_len) {
+// Answers `r` with the oldest received frame and gives its buffer back, false
+// when there is none.
+static bool rx_answer(struct fs_server_request *r) {
   u16 id;
   u8 *p;
   u32 len;
@@ -124,60 +112,46 @@ static bool rx_take(void *buf, size_t count, size_t *out_len) {
     return false;
   }
   size_t n = rx_frame_len(len);
-  if (n > count) {
-    n = count;
+  if (n > r->count) {
+    n = r->count;
   }
-  memcpy(buf, p + sizeof(struct virtio_net_hdr), n);
-  *out_len = n;
+  u8 *frame = p + sizeof(struct virtio_net_hdr);
+  if (r->buf) {
+    memcpy(r->buf, frame, n);
+  } else {
+    r->buf = frame;
+  }
+  r->length = n;
+  fs_server_complete(r, ERROR_SUCCESS);
   virtq_push(&recv, id);
   virtq_kick(&recv);
   return true;
 }
 
-static bool virtio_netd_try_read(int connection, void *buf, size_t count,
-                                 size_t *out_len) {
-  (void)connection;
-  return rx_take(buf, count, out_len);
-}
-
-static err_t virtio_netd_read(int connection, void *buf, size_t count,
-                              size_t offset, size_t *out_len, u64 request_id,
-                              int reply) {
-  (void)connection;
-  (void)offset;
-
-  if (rx_take(buf, count, out_len)) {
-    return ERROR_SUCCESS;
+// rx_answer() completes `r`, during this call or once a frame arrives.
+static err_t virtio_netd_read(struct fs_server_request *r) {
+  if (rx_answer(r)) {
+    return ERROR_COMPLETES_LATER;
   }
-
-  if (rx_read_pending) {
-    LOG("virtio_netd_read: request_id=%lu reply=%d REJECTED already "
-        "pending (existing request_id=%lu reply=%d)\n",
-        (unsigned long)request_id, reply, (unsigned long)rx_pending_request_id,
-        rx_pending_reply);
+  if (rx_pending) {
+    LOG("virtio_netd_read: request_id=%lu REJECTED already pending "
+        "(existing request_id=%lu)\n",
+        (unsigned long)r->request_id, (unsigned long)rx_pending->request_id);
     return ERROR_GENERIC_TODO;
   }
   // The device interrupts only while a read waits on an empty ring. Looked
   // at again after enabling: a frame used in between raised nothing.
   virtq_set_interrupts(&recv, true);
-  if (rx_take(buf, count, out_len)) {
+  if (rx_answer(r)) {
     virtq_set_interrupts(&recv, false);
-    return ERROR_SUCCESS;
+    return ERROR_COMPLETES_LATER;
   }
-  rx_read_pending = true;
-  rx_pending_request_id = request_id;
-  rx_pending_reply = reply;
-  return ERROR_READ_WOULD_BLOCK;
+  rx_pending = r;
+  return ERROR_COMPLETES_LATER;
 }
 
-static err_t virtio_netd_write(int connection, const void *buf, size_t count,
-                               size_t offset, size_t *out_len, u64 request_id,
-                               int reply) {
-  (void)connection;
-  (void)offset;
-  (void)request_id;
-  (void)reply;
-  if (count > queue_min_buffer_size - sizeof(struct virtio_net_hdr)) {
+static err_t virtio_netd_write(struct fs_server_request *r) {
+  if (r->count > queue_min_buffer_size - sizeof(struct virtio_net_hdr)) {
     return ERROR_INVALID_ARGUMENT;
   }
   virtq_refill(&send);
@@ -187,11 +161,11 @@ static err_t virtio_netd_write(int connection, const void *buf, size_t count,
   }
   u8 *p = virtq_get_address(&send, id);
   memset(p, 0, sizeof(struct virtio_net_hdr));
-  memcpy(p + sizeof(struct virtio_net_hdr), buf, count);
-  send.desc[id].len = sizeof(struct virtio_net_hdr) + count;
+  memcpy(p + sizeof(struct virtio_net_hdr), r->buf, r->count);
+  send.desc[id].len = sizeof(struct virtio_net_hdr) + r->count;
   virtq_push(&send, id);
   virtq_kick(&send);
-  *out_len = count;
+  r->length = r->count;
   return ERROR_SUCCESS;
 }
 
@@ -200,17 +174,15 @@ static int rx_irq = -1;
 #define VIRTIO_NETD_RX_ENTRY 0
 
 static void virtio_netd_rx_deliver(void) {
-  u16 id;
-  u8 *p;
-  u32 len;
-  if (rx_read_pending && virtq_get_used(&recv, &id, &p, &len)) {
-    rx_read_pending = false;
-    virtq_set_interrupts(&recv, false);
-    fs_server_reply(rx_pending_request_id, rx_pending_reply, ERROR_SUCCESS,
-                    p + sizeof(struct virtio_net_hdr), rx_frame_len(len), -1);
-    virtq_push(&recv, id);
-    virtq_kick(&recv);
+  struct fs_server_request *r = rx_pending;
+  if (!r) {
+    return;
   }
+  if (!rx_answer(r)) {
+    return;
+  }
+  rx_pending = NULL;
+  virtq_set_interrupts(&recv, false);
 }
 
 static void virtio_netd_on_irq(int od) {
@@ -363,7 +335,6 @@ int main(int argc, char **argv) {
   virtio_netd_arm_irq();
 
   int server_channels[] = {serve_reader};
-  fs_server_set_write_batching(true);
-  fs_server_set_try_read(virtio_netd_try_read);
+  fs_server_set_own_output(FS_OP_READ);
   fs_server_run(server_channels, 1, &virtio_netd_ops, NULL);
 }
