@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>

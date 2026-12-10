@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
 // Opens that reach the filesystem server while its block cache holds none of
 // the directory: each one waits on the disk, and others run in between.
 #include <dirent.h>

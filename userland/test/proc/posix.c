@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
 // The POSIX faces of process control: waitpid() by pid, and what a pipeline
 // does when its reader leaves first.
 #include <errno.h>

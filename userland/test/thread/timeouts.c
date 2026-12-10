@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
 // A timeout too large to add to the clock is still a long wait.
 #include <sys/wait.h>
 #include <unistd.h>

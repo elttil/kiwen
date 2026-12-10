@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
 // Conversions at their edges: scanf, strtod rounding, printf corners, the
 // wide and multibyte calls on ASCII.
 #include <errno.h>

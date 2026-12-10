@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
 // Directory and metadata corners: big directories, odd names, error codes
 // for paths through a file, timestamps, truncation across the indirection
 // levels, a full disk.
