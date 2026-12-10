@@ -6,28 +6,63 @@ cd ..
 
 source meta/env.sh
 
-#$QEMU -smp 2,sockets=1,cores=2,threads=1,maxcpus=2 -no-reboot -no-shutdown -m 256M -cdrom $ISO_FILE\
-#$QEMU -d int -smp 2,sockets=1,cores=2,threads=1,maxcpus=2 -no-reboot -no-shutdown -m 256M -cdrom $ISO_FILE\
-#$QEMU -smp 2,sockets=1,cores=2,threads=1,maxcpus=2 -no-reboot -no-shutdown -m 1G -cdrom $ISO_FILE\
-#$QEMU -no-reboot -no-shutdown -m 128M -cdrom $ISO_FILE\
-#$QEMU -smp 2,sockets=1,cores=2,threads=1,maxcpus=2 -no-reboot -no-shutdown -m 128M -cdrom $ISO_FILE\
-#$QEMU -no-reboot -no-shutdown -m 128M -cdrom $ISO_FILE\
-#$QEMU -no-reboot -no-shutdown -m 128M -cdrom $ISO_FILE\
-#$QEMU -enable-kvm -no-reboot -no-shutdown -m 128M -cdrom $ISO_FILE\
-#$QEMU -enable-kvm -smp 2,sockets=1,cores=2,threads=1,maxcpus=2 -no-reboot -no-shutdown -m 256M -cdrom $ISO_FILE\
-#$QEMU -no-reboot -no-shutdown -m 256M -cdrom $ISO_FILE\
-#$QEMU -enable-kvm -machine kernel_irqchip=on -no-reboot -no-shutdown -m 256M -cdrom $ISO_FILE\
-#$QEMU -enable-kvm -machine kernel_irqchip=on -no-reboot -no-shutdown -m 1G -cdrom $ISO_FILE\
-#$QEMU -enable-kvm -machine kernel_irqchip=on -smp 2,sockets=1,cores=2,threads=1,maxcpus=2 -no-reboot -no-shutdown -m 512M -cdrom $ISO_FILE\
-#$QEMU -enable-kvm -machine kernel_irqchip=on -smp 2,sockets=1,cores=2,threads=1,maxcpus=2 -no-reboot -no-shutdown -m 48M -cdrom $ISO_FILE\
-$QEMU -enable-kvm -machine kernel_irqchip=on -no-reboot -no-shutdown -m 128M\
+mkdir -p logs
+
+DISPLAY_ARGS=""
+CORES=4
+AUDIO_ARGS=""
+AUDIO_WAV="./logs/audio_out.wav"
+AUDIO_OUT_DRIVER="pipewire"
+MACHINE_ARGS="-machine kernel_irqchip=on"
+NIC_DRIVER="virtio-net"
+NETDEV="user,id=n0"
+for arg in "$@"; do
+	case "$arg" in
+	--headless|-headless)
+		DISPLAY_ARGS="-display none"
+		;;
+	--iommu|-iommu)
+		MACHINE_ARGS="-machine q35,kernel_irqchip=on -device intel-iommu,intremap=off"
+		;;
+	--cores=*)
+		CORES="${arg#--cores=}"
+		;;
+	--audio|-audio)
+		AUDIO_ARGS="-audiodev wav,id=snd0,path=$AUDIO_WAV,out.frequency=48000,out.channels=2,out.format=s16 -device AC97,audiodev=snd0"
+		mkdir -p ./logs
+		rm -f "$AUDIO_WAV"
+		;;
+	--audio=*)
+		AUDIO_WAV="${arg#--audio=}"
+		AUDIO_ARGS="-audiodev wav,id=snd0,path=$AUDIO_WAV,out.frequency=48000,out.channels=2,out.format=s16 -device AC97,audiodev=snd0"
+		mkdir -p "$(dirname "$AUDIO_WAV")"
+		rm -f "$AUDIO_WAV"
+		;;
+	--audio-out|-audio-out)
+		AUDIO_ARGS="-audiodev $AUDIO_OUT_DRIVER,id=snd0 -device AC97,audiodev=snd0"
+		;;
+	--audio-out=*)
+		AUDIO_OUT_DRIVER="${arg#--audio-out=}"
+		AUDIO_ARGS="-audiodev $AUDIO_OUT_DRIVER,id=snd0 -device AC97,audiodev=snd0"
+		;;
+	--nic=*)
+		NIC_DRIVER="${arg#--nic=}"
+		;;
+	--tap=*)
+		TAP_DEVICE="${arg#--tap=}"
+		NETDEV="tap,id=n0,ifname=$TAP_DEVICE,script=no,downscript=no"
+		;;
+	esac
+done
+SMP_ARGS="-smp $CORES,sockets=1,cores=$CORES,threads=1,maxcpus=$CORES"
+
+$QEMU -enable-kvm -cpu qemu64,+invtsc $MACHINE_ARGS $SMP_ARGS -no-reboot -no-shutdown -m 2G $DISPLAY_ARGS $AUDIO_ARGS\
 	-chardev stdio,id=char0,logfile=$LOG_FILE,signal=off \
 	-serial chardev:char0 \
 	-drive id=disk,file=$DISK_IMG,if=none \
 	-device ahci,id=ahci -device ide-hd,drive=disk,bus=ahci.0 \
 	-drive id=cd,file=$ISO_FILE,if=none,media=cdrom,format=raw \
+	-netdev $NETDEV \
 	-device ide-cd,drive=cd,bus=ahci.1,bootindex=0 \
-	-netdev user,id=n0,hostfwd=tcp:127.0.0.1:6001-:80,hostfwd=tcp:127.0.0.1:6000-:20,hostfwd=tcp:127.0.0.1:6002-:443,hostfwd=tcp:127.0.0.1:7000-:7000\
 	-object filter-dump,maxlen=1024000,id=id,netdev=n0,file=./logs/netout \
-	-device rtl8139,netdev=n0 -s
-#	-audio driver=sdl,model=ac97,id=0 \
+	-device $NIC_DRIVER,netdev=n0,mac=00:ff:00:11:11:11 -s

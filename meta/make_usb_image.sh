@@ -1,13 +1,5 @@
 #!/bin/bash
 # SPDX-License-Identifier: 0BSD
-# Builds a disk image to dd onto a USB stick: partition 1 is a GRUB
-# hybrid ISO holding the kernel and initblob, partition 2 is sysroot/
-# as the ext2 root, which init finds as usb<n>p2. BIOS boot only (the
-# GRUB here is i386-pc), which is what SeaBIOS needs.
-#
-# Uses whatever kernel and initblob are already in kernel/isodir - run
-# meta/build_services.sh (or pack_initblob.sh) first.
-#
 #   ROOT_SIZE=512M GFXMODE=1920x1080x32,auto meta/make_usb_image.sh
 #   GRUB_TIMEOUT=10 meta/make_usb_image.sh   # time to press c, then videoinfo
 #   sudo dd if=kernel/salsola-usb.img of=/dev/sdX bs=4M conv=fsync
