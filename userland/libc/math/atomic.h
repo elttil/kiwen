@@ -3,10 +3,7 @@
 #ifndef MATH_ATOMIC_H
 #define MATH_ATOMIC_H
 
-// Not musl's src/internal/atomic.h, and not atomics at all. musl's
-// fma.c is the only file under src/math that includes "atomic.h", and
-// the only thing it wants from it is a_clz_64. Providing just that,
-// here, keeps the port from needing a file outside src/math.
+// The one helper musl/math/fma.c includes "atomic.h" for.
 static inline int a_clz_64(unsigned long long x) {
   return x ? __builtin_clzll(x) : 64;
 }

@@ -76,8 +76,7 @@ build_targets() {
 	fi
 }
 
-# Held by anything that writes sysroot/ or kernel/isodir/, so concurrent
-# builds and runs never see each other's half-written files.
+# Concurrent test.sh runs never see each other's half-written files.
 BUILD_LOCK=logs/.build.lock
 mkdir -p logs
 exec 9>"$BUILD_LOCK"

@@ -240,7 +240,7 @@ int execute_binary(struct AST *ast, int input_fd) {
   in_foreground = 1;
 
   int rc = 0;
-  // FIXME: Should use waitpid ... when my OS supports that
+  // FIXME: Should use waitpid
   for (; active_processes > 0;) {
     int status;
     if (-1 == wait(&status)) {

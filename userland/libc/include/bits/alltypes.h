@@ -5,9 +5,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Guarded because this defines types unconditionally rather than
-// honouring musl's per-type __NEED_* protocol, so a second include
-// would redefine max_align_t's struct.
 
 #define _Addr long
 #define _Int64 long
@@ -30,8 +27,7 @@ typedef float float_t;
 typedef double double_t;
 #endif
 
-// max_align_t deliberately absent: the compiler's own <stddef.h>
-// defines it, and two definitions of the same name conflict.
+// No max_align_t: the compiler's <stddef.h> defines it.
 
 #ifdef __cplusplus
 }

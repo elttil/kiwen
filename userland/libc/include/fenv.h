@@ -6,16 +6,8 @@
 extern "C" {
 #endif
 
-// Floating-point environment, backed by MXCSR. Written for this libc
-// rather than taken from anywhere: the SSE control/status register
-// holds both the rounding mode and the exception flags, so every
-// function here is a couple of instructions.
-//
-// Covers the SSE unit only. x87 has its own control and status words,
-// so long-double operations do not raise or observe these flags. The
-// only consumers are musl's math sources, which use this to avoid
-// raising a spurious FE_INEXACT (nearbyint) and to read the rounding
-// mode (fmal) - both of which concern double/float work.
+// Backed by MXCSR only: x87 long-double operations neither raise nor
+// observe these flags.
 
 // MXCSR exception flag bits.
 #define FE_INVALID 0x01

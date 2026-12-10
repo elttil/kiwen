@@ -13,8 +13,6 @@ extern "C" {
 #define __NEED_float_t
 #define __NEED_double_t
 #include <bits/alltypes.h>
-// TODO: I know nothing about doubles, float so most implementation
-// are probably wrong.
 
 // C++ headers call members named min and max.
 #ifndef __cplusplus
@@ -59,9 +57,7 @@ extern "C" {
 #define M_SQRT2 1.41421356237309504880
 #define M_SQRT1_2 0.70710678118654752440
 
-// --- Declarations for the ported musl math routines. Generated from
-// the signatures in userland/libc/musl/math/, so this list and what
-// actually links are the same set by construction. ---
+// Implemented in musl/math/.
 
 double acos(double x);
 float acosf(float x);
@@ -242,8 +238,7 @@ float y1f(float x);
 double yn(int n, double x);
 float ynf(int n, float x);
 
-// Implemented in x86_64 assembly (see math/*.s), so they have no C
-// definition to read a signature from.
+// Implemented in x86_64 assembly in musl/math/.
 long double acosl(long double x);
 long double asinl(long double x);
 long double atanl(long double x);

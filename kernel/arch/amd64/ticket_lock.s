@@ -1,8 +1,5 @@
 ; SPDX-License-Identifier: 0BSD
 ; Copyright (C) 2026 Anton Kling <anton@kling.gg>
-; See kernel/ticket_lock.h for why this exists alongside spinlock.s's
-; plain test-and-set lock rather than replacing it.
-;
 ; struct ticket_lock_t { u32 next_ticket; u32 now_serving; } - rdi
 ; points at it throughout.
 
