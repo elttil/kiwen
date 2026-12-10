@@ -120,9 +120,11 @@ err_t fs_control_once_with_fd(int fd, const void *in, size_t in_len,
                               int *out_fd);
 
 // fs_control_once_with_fd() for a request the server may park (accept on a
-// socket): waits for the answer without limit.
+// socket): waits `timeout` ms for the answer, or without limit for
+// TIMEOUT_IPC_FOREVER.
 err_t fs_control_parked(int fd, const void *in, size_t in_len, void *out,
-                        size_t out_max, size_t *out_len, int *out_fd);
+                        size_t out_max, size_t *out_len, int *out_fd,
+                        u64 timeout);
 // The same in two halves: wait on async_fs_pending_od(), then collect.
 // fs_control_result() waits without limit if the answer is not in yet.
 err_t fs_control_async(int fd, const void *in, size_t in_len,

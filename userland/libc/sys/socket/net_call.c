@@ -21,6 +21,17 @@ _Static_assert(SHUT_RD == NET_SHUT_RD && SHUT_WR == NET_SHUT_WR &&
                    SHUT_RDWR == NET_SHUT_RDWR,
                "passed through");
 
+int __net_errno(err_t e) {
+  // Only a socket's server takes these requests.
+  if (ERROR_OPERATION_NOT_SUPPORTED == e) {
+    return ENOTSOCK;
+  }
+  if (ERROR_OD_HAS_NO_IPC_SEND == e) {
+    return ENOTSOCK;
+  }
+  return error_to_errno(e);
+}
+
 int __net_call(int fd, const struct net_ctl *ctl, const void *payload,
                size_t payload_len, void *out, size_t out_max, int *out_fd) {
   if (payload_len > NET_PAYLOAD_MAX) {
@@ -36,13 +47,10 @@ int __net_call(int fd, const struct net_ctl *ctl, const void *payload,
   size_t out_len = 0;
   int attached = -1;
   err_t e = fs_control_parked(fd, request, sizeof(*ctl) + payload_len, out,
-                              out_max, &out_len, &attached);
+                              out_max, &out_len, &attached,
+                              TIMEOUT_IPC_FOREVER);
   if (ERROR_SUCCESS != e) {
-    // Only a socket's server takes these requests.
-    errno =
-        (ERROR_OPERATION_NOT_SUPPORTED == e || ERROR_OD_HAS_NO_IPC_SEND == e)
-            ? ENOTSOCK
-            : error_to_errno(e);
+    errno = __net_errno(e);
     return -1;
   }
   if (out_fd) {

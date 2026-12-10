@@ -13,6 +13,9 @@
 #include <tb/sv.h>
 #include <unistd.h>
 
+// How long getaddrinfo() waits for the DNS server to answer.
+#define DNS_REPLY_TIMEOUT_MS 5000
+
 static bool sb_add_domain_label(struct sb *ctx, struct sv label) {
   if (label.length >= 64) {
     return false;
@@ -196,9 +199,14 @@ int getaddrinfo(const char *restrict node, const char *restrict service,
   }
 
   char _buffer[512];
-  int rc = read(sockfd, _buffer, sizeof(_buffer));
+  size_t rc;
+  err_t e = sa_recvfrom(sockfd, _buffer, sizeof(_buffer), NULL, NULL,
+                        DNS_REPLY_TIMEOUT_MS, &rc);
   close(sockfd);
-  if (-1 == rc) {
+  if (ERROR_TIMEOUT == e) {
+    return EAI_AGAIN;
+  }
+  if (ERROR_SUCCESS != e) {
     return EAI_FAIL;
   }
   struct sv buffer = sv_init(_buffer, rc);

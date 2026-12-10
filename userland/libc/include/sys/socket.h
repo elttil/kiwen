@@ -5,6 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#include <error.h>
 #include <sys/types.h>
 #include <typedefs.h>
 
@@ -72,6 +73,11 @@ ssize_t sendto(int fd, const void *buf, size_t length, int flags,
                const struct sockaddr *addr, socklen_t addrlen);
 ssize_t recvfrom(int fd, void *buf, size_t length, int flags,
                  struct sockaddr *addr, socklen_t *addrlen);
+// recvfrom() that waits `timeout` ms for a datagram, or without limit for
+// TIMEOUT_IPC_FOREVER, then fails with ERROR_TIMEOUT. `addr` may be NULL.
+// ERROR_ALREADY_CONNECTED on a stream socket.
+err_t sa_recvfrom(int od, void *buf, size_t length, struct sockaddr *addr,
+                  socklen_t *addrlen, u64 timeout, size_t *out_received);
 
 #ifdef __cplusplus
 }

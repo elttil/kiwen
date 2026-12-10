@@ -883,9 +883,9 @@ err_t fs_control_once_with_fd(int fd, const void *in, size_t in_len,
 }
 
 err_t fs_control_parked(int fd, const void *in, size_t in_len, void *out,
-                        size_t out_max, size_t *out_len, int *out_fd) {
-  return control_call(fd, in, in_len, out, out_max, out_len, out_fd,
-                      TIMEOUT_IPC_FOREVER);
+                        size_t out_max, size_t *out_len, int *out_fd,
+                        u64 timeout) {
+  return control_call(fd, in, in_len, out, out_max, out_len, out_fd, timeout);
 }
 
 err_t fs_control_async(int fd, const void *in, size_t in_len,

@@ -11,6 +11,9 @@
 // an answer. Above netd's largest datagram.
 #define NET_PAYLOAD_MAX 2048
 
+// The errno for a failed request to a socket's server.
+int __net_errno(err_t e);
+
 // One request to the socket's server. Returns the answer's length, or -1
 // with errno. `out_fd` may be NULL if the answer carries no od.
 int __net_call(int fd, const struct net_ctl *ctl, const void *payload,
