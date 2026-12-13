@@ -1,0 +1,1752 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include <wayland-server.h>
+
+#include "keymap.h"
+#include "platform.h"
+#include "viewporter-server-protocol.h"
+#include "xdg-shell-server-protocol.h"
+
+#define FRAME_MS 16
+#define BACKGROUND 0xff303840u
+// Every window has a frame this many pixels thick, inside its tile. The
+// colors are dwm's.
+#define BORDER 1
+#define BORDER_NORMAL 0xff444444u
+#define BORDER_FOCUS 0xff005577u
+
+#define WL_COMPOSITOR_VERSION 4
+#define XDG_WM_BASE_VERSION 1
+// wl_keyboard.repeat_info needs version 4, wl_seat.release version 5.
+#define WL_SEAT_VERSION 5
+// wl_output.scale and wl_output.done need version 2.
+#define WL_OUTPUT_VERSION 2
+#define WP_VIEWPORTER_VERSION 1
+
+// What a client does with a key that stays down: this many repeats a second,
+// starting after this many milliseconds.
+#define REPEAT_RATE 25
+#define REPEAT_DELAY_MS 600
+
+// Linux input event codes, which is what an output_key carries.
+#define KEY_Q 16
+#define KEY_I 23
+#define KEY_ENTER 28
+#define KEY_LEFTCTRL 29
+#define KEY_D 32
+#define KEY_H 35
+#define KEY_J 36
+#define KEY_K 37
+#define KEY_L 38
+#define KEY_LEFTSHIFT 42
+#define KEY_N 49
+#define KEY_RIGHTSHIFT 54
+#define KEY_LEFTALT 56
+#define KEY_RIGHTCTRL 97
+#define KEY_RIGHTALT 100
+#define KEY_LEFTSUPER 125
+#define KEY_RIGHTSUPER 126
+// Linux input event codes for mouse buttons, which wl_pointer.button carries.
+#define BTN_LEFT 0x110
+#define BTN_RIGHT 0x111
+#define BTN_MIDDLE 0x112
+
+// One bit per modifier key, so that releasing the left one while the right
+// one is held leaves the modifier on.
+#define MOD_LEFT_SHIFT (1u << 0)
+#define MOD_RIGHT_SHIFT (1u << 1)
+#define MOD_LEFT_CTRL (1u << 2)
+#define MOD_RIGHT_CTRL (1u << 3)
+#define MOD_LEFT_ALT (1u << 4)
+#define MOD_RIGHT_ALT (1u << 5)
+#define MOD_LEFT_SUPER (1u << 6)
+#define MOD_RIGHT_SUPER (1u << 7)
+#define MOD_SHIFT (MOD_LEFT_SHIFT | MOD_RIGHT_SHIFT)
+#define MOD_CTRL (MOD_LEFT_CTRL | MOD_RIGHT_CTRL)
+#define MOD_ALT (MOD_LEFT_ALT | MOD_RIGHT_ALT)
+#define MOD_SUPER (MOD_LEFT_SUPER | MOD_RIGHT_SUPER)
+
+// The modifiers of the keymap in keymap.c, as wl_keyboard.modifiers carries
+// them.
+#define XKB_SHIFT (1u << 0)
+#define XKB_CONTROL (1u << 2)
+#define XKB_MOD1 (1u << 3)
+#define XKB_MOD4 (1u << 6)
+
+struct surface {
+  struct wl_resource *resource;
+  // NULL until the client gives the surface that role. Their user data is
+  // this surface, or NULL once the wl_surface was destroyed ahead of them.
+  struct wl_resource *xdg_surface;
+  struct wl_resource *toplevel;
+  // A toplevel past its first commit. From then on it is a window: it has a
+  // tile and can have the keyboard.
+  bool configured;
+  // The tile, border included. The size is 0 until arrange() has run.
+  int32_t x, y;
+  int32_t tile_width, tile_height;
+
+  bool pending_attach; // an attach since the last commit
+  struct wl_resource *pending_buffer;
+  struct wl_listener pending_buffer_destroy;
+  // wl_callback resources: asked for since the last commit, and committed.
+  struct wl_list pending_frames, frames;
+
+  // Its wp_viewport, or NULL. The viewport's user data is this surface, or
+  // NULL once the wl_surface was destroyed ahead of it.
+  struct wl_resource *viewport;
+
+  // A copy of the committed buffer. NULL while no buffer is attached.
+  uint32_t *pixels;
+  int32_t width, height;
+
+  struct wl_list link;
+};
+
+static struct wl_display *display;
+// Tile order backwards: a new surface goes last, and the last window is the
+// first tile.
+static struct wl_list surfaces;
+static struct surface *focus; // the window that has the keyboard, or NULL
+static struct wl_event_source *frame_timer;
+static bool dirty = true;
+static bool layout_dirty;   // the tiles have to be worked out again
+static int32_t nmaster = 1; // how many windows the master column holds
+// The master column's share of the width in percent, while both columns
+// are used.
+static int32_t mfact = 55;
+static uint32_t modifiers;    // MOD_* of the modifier keys held now
+static char *binding_program; // what SUPER+N starts: argv[1], or NULL
+// The keys whose press was a binding. Their release is not for a client
+// either.
+static bool swallowed[OUTPUT_KEY_CODES];
+
+struct keyboard {
+  struct wl_client *client;
+  struct wl_resource *resource;
+};
+// Of struct keyboard, in no order.
+static struct wl_array keyboards;
+// keymap_xkb in a file every wl_keyboard is sent, and its size.
+static int keymap_od = -1;
+static uint32_t keymap_size;
+
+// The wl_output resources, which hear about a change of the output's size.
+static struct wl_list outputs;
+
+struct pointer {
+  struct wl_client *client;
+  struct wl_resource *resource;
+};
+// Of struct pointer, in no order.
+static struct wl_array pointers;
+// The window the pointer's events go to: the one under it, or while a button
+// is held the one it went down in. NULL for none.
+static struct surface *pointer_focus;
+static int32_t pointer_x, pointer_y;
+static uint32_t pointer_buttons; // OUTPUT_BUTTON_* held now
+// The host does not draw the pointer: composite() does.
+static bool pointer_in_frame;
+
+static uint32_t time_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (uint32_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
+static uint32_t xkb_modifiers(uint32_t held) {
+  uint32_t mask = 0;
+  if (held & MOD_SHIFT) {
+    mask |= XKB_SHIFT;
+  }
+  if (held & MOD_CTRL) {
+    mask |= XKB_CONTROL;
+  }
+  if (held & MOD_ALT) {
+    mask |= XKB_MOD1;
+  }
+  if (held & MOD_SUPER) {
+    mask |= XKB_MOD4;
+  }
+  return mask;
+}
+
+// The four below reach every wl_keyboard of the client that owns `s`.
+// `held` is MOD_*.
+static void keyboard_send_modifiers(struct surface *s, uint32_t held) {
+  struct wl_client *client = wl_resource_get_client(s->resource);
+  struct keyboard *k;
+  wl_array_for_each(k, &keyboards) {
+    if (k->client != client) {
+      continue;
+    }
+    wl_keyboard_send_modifiers(k->resource, wl_display_next_serial(display),
+                               xkb_modifiers(held), 0, 0, 0);
+  }
+}
+
+static void keyboard_send_enter(struct surface *s) {
+  struct wl_client *client = wl_resource_get_client(s->resource);
+  // The keys already held when the window gets the keyboard: none are told.
+  struct wl_array held;
+  wl_array_init(&held);
+  struct keyboard *k;
+  wl_array_for_each(k, &keyboards) {
+    if (k->client != client) {
+      continue;
+    }
+    wl_keyboard_send_enter(k->resource, wl_display_next_serial(display),
+                           s->resource, &held);
+  }
+  keyboard_send_modifiers(s, modifiers);
+}
+
+static void keyboard_send_leave(struct surface *s) {
+  struct wl_client *client = wl_resource_get_client(s->resource);
+  struct keyboard *k;
+  wl_array_for_each(k, &keyboards) {
+    if (k->client != client) {
+      continue;
+    }
+    wl_keyboard_send_leave(k->resource, wl_display_next_serial(display),
+                           s->resource);
+  }
+}
+
+static void keyboard_send_key(struct surface *s, const struct output_key *key) {
+  struct wl_client *client = wl_resource_get_client(s->resource);
+  struct keyboard *k;
+  wl_array_for_each(k, &keyboards) {
+    if (k->client != client) {
+      continue;
+    }
+    wl_keyboard_send_key(k->resource, wl_display_next_serial(display),
+                         time_ms(), key->code,
+                         key->pressed ? WL_KEYBOARD_KEY_STATE_PRESSED
+                                      : WL_KEYBOARD_KEY_STATE_RELEASED);
+  }
+}
+
+// Gives the keyboard to `s`, or to no window when `s` is NULL.
+static void focus_set(struct surface *s) {
+  if (focus == s) {
+    return;
+  }
+  if (focus) {
+    keyboard_send_leave(focus);
+  }
+  focus = s;
+  if (focus) {
+    keyboard_send_enter(focus);
+  }
+  // The borders show which window has it.
+  dirty = true;
+}
+
+// A client that bound wl_pointer version 5 or later takes the events up to a
+// frame event as one change.
+static void pointer_send_frame(struct wl_resource *resource) {
+  if (wl_resource_get_version(resource) >= WL_POINTER_FRAME_SINCE_VERSION) {
+    wl_pointer_send_frame(resource);
+  }
+}
+
+// Where the pointer is, counted from the top left of the pixels of `s`.
+static wl_fixed_t pointer_surface_x(struct surface *s) {
+  return wl_fixed_from_int(pointer_x - s->x - BORDER);
+}
+
+static wl_fixed_t pointer_surface_y(struct surface *s) {
+  return wl_fixed_from_int(pointer_y - s->y - BORDER);
+}
+
+// The four below reach every wl_pointer of the client that owns `s`.
+static void pointer_send_enter(struct surface *s) {
+  struct wl_client *client = wl_resource_get_client(s->resource);
+  struct pointer *p;
+  wl_array_for_each(p, &pointers) {
+    if (p->client != client) {
+      continue;
+    }
+    wl_pointer_send_enter(p->resource, wl_display_next_serial(display),
+                          s->resource, pointer_surface_x(s),
+                          pointer_surface_y(s));
+    pointer_send_frame(p->resource);
+  }
+}
+
+static void pointer_send_leave(struct surface *s) {
+  struct wl_client *client = wl_resource_get_client(s->resource);
+  struct pointer *p;
+  wl_array_for_each(p, &pointers) {
+    if (p->client != client) {
+      continue;
+    }
+    wl_pointer_send_leave(p->resource, wl_display_next_serial(display),
+                          s->resource);
+    pointer_send_frame(p->resource);
+  }
+}
+
+static void pointer_send_motion(struct surface *s) {
+  struct wl_client *client = wl_resource_get_client(s->resource);
+  struct pointer *p;
+  wl_array_for_each(p, &pointers) {
+    if (p->client != client) {
+      continue;
+    }
+    wl_pointer_send_motion(p->resource, time_ms(), pointer_surface_x(s),
+                           pointer_surface_y(s));
+    pointer_send_frame(p->resource);
+  }
+}
+
+static void pointer_send_button(struct surface *s, uint32_t button,
+                                bool pressed) {
+  struct wl_client *client = wl_resource_get_client(s->resource);
+  struct pointer *p;
+  wl_array_for_each(p, &pointers) {
+    if (p->client != client) {
+      continue;
+    }
+    wl_pointer_send_button(p->resource, wl_display_next_serial(display),
+                           time_ms(), button,
+                           pressed ? WL_POINTER_BUTTON_STATE_PRESSED
+                                   : WL_POINTER_BUTTON_STATE_RELEASED);
+    pointer_send_frame(p->resource);
+  }
+}
+
+static void region_destroy(struct wl_client *client,
+                           struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static void region_rectangle(struct wl_client *client,
+                             struct wl_resource *resource, int32_t x, int32_t y,
+                             int32_t width, int32_t height) {
+  (void)client;
+  (void)resource;
+  (void)x;
+  (void)y;
+  (void)width;
+  (void)height;
+}
+
+static const struct wl_region_interface region_impl = {
+    .destroy = region_destroy,
+    .add = region_rectangle,
+    .subtract = region_rectangle,
+};
+
+static void callback_resource_destroy(struct wl_resource *resource) {
+  wl_list_remove(wl_resource_get_link(resource));
+}
+
+static void surface_pending_buffer_destroyed(struct wl_listener *listener,
+                                             void *data) {
+  (void)data;
+  struct surface *s = wl_container_of(listener, s, pending_buffer_destroy);
+  wl_list_remove(&s->pending_buffer_destroy.link);
+  s->pending_buffer = NULL;
+}
+
+static void surface_unmap(struct surface *s) {
+  free(s->pixels);
+  s->pixels = NULL;
+  s->width = 0;
+  s->height = 0;
+}
+
+static void surface_resource_destroy(struct wl_resource *resource) {
+  struct surface *s = wl_resource_get_user_data(resource);
+  // No leave: the client loses the surface the leave would name.
+  if (focus == s) {
+    focus = NULL;
+  }
+  if (pointer_focus == s) {
+    pointer_focus = NULL;
+  }
+  struct wl_resource *callback, *next;
+  wl_resource_for_each_safe(callback, next, &s->pending_frames) {
+    wl_resource_destroy(callback);
+  }
+  wl_resource_for_each_safe(callback, next, &s->frames) {
+    wl_resource_destroy(callback);
+  }
+  if (s->pending_buffer) {
+    wl_list_remove(&s->pending_buffer_destroy.link);
+  }
+  if (s->xdg_surface) {
+    wl_resource_set_user_data(s->xdg_surface, NULL);
+  }
+  if (s->toplevel) {
+    wl_resource_set_user_data(s->toplevel, NULL);
+  }
+  if (s->viewport) {
+    wl_resource_set_user_data(s->viewport, NULL);
+  }
+  wl_list_remove(&s->link);
+  surface_unmap(s);
+  free(s);
+  dirty = true;
+  layout_dirty = true;
+}
+
+static void surface_destroy(struct wl_client *client,
+                            struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static void surface_attach(struct wl_client *client,
+                           struct wl_resource *resource,
+                           struct wl_resource *buffer, int32_t x, int32_t y) {
+  (void)client;
+  (void)x;
+  (void)y;
+  struct surface *s = wl_resource_get_user_data(resource);
+  if (s->pending_buffer) {
+    wl_list_remove(&s->pending_buffer_destroy.link);
+  }
+  s->pending_attach = true;
+  s->pending_buffer = buffer;
+  if (buffer) {
+    s->pending_buffer_destroy.notify = surface_pending_buffer_destroyed;
+    wl_resource_add_destroy_listener(buffer, &s->pending_buffer_destroy);
+  }
+}
+
+static void surface_damage(struct wl_client *client,
+                           struct wl_resource *resource, int32_t x, int32_t y,
+                           int32_t width, int32_t height) {
+  (void)client;
+  (void)resource;
+  (void)x;
+  (void)y;
+  (void)width;
+  (void)height;
+}
+
+static void surface_frame(struct wl_client *client,
+                          struct wl_resource *resource, uint32_t id) {
+  struct surface *s = wl_resource_get_user_data(resource);
+  struct wl_resource *callback =
+      wl_resource_create(client, &wl_callback_interface, 1, id);
+  if (!callback) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(callback, NULL, NULL,
+                                 callback_resource_destroy);
+  wl_list_insert(s->pending_frames.prev, wl_resource_get_link(callback));
+}
+
+static void surface_set_region(struct wl_client *client,
+                               struct wl_resource *resource,
+                               struct wl_resource *region) {
+  (void)client;
+  (void)resource;
+  (void)region;
+}
+
+// The pixels are copied, so the client gets its buffer back at once.
+static bool surface_take_buffer(struct surface *s, struct wl_resource *buffer) {
+  // wl_shm is the only global that makes buffers.
+  struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
+  assert(shm);
+  int32_t width = wl_shm_buffer_get_width(shm);
+  int32_t height = wl_shm_buffer_get_height(shm);
+  int32_t stride = wl_shm_buffer_get_stride(shm);
+  uint32_t *pixels = malloc((size_t)width * (size_t)height * sizeof(uint32_t));
+  if (!pixels) {
+    wl_resource_post_no_memory(s->resource);
+    return false;
+  }
+  wl_shm_buffer_begin_access(shm);
+  const uint8_t *data = wl_shm_buffer_get_data(shm);
+  for (int32_t y = 0; y < height; y++) {
+    memcpy(pixels + (size_t)y * (size_t)width,
+           data + (size_t)y * (size_t)stride, (size_t)width * sizeof(uint32_t));
+  }
+  wl_shm_buffer_end_access(shm);
+  free(s->pixels);
+  s->pixels = pixels;
+  s->width = width;
+  s->height = height;
+  wl_buffer_send_release(buffer);
+  return true;
+}
+
+static void surface_commit(struct wl_client *client,
+                           struct wl_resource *resource) {
+  (void)client;
+  struct surface *s = wl_resource_get_user_data(resource);
+  if (s->pending_attach) {
+    s->pending_attach = false;
+    struct wl_resource *buffer = s->pending_buffer;
+    if (buffer) {
+      wl_list_remove(&s->pending_buffer_destroy.link);
+      s->pending_buffer = NULL;
+      if (!surface_take_buffer(s, buffer)) {
+        return;
+      }
+    } else {
+      surface_unmap(s);
+    }
+    dirty = true;
+  }
+  wl_list_insert_list(s->frames.prev, &s->pending_frames);
+  wl_list_init(&s->pending_frames);
+
+  if (s->toplevel) {
+    if (!s->configured) {
+      // The first commit asks for a size, which arrange() sends.
+      s->configured = true;
+      layout_dirty = true;
+      focus_set(s);
+    }
+  }
+}
+
+static void surface_set_buffer_transform(struct wl_client *client,
+                                         struct wl_resource *resource,
+                                         int32_t transform) {
+  (void)client;
+  (void)resource;
+  (void)transform;
+}
+
+static void surface_set_buffer_scale(struct wl_client *client,
+                                     struct wl_resource *resource,
+                                     int32_t scale) {
+  (void)client;
+  (void)resource;
+  (void)scale;
+}
+
+static const struct wl_surface_interface surface_impl = {
+    .destroy = surface_destroy,
+    .attach = surface_attach,
+    .damage = surface_damage,
+    .frame = surface_frame,
+    .set_opaque_region = surface_set_region,
+    .set_input_region = surface_set_region,
+    .commit = surface_commit,
+    .set_buffer_transform = surface_set_buffer_transform,
+    .set_buffer_scale = surface_set_buffer_scale,
+    .damage_buffer = surface_damage,
+};
+
+static void compositor_create_surface(struct wl_client *client,
+                                      struct wl_resource *resource,
+                                      uint32_t id) {
+  struct surface *s = calloc(1, sizeof(*s));
+  if (!s) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  s->resource = wl_resource_create(client, &wl_surface_interface,
+                                   wl_resource_get_version(resource), id);
+  if (!s->resource) {
+    free(s);
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_list_init(&s->pending_frames);
+  wl_list_init(&s->frames);
+  wl_list_insert(surfaces.prev, &s->link);
+  wl_resource_set_implementation(s->resource, &surface_impl, s,
+                                 surface_resource_destroy);
+}
+
+static void compositor_create_region(struct wl_client *client,
+                                     struct wl_resource *resource,
+                                     uint32_t id) {
+  (void)resource;
+  struct wl_resource *region =
+      wl_resource_create(client, &wl_region_interface, 1, id);
+  if (!region) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(region, &region_impl, NULL, NULL);
+}
+
+static const struct wl_compositor_interface compositor_impl = {
+    .create_surface = compositor_create_surface,
+    .create_region = compositor_create_region,
+};
+
+static void compositor_bind(struct wl_client *client, void *data,
+                            uint32_t version, uint32_t id) {
+  (void)data;
+  struct wl_resource *resource =
+      wl_resource_create(client, &wl_compositor_interface, (int)version, id);
+  if (!resource) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(resource, &compositor_impl, NULL, NULL);
+}
+
+static void toplevel_resource_destroy(struct wl_resource *resource) {
+  struct surface *s = wl_resource_get_user_data(resource);
+  if (!s) {
+    return;
+  }
+  if (focus == s) {
+    keyboard_send_leave(s);
+    focus = NULL;
+  }
+  if (pointer_focus == s) {
+    pointer_send_leave(s);
+    pointer_focus = NULL;
+  }
+  s->toplevel = NULL;
+  s->configured = false;
+  s->tile_width = 0;
+  s->tile_height = 0;
+  dirty = true;
+  layout_dirty = true;
+}
+
+static void toplevel_destroy(struct wl_client *client,
+                             struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static void toplevel_set_parent(struct wl_client *client,
+                                struct wl_resource *resource,
+                                struct wl_resource *parent) {
+  (void)client;
+  (void)resource;
+  (void)parent;
+}
+
+static void toplevel_set_string(struct wl_client *client,
+                                struct wl_resource *resource,
+                                const char *string) {
+  (void)client;
+  (void)resource;
+  (void)string;
+}
+
+static void toplevel_show_window_menu(struct wl_client *client,
+                                      struct wl_resource *resource,
+                                      struct wl_resource *seat, uint32_t serial,
+                                      int32_t x, int32_t y) {
+  (void)client;
+  (void)resource;
+  (void)seat;
+  (void)serial;
+  (void)x;
+  (void)y;
+}
+
+static void toplevel_move(struct wl_client *client,
+                          struct wl_resource *resource,
+                          struct wl_resource *seat, uint32_t serial) {
+  (void)client;
+  (void)resource;
+  (void)seat;
+  (void)serial;
+}
+
+static void toplevel_resize(struct wl_client *client,
+                            struct wl_resource *resource,
+                            struct wl_resource *seat, uint32_t serial,
+                            uint32_t edges) {
+  (void)client;
+  (void)resource;
+  (void)seat;
+  (void)serial;
+  (void)edges;
+}
+
+static void toplevel_set_size_limit(struct wl_client *client,
+                                    struct wl_resource *resource, int32_t width,
+                                    int32_t height) {
+  (void)client;
+  (void)resource;
+  (void)width;
+  (void)height;
+}
+
+static void toplevel_set_state(struct wl_client *client,
+                               struct wl_resource *resource) {
+  (void)client;
+  (void)resource;
+}
+
+static void toplevel_set_fullscreen(struct wl_client *client,
+                                    struct wl_resource *resource,
+                                    struct wl_resource *output) {
+  (void)client;
+  (void)resource;
+  (void)output;
+}
+
+static const struct xdg_toplevel_interface toplevel_impl = {
+    .destroy = toplevel_destroy,
+    .set_parent = toplevel_set_parent,
+    .set_title = toplevel_set_string,
+    .set_app_id = toplevel_set_string,
+    .show_window_menu = toplevel_show_window_menu,
+    .move = toplevel_move,
+    .resize = toplevel_resize,
+    .set_max_size = toplevel_set_size_limit,
+    .set_min_size = toplevel_set_size_limit,
+    .set_maximized = toplevel_set_state,
+    .unset_maximized = toplevel_set_state,
+    .set_fullscreen = toplevel_set_fullscreen,
+    .unset_fullscreen = toplevel_set_state,
+    .set_minimized = toplevel_set_state,
+};
+
+static void xdg_surface_resource_destroy(struct wl_resource *resource) {
+  struct surface *s = wl_resource_get_user_data(resource);
+  if (!s) {
+    return;
+  }
+  s->xdg_surface = NULL;
+}
+
+static void xdg_surface_destroy(struct wl_client *client,
+                                struct wl_resource *resource) {
+  (void)client;
+  struct surface *s = wl_resource_get_user_data(resource);
+  if (s) {
+    if (s->toplevel) {
+      wl_resource_post_error(resource, XDG_SURFACE_ERROR_DEFUNCT_ROLE_OBJECT,
+                             "the xdg_toplevel has to be destroyed first");
+      return;
+    }
+  }
+  wl_resource_destroy(resource);
+}
+
+static void xdg_surface_get_toplevel(struct wl_client *client,
+                                     struct wl_resource *resource,
+                                     uint32_t id) {
+  struct surface *s = wl_resource_get_user_data(resource);
+  if (!s) {
+    wl_resource_post_error(resource, WL_DISPLAY_ERROR_INVALID_OBJECT,
+                           "the wl_surface was destroyed");
+    return;
+  }
+  if (s->toplevel) {
+    wl_resource_post_error(resource, XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED,
+                           "the xdg_surface already has a role");
+    return;
+  }
+  s->toplevel = wl_resource_create(client, &xdg_toplevel_interface,
+                                   wl_resource_get_version(resource), id);
+  if (!s->toplevel) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(s->toplevel, &toplevel_impl, s,
+                                 toplevel_resource_destroy);
+}
+
+static void xdg_surface_get_popup(struct wl_client *client,
+                                  struct wl_resource *resource, uint32_t id,
+                                  struct wl_resource *parent,
+                                  struct wl_resource *positioner) {
+  (void)client;
+  (void)id;
+  (void)parent;
+  (void)positioner;
+  wl_resource_post_error(resource, WL_DISPLAY_ERROR_IMPLEMENTATION,
+                         "xdg_popup is not implemented");
+}
+
+static void xdg_surface_set_window_geometry(struct wl_client *client,
+                                            struct wl_resource *resource,
+                                            int32_t x, int32_t y, int32_t width,
+                                            int32_t height) {
+  (void)client;
+  (void)resource;
+  (void)x;
+  (void)y;
+  (void)width;
+  (void)height;
+}
+
+static void xdg_surface_ack_configure(struct wl_client *client,
+                                      struct wl_resource *resource,
+                                      uint32_t serial) {
+  (void)client;
+  (void)resource;
+  (void)serial;
+}
+
+static const struct xdg_surface_interface xdg_surface_impl = {
+    .destroy = xdg_surface_destroy,
+    .get_toplevel = xdg_surface_get_toplevel,
+    .get_popup = xdg_surface_get_popup,
+    .set_window_geometry = xdg_surface_set_window_geometry,
+    .ack_configure = xdg_surface_ack_configure,
+};
+
+static void wm_base_destroy(struct wl_client *client,
+                            struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static void wm_base_create_positioner(struct wl_client *client,
+                                      struct wl_resource *resource,
+                                      uint32_t id) {
+  (void)client;
+  (void)id;
+  wl_resource_post_error(resource, WL_DISPLAY_ERROR_IMPLEMENTATION,
+                         "xdg_positioner is not implemented");
+}
+
+static void wm_base_get_xdg_surface(struct wl_client *client,
+                                    struct wl_resource *resource, uint32_t id,
+                                    struct wl_resource *surface) {
+  struct surface *s = wl_resource_get_user_data(surface);
+  if (s->xdg_surface) {
+    wl_resource_post_error(resource, XDG_WM_BASE_ERROR_ROLE,
+                           "the wl_surface already has an xdg_surface");
+    return;
+  }
+  s->xdg_surface = wl_resource_create(client, &xdg_surface_interface,
+                                      wl_resource_get_version(resource), id);
+  if (!s->xdg_surface) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(s->xdg_surface, &xdg_surface_impl, s,
+                                 xdg_surface_resource_destroy);
+}
+
+// Never pinged.
+static void wm_base_pong(struct wl_client *client, struct wl_resource *resource,
+                         uint32_t serial) {
+  (void)client;
+  (void)resource;
+  (void)serial;
+}
+
+static const struct xdg_wm_base_interface wm_base_impl = {
+    .destroy = wm_base_destroy,
+    .create_positioner = wm_base_create_positioner,
+    .get_xdg_surface = wm_base_get_xdg_surface,
+    .pong = wm_base_pong,
+};
+
+static void wm_base_bind(struct wl_client *client, void *data, uint32_t version,
+                         uint32_t id) {
+  (void)data;
+  struct wl_resource *resource =
+      wl_resource_create(client, &xdg_wm_base_interface, (int)version, id);
+  if (!resource) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(resource, &wm_base_impl, NULL, NULL);
+}
+
+static void keyboard_release(struct wl_client *client,
+                             struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static const struct wl_keyboard_interface wl_keyboard_impl = {
+    .release = keyboard_release,
+};
+
+// The last entry takes the place of the one that goes.
+static void keyboard_resource_destroy(struct wl_resource *resource) {
+  struct keyboard *last =
+      (struct keyboard *)((char *)keyboards.data + keyboards.size) - 1;
+  struct keyboard *e;
+  wl_array_for_each(e, &keyboards) {
+    if (e->resource != resource) {
+      continue;
+    }
+    *e = *last;
+    keyboards.size -= sizeof(struct keyboard);
+    return;
+  }
+}
+
+static void wl_get_keyboard(struct wl_client *client,
+                            struct wl_resource *resource, uint32_t id) {
+  (void)client;
+  (void)resource;
+  (void)id;
+  resource = wl_resource_create(client, &wl_keyboard_interface,
+                                wl_resource_get_version(resource), id);
+  if (!resource) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(resource, &wl_keyboard_impl, NULL,
+                                 keyboard_resource_destroy);
+  // The event carries its own copy of the od.
+  wl_keyboard_send_keymap(resource, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, keymap_od,
+                          keymap_size);
+  // Repeating a held key is the client's job; this tells it how.
+  if (wl_resource_get_version(resource) >=
+      WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION) {
+    wl_keyboard_send_repeat_info(resource, REPEAT_RATE, REPEAT_DELAY_MS);
+  }
+
+  struct keyboard *e = wl_array_add(&keyboards, sizeof(struct keyboard));
+  e->client = client;
+  e->resource = resource;
+
+  // The window had the keyboard before its client asked for this object.
+  if (focus) {
+    if (wl_resource_get_client(focus->resource) == client) {
+      struct wl_array held;
+      wl_array_init(&held);
+      wl_keyboard_send_enter(resource, wl_display_next_serial(display),
+                             focus->resource, &held);
+      wl_keyboard_send_modifiers(resource, wl_display_next_serial(display),
+                                 xkb_modifiers(modifiers), 0, 0, 0);
+    }
+  }
+}
+
+// The pointer is the same square over every window.
+static void pointer_set_cursor(struct wl_client *client,
+                               struct wl_resource *resource, uint32_t serial,
+                               struct wl_resource *surface, int32_t hotspot_x,
+                               int32_t hotspot_y) {
+  (void)client;
+  (void)resource;
+  (void)serial;
+  (void)surface;
+  (void)hotspot_x;
+  (void)hotspot_y;
+}
+
+static void pointer_release(struct wl_client *client,
+                            struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static const struct wl_pointer_interface wl_pointer_impl = {
+    .set_cursor = pointer_set_cursor,
+    .release = pointer_release,
+};
+
+// The last entry takes the place of the one that goes.
+static void pointer_resource_destroy(struct wl_resource *resource) {
+  struct pointer *last =
+      (struct pointer *)((char *)pointers.data + pointers.size) - 1;
+  struct pointer *p;
+  wl_array_for_each(p, &pointers) {
+    if (p->resource != resource) {
+      continue;
+    }
+    *p = *last;
+    pointers.size -= sizeof(struct pointer);
+    return;
+  }
+}
+
+static void seat_get_pointer(struct wl_client *client,
+                             struct wl_resource *resource, uint32_t id) {
+  struct wl_resource *pointer = wl_resource_create(
+      client, &wl_pointer_interface, wl_resource_get_version(resource), id);
+  if (!pointer) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(pointer, &wl_pointer_impl, NULL,
+                                 pointer_resource_destroy);
+  struct pointer *p = wl_array_add(&pointers, sizeof(struct pointer));
+  p->client = client;
+  p->resource = pointer;
+
+  // The pointer was over the window before its client asked for this object.
+  if (pointer_focus) {
+    if (wl_resource_get_client(pointer_focus->resource) == client) {
+      wl_pointer_send_enter(
+          pointer, wl_display_next_serial(display), pointer_focus->resource,
+          pointer_surface_x(pointer_focus), pointer_surface_y(pointer_focus));
+      pointer_send_frame(pointer);
+    }
+  }
+}
+
+// get_touch: the seat has not announced a touch screen.
+static void seat_get_absent(struct wl_client *client,
+                            struct wl_resource *resource, uint32_t id) {
+  (void)client;
+  (void)id;
+  wl_resource_post_error(resource, WL_SEAT_ERROR_MISSING_CAPABILITY,
+                         "the seat has no such device");
+}
+
+static void seat_release(struct wl_client *client,
+                         struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static const struct wl_seat_interface wl_seat_impl = {
+    .get_pointer = seat_get_pointer,
+    .get_keyboard = wl_get_keyboard,
+    .get_touch = seat_get_absent,
+    .release = seat_release,
+};
+
+static void wl_seat_bind(struct wl_client *client, void *data, uint32_t version,
+                         uint32_t id) {
+  (void)data;
+  struct wl_resource *resource =
+      wl_resource_create(client, &wl_seat_interface, (int)version, id);
+  if (!resource) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_seat_send_capabilities(resource, WL_SEAT_CAPABILITY_KEYBOARD |
+                                          WL_SEAT_CAPABILITY_POINTER);
+  if (version >= WL_SEAT_NAME_SINCE_VERSION) {
+    wl_seat_send_name(resource, "seat0");
+  }
+  wl_resource_set_implementation(resource, &wl_seat_impl, NULL, NULL);
+}
+
+// The output's size and how often frame_tick() runs, as a mode.
+static void output_send_mode(struct wl_resource *resource) {
+  int32_t width, height;
+  output_size(&width, &height);
+  wl_output_send_mode(resource, WL_OUTPUT_MODE_CURRENT, width, height,
+                      1000000 / FRAME_MS);
+}
+
+static void output_resource_destroy(struct wl_resource *resource) {
+  wl_list_remove(wl_resource_get_link(resource));
+}
+
+// wl_output version 2 has no requests.
+static void output_bind(struct wl_client *client, void *data, uint32_t version,
+                        uint32_t id) {
+  (void)data;
+  struct wl_resource *resource =
+      wl_resource_create(client, &wl_output_interface, (int)version, id);
+  if (!resource) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(resource, NULL, NULL, output_resource_destroy);
+  wl_list_insert(&outputs, wl_resource_get_link(resource));
+  // The physical size is unknown, which is 0 by 0 millimetres.
+  wl_output_send_geometry(resource, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN,
+                          "unknown", "unknown", WL_OUTPUT_TRANSFORM_NORMAL);
+  output_send_mode(resource);
+  wl_output_send_scale(resource, 1);
+  wl_output_send_done(resource);
+}
+
+static void viewport_resource_destroy(struct wl_resource *resource) {
+  struct surface *s = wl_resource_get_user_data(resource);
+  if (!s) {
+    return;
+  }
+  s->viewport = NULL;
+}
+
+static void viewport_destroy(struct wl_client *client,
+                             struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+// The source and destination are checked and then not used: a buffer is shown
+// at its own size, which is what a client that draws at the size of its window
+// asks for.
+static void viewport_set_source(struct wl_client *client,
+                                struct wl_resource *resource, wl_fixed_t x,
+                                wl_fixed_t y, wl_fixed_t width,
+                                wl_fixed_t height) {
+  (void)client;
+  if (!wl_resource_get_user_data(resource)) {
+    wl_resource_post_error(resource, WP_VIEWPORT_ERROR_NO_SURFACE,
+                           "the wl_surface was destroyed");
+    return;
+  }
+  // All four at -1 takes the source rectangle away again.
+  wl_fixed_t none = wl_fixed_from_int(-1);
+  if (none == x && none == y && none == width && none == height) {
+    return;
+  }
+  if (x < 0 || y < 0 || width <= 0 || height <= 0) {
+    wl_resource_post_error(resource, WP_VIEWPORT_ERROR_BAD_VALUE,
+                           "invalid source rectangle");
+  }
+}
+
+static void viewport_set_destination(struct wl_client *client,
+                                     struct wl_resource *resource,
+                                     int32_t width, int32_t height) {
+  (void)client;
+  if (!wl_resource_get_user_data(resource)) {
+    wl_resource_post_error(resource, WP_VIEWPORT_ERROR_NO_SURFACE,
+                           "the wl_surface was destroyed");
+    return;
+  }
+  if (-1 == width && -1 == height) {
+    return;
+  }
+  if (width <= 0 || height <= 0) {
+    wl_resource_post_error(resource, WP_VIEWPORT_ERROR_BAD_VALUE,
+                           "invalid destination size");
+  }
+}
+
+static const struct wp_viewport_interface viewport_impl = {
+    .destroy = viewport_destroy,
+    .set_source = viewport_set_source,
+    .set_destination = viewport_set_destination,
+};
+
+static void viewporter_destroy(struct wl_client *client,
+                               struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static void viewporter_get_viewport(struct wl_client *client,
+                                    struct wl_resource *resource, uint32_t id,
+                                    struct wl_resource *surface) {
+  struct surface *s = wl_resource_get_user_data(surface);
+  if (s->viewport) {
+    wl_resource_post_error(resource, WP_VIEWPORTER_ERROR_VIEWPORT_EXISTS,
+                           "the wl_surface already has a wp_viewport");
+    return;
+  }
+  s->viewport = wl_resource_create(client, &wp_viewport_interface,
+                                   wl_resource_get_version(resource), id);
+  if (!s->viewport) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(s->viewport, &viewport_impl, s,
+                                 viewport_resource_destroy);
+}
+
+static const struct wp_viewporter_interface viewporter_impl = {
+    .destroy = viewporter_destroy,
+    .get_viewport = viewporter_get_viewport,
+};
+
+static void viewporter_bind(struct wl_client *client, void *data,
+                            uint32_t version, uint32_t id) {
+  (void)data;
+  struct wl_resource *resource =
+      wl_resource_create(client, &wp_viewporter_interface, (int)version, id);
+  if (!resource) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(resource, &viewporter_impl, NULL, NULL);
+}
+
+// A rectangle of one color, cut off at the frame's right and bottom edges.
+static void fill(const struct frame *f, int32_t x, int32_t y, int32_t width,
+                 int32_t height, uint32_t color) {
+  if (x + width > f->width) {
+    width = f->width - x;
+  }
+  if (y + height > f->height) {
+    height = f->height - y;
+  }
+  for (int32_t row = 0; row < height; row++) {
+    uint32_t *out = f->pixels + (size_t)(y + row) * (size_t)f->stride + x;
+    for (int32_t column = 0; column < width; column++) {
+      out[column] = color;
+    }
+  }
+}
+
+// The window's pixels inside its border, cut off where the tile or the frame
+// ends.
+static void blit(const struct frame *f, const struct surface *s) {
+  int32_t left = s->x + BORDER;
+  int32_t top = s->y + BORDER;
+  int32_t width = s->tile_width - 2 * BORDER;
+  int32_t height = s->tile_height - 2 * BORDER;
+  if (width > s->width) {
+    width = s->width;
+  }
+  if (height > s->height) {
+    height = s->height;
+  }
+  if (left + width > f->width) {
+    width = f->width - left;
+  }
+  if (top + height > f->height) {
+    height = f->height - top;
+  }
+  if (width <= 0) {
+    return;
+  }
+  for (int32_t y = 0; y < height; y++) {
+    memcpy(f->pixels + (size_t)(top + y) * (size_t)f->stride + left,
+           s->pixels + (size_t)y * (size_t)s->width,
+           (size_t)width * sizeof(uint32_t));
+  }
+}
+
+// The pointer as an arrow with its tip at the top left: X is the white
+// outline, a dot the black inside.
+// clang-format off
+static const char *const pointer_rows[] = {
+    "X",
+    "XX",
+    "X.X",
+    "X..X",
+    "X...X",
+    "X....X",
+    "X.....X",
+    "X......X",
+    "X.......X",
+    "X........X",
+    "X.........X",
+    "X..........X",
+    "X......XXXXX",
+    "X...X..X",
+    "X..X X..X",
+    "X.X  X..X",
+    "XX    X..X",
+    "X     X..X",
+    "       XX",
+};
+// clang-format on
+
+// Cut off at the frame's right and bottom edges.
+static void pointer_draw(const struct frame *f) {
+  for (size_t row = 0; row < sizeof(pointer_rows) / sizeof(*pointer_rows);
+       row++) {
+    int32_t y = pointer_y + (int32_t)row;
+    if (y >= f->height) {
+      break;
+    }
+    uint32_t *out = f->pixels + (size_t)y * (size_t)f->stride;
+    for (int32_t column = 0; '\0' != pointer_rows[row][column]; column++) {
+      int32_t x = pointer_x + column;
+      if (x >= f->width) {
+        break;
+      }
+      switch (pointer_rows[row][column]) {
+      case 'X':
+        out[x] = 0xffffffffu;
+        break;
+      case '.':
+        out[x] = 0xff000000u;
+        break;
+      }
+    }
+  }
+}
+
+static void composite(void) {
+  struct frame f;
+  output_begin(&f);
+  fill(&f, 0, 0, f.width, f.height, BACKGROUND);
+  struct surface *s;
+  wl_list_for_each(s, &surfaces, link) {
+    if (!s->configured) {
+      continue;
+    }
+    uint32_t color = s == focus ? BORDER_FOCUS : BORDER_NORMAL;
+    int32_t right = s->x + s->tile_width - BORDER;
+    int32_t bottom = s->y + s->tile_height - BORDER;
+    fill(&f, s->x, s->y, s->tile_width, BORDER, color);
+    fill(&f, s->x, bottom, s->tile_width, BORDER, color);
+    fill(&f, s->x, s->y, BORDER, s->tile_height, color);
+    fill(&f, right, s->y, BORDER, s->tile_height, color);
+    if (s->pixels) {
+      blit(&f, s);
+    }
+  }
+  if (pointer_in_frame) {
+    pointer_draw(&f);
+  }
+  output_end();
+}
+
+static bool spawn(char *path) {
+  pid_t pid = fork();
+  if (-1 == pid) {
+    LOG("fork() failed: %s (errno %d)\n", strerror(errno), errno);
+    return false;
+  }
+  if (0 != pid) {
+    return true;
+  }
+  char *args[] = {path, NULL};
+  execv(path, args);
+  LOG("execv(%s) failed: %s (errno %d)\n", path, strerror(errno), errno);
+  exit(1);
+}
+
+// The MOD_* bit of a modifier key, 0 for every other key.
+static uint32_t modifier_of(uint32_t code) {
+  switch (code) {
+  case KEY_LEFTSHIFT:
+    return MOD_LEFT_SHIFT;
+  case KEY_RIGHTSHIFT:
+    return MOD_RIGHT_SHIFT;
+  case KEY_LEFTCTRL:
+    return MOD_LEFT_CTRL;
+  case KEY_RIGHTCTRL:
+    return MOD_RIGHT_CTRL;
+  case KEY_LEFTALT:
+    return MOD_LEFT_ALT;
+  case KEY_RIGHTALT:
+    return MOD_RIGHT_ALT;
+  case KEY_LEFTSUPER:
+    return MOD_LEFT_SUPER;
+  case KEY_RIGHTSUPER:
+    return MOD_RIGHT_SUPER;
+  }
+  return 0;
+}
+
+static struct surface *tile_first(void) {
+  struct surface *s;
+  wl_list_for_each_reverse(s, &surfaces, link) {
+    if (s->configured) {
+      return s;
+    }
+  }
+  return NULL;
+}
+
+// The window whose tile comes after that of `s`, or before it if not
+// `forward`, going around at the ends. `s` itself when it is the only window.
+static struct surface *tile_step(struct surface *s, bool forward) {
+  struct wl_list *link = &s->link;
+  for (;;) {
+    link = forward ? link->prev : link->next;
+    // The head of the list is not a surface.
+    if (link == &surfaces) {
+      continue;
+    }
+    struct surface *other = wl_container_of(link, other, link);
+    if (other->configured) {
+      return other;
+    }
+  }
+}
+
+// The focused window becomes the first tile. If it already is, the second one
+// does.
+static void zoom(void) {
+  if (!focus) {
+    return;
+  }
+  struct surface *s = focus;
+  if (s == tile_first()) {
+    s = tile_step(s, true);
+    if (s == focus) {
+      return;
+    }
+  }
+  wl_list_remove(&s->link);
+  wl_list_insert(surfaces.prev, &s->link);
+  focus_set(s);
+  layout_dirty = true;
+}
+
+// True if the pressed key was a binding: it is acted on here and no client
+// sees it.
+static bool binding(const struct output_key *key) {
+  if (!(modifiers & MOD_SUPER)) {
+    return false;
+  }
+  switch (key->code) {
+  case KEY_Q:
+    if (focus) {
+      xdg_toplevel_send_close(focus->toplevel);
+    }
+    return true;
+  case KEY_N:
+    if (!binding_program) {
+      LOG("SUPER+N: no program was given on the command line\n");
+      return true;
+    }
+    spawn(binding_program);
+    return true;
+  case KEY_I:
+    nmaster++;
+    layout_dirty = true;
+    return true;
+  case KEY_D:
+    if (nmaster > 0) {
+      nmaster--;
+    }
+    layout_dirty = true;
+    return true;
+  case KEY_H:
+    if (mfact > 5) {
+      mfact -= 5;
+    }
+    layout_dirty = true;
+    return true;
+  case KEY_L:
+    if (mfact < 95) {
+      mfact += 5;
+    }
+    layout_dirty = true;
+    return true;
+  case KEY_J:
+    if (focus) {
+      focus_set(tile_step(focus, true));
+    }
+    return true;
+  case KEY_K:
+    if (focus) {
+      focus_set(tile_step(focus, false));
+    }
+    return true;
+  case KEY_ENTER:
+    zoom();
+    return true;
+  }
+  return false;
+}
+
+static struct surface *surface_at(int32_t x, int32_t y) {
+  struct surface *s;
+  wl_list_for_each(s, &surfaces, link) {
+    if (!s->configured) {
+      continue;
+    }
+    if (x < s->x || x >= s->x + s->tile_width) {
+      continue;
+    }
+    if (y < s->y || y >= s->y + s->tile_height) {
+      continue;
+    }
+    return s;
+  }
+  return NULL;
+}
+
+// Gives the pointer to the window under it. `moved` says that the mouse went
+// there, as opposed to the window: the keyboard follows the mouse into a
+// window, but not a window that is put under a resting mouse.
+static void pointer_refocus(bool moved) {
+  // A drag stays with the window it started in.
+  if (0 != pointer_buttons) {
+    return;
+  }
+  struct surface *under = surface_at(pointer_x, pointer_y);
+  if (under == pointer_focus) {
+    return;
+  }
+  if (pointer_focus) {
+    pointer_send_leave(pointer_focus);
+  }
+  pointer_focus = under;
+  if (!under) {
+    return;
+  }
+  pointer_send_enter(under);
+  if (moved) {
+    focus_set(under);
+  }
+}
+
+// One state of the pointer from the output: sends what changed since the
+// last one.
+static void pointer_update(const struct output_pointer *to) {
+  static const struct {
+    uint32_t held;
+    uint32_t button;
+  } buttons[] = {
+      {OUTPUT_BUTTON_LEFT, BTN_LEFT},
+      {OUTPUT_BUTTON_RIGHT, BTN_RIGHT},
+      {OUTPUT_BUTTON_MIDDLE, BTN_MIDDLE},
+  };
+  bool moved = to->x != pointer_x || to->y != pointer_y;
+  if (moved) {
+    pointer_x = to->x;
+    pointer_y = to->y;
+    pointer_refocus(true);
+    if (pointer_focus) {
+      pointer_send_motion(pointer_focus);
+    }
+    pointer_in_frame = !output_draws_pointer();
+    if (pointer_in_frame) {
+      dirty = true;
+    }
+  }
+  uint32_t changed = to->buttons ^ pointer_buttons;
+  pointer_buttons = to->buttons;
+  for (size_t i = 0; i < sizeof(buttons) / sizeof(*buttons); i++) {
+    if (!(changed & buttons[i].held)) {
+      continue;
+    }
+    if (pointer_focus) {
+      pointer_send_button(pointer_focus, buttons[i].button,
+                          0 != (to->buttons & buttons[i].held));
+    }
+  }
+  // The end of a drag can leave the pointer over another window.
+  if (0 != changed) {
+    pointer_refocus(true);
+  }
+}
+
+// Moves a window to its tile and, if the tile's size changed, tells the
+// client how much of it is left inside the border. The client answers with a
+// buffer of that size.
+static void surface_place(struct surface *s, int32_t x, int32_t y,
+                          int32_t width, int32_t height) {
+  s->x = x;
+  s->y = y;
+  if (width == s->tile_width && height == s->tile_height) {
+    return;
+  }
+  s->tile_width = width;
+  s->tile_height = height;
+  struct wl_array states;
+  wl_array_init(&states);
+  xdg_toplevel_send_configure(s->toplevel, width - 2 * BORDER,
+                              height - 2 * BORDER, &states);
+  xdg_surface_send_configure(s->xdg_surface, wl_display_next_serial(display));
+}
+
+// The first `nmaster` windows share the master column on the left, the rest
+// share the stack column on the right, and a column's windows split its height
+// evenly.
+static void arrange(void) {
+  int32_t width, height;
+  output_size(&width, &height);
+  int32_t n = 0;
+  struct surface *s;
+  wl_list_for_each(s, &surfaces, link) {
+    if (s->configured) {
+      n++;
+    }
+  }
+  if (0 == n) {
+    return;
+  }
+  int32_t in_master = n < nmaster ? n : nmaster;
+  // A column that holds no window gives its width to the other one.
+  int32_t master_width = width;
+  if (0 == nmaster) {
+    master_width = 0;
+  } else if (n > nmaster) {
+    master_width = width * mfact / 100;
+  }
+  int32_t i = 0;
+  int32_t master_y = 0;
+  int32_t stack_y = 0;
+  wl_list_for_each_reverse(s, &surfaces, link) {
+    if (!s->configured) {
+      continue;
+    }
+    if (i < nmaster) {
+      int32_t tile_height = (height - master_y) / (in_master - i);
+      surface_place(s, 0, master_y, master_width, tile_height);
+      master_y += tile_height;
+    } else {
+      int32_t tile_height = (height - stack_y) / (n - i);
+      surface_place(s, master_width, stack_y, width - master_width,
+                    tile_height);
+      stack_y += tile_height;
+    }
+    i++;
+  }
+  dirty = true;
+}
+
+static int frame_tick(void *data) {
+  (void)data;
+  // Reaps the programs spawn() started that have exited since.
+  while (waitpid(-1, NULL, WNOHANG) > 0) {
+  }
+
+  struct output_events events;
+  if (!output_poll(&events)) {
+    wl_display_terminate(display);
+    return 0;
+  }
+  if (events.resized) {
+    dirty = true;
+    layout_dirty = true;
+    struct wl_resource *output;
+    wl_resource_for_each(output, &outputs) {
+      output_send_mode(output);
+      wl_output_send_done(output);
+    }
+  }
+
+  // Keeps in `events` only the keys that go on to the focused client.
+  uint32_t held = modifiers;
+  size_t kept = 0;
+  for (size_t i = 0; i < events.num_keys; i++) {
+    struct output_key key = events.keys[i];
+    if (key.pressed) {
+      modifiers |= modifier_of(key.code);
+    } else {
+      modifiers &= ~modifier_of(key.code);
+    }
+    if (key.pressed) {
+      if (binding(&key)) {
+        swallowed[key.code] = true;
+        continue;
+      }
+    } else if (swallowed[key.code]) {
+      swallowed[key.code] = false;
+      continue;
+    }
+    events.keys[kept] = key;
+    kept++;
+  }
+  events.num_keys = kept;
+
+  // The window that had the keyboard went away.
+  if (!focus) {
+    focus_set(tile_first());
+  }
+  // A binding is never a modifier key, so the kept keys change the modifiers
+  // from `held` the way all of them did.
+  if (focus) {
+    for (size_t i = 0; i < events.num_keys; i++) {
+      keyboard_send_key(focus, &events.keys[i]);
+      uint32_t modifier = modifier_of(events.keys[i].code);
+      if (0 == modifier) {
+        continue;
+      }
+      if (events.keys[i].pressed) {
+        held |= modifier;
+      } else {
+        held &= ~modifier;
+      }
+      keyboard_send_modifiers(focus, held);
+    }
+  }
+
+  for (size_t i = 0; i < events.num_pointer; i++) {
+    pointer_update(&events.pointer[i]);
+  }
+
+  if (layout_dirty) {
+    arrange();
+    layout_dirty = false;
+  }
+  // The window under the pointer may have moved away or gone.
+  pointer_refocus(false);
+  if (dirty) {
+    if (output_can_draw()) {
+      composite();
+      dirty = false;
+    }
+  }
+
+  struct surface *s;
+  uint32_t now = time_ms();
+  wl_list_for_each(s, &surfaces, link) {
+    struct wl_resource *callback, *next;
+    wl_resource_for_each_safe(callback, next, &s->frames) {
+      wl_callback_send_done(callback, now);
+      wl_resource_destroy(callback);
+    }
+  }
+  wl_event_source_timer_update(frame_timer, FRAME_MS);
+  return 0;
+}
+
+// wlcomp [program...]: each program is started as a client, with no arguments.
+int main(int argc, char **argv) {
+  wl_list_init(&surfaces);
+  wl_list_init(&outputs);
+  wl_array_init(&keyboards);
+  wl_array_init(&pointers);
+  display = wl_display_create();
+  if (!display) {
+    LOG("wl_display_create() failed: %s (errno %d)\n", strerror(errno), errno);
+    return 1;
+  }
+  if (!wl_global_create(display, &wl_compositor_interface,
+                        WL_COMPOSITOR_VERSION, NULL, compositor_bind)) {
+    LOG("no wl_compositor global: %s (errno %d)\n", strerror(errno), errno);
+    return 1;
+  }
+  if (-1 == wl_display_init_shm(display)) {
+    LOG("no wl_shm global: %s (errno %d)\n", strerror(errno), errno);
+    return 1;
+  }
+  if (!wl_global_create(display, &xdg_wm_base_interface, XDG_WM_BASE_VERSION,
+                        NULL, wm_base_bind)) {
+    LOG("no xdg_wm_base global: %s (errno %d)\n", strerror(errno), errno);
+    return 1;
+  }
+  if (!wl_global_create(display, &wl_seat_interface, WL_SEAT_VERSION, NULL,
+                        wl_seat_bind)) {
+    LOG("no wl_seat global: %s (errno %d)\n", strerror(errno), errno);
+    return 1;
+  }
+  if (!wl_global_create(display, &wp_viewporter_interface,
+                        WP_VIEWPORTER_VERSION, NULL, viewporter_bind)) {
+    LOG("no wp_viewporter global: %s (errno %d)\n", strerror(errno), errno);
+    return 1;
+  }
+  keymap_size = (uint32_t)strlen(keymap_xkb) + 1;
+  keymap_od = platform_shared_file(keymap_xkb, keymap_size);
+  if (-1 == keymap_od) {
+    return 1;
+  }
+  if (!output_open()) {
+    return 1;
+  }
+  // After output_open(): a client that binds it is sent the output's size.
+  if (!wl_global_create(display, &wl_output_interface, WL_OUTPUT_VERSION, NULL,
+                        output_bind)) {
+    LOG("no wl_output global: %s (errno %d)\n", strerror(errno), errno);
+    return 1;
+  }
+  if (!platform_listen(display)) {
+    return 1;
+  }
+  frame_timer = wl_event_loop_add_timer(wl_display_get_event_loop(display),
+                                        frame_tick, NULL);
+  if (!frame_timer) {
+    LOG("no frame timer: %s (errno %d)\n", strerror(errno), errno);
+    return 1;
+  }
+  wl_event_source_timer_update(frame_timer, FRAME_MS);
+
+  if (argc > 1) {
+    binding_program = argv[1];
+  }
+  for (int i = 1; i < argc; i++) {
+    if (!spawn(argv[i])) {
+      return 1;
+    }
+  }
+
+  wl_display_run(display);
+  wl_display_destroy_clients(display);
+  wl_display_destroy(display);
+  return 0;
+}

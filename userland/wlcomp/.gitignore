@@ -1,0 +1,6 @@
+wlcomp
+linux/
+xdg-shell-server-protocol.h
+xdg-shell-protocol.c
+viewporter-server-protocol.h
+viewporter-protocol.c
