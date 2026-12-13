@@ -1,13 +1,19 @@
 include ../../meta/make_env
 
-CFLAGS+=-I../../sysroot/usr/include/ -I../libfsserver/
-LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/
+# libwayland for Salsola, built by thirdparty/wayland/build.sh.
+WAYLAND=../../thirdparty/wayland/build/salsola/prefix
+SCANNER=../../thirdparty/wayland/build/linux/prefix/bin/wayland-scanner
+XDG_SHELL=../wlcomp/protocol/xdg-shell.xml
 
-# Lives on the ext2 disk; wmx spawns it.
-OBJ=terminal.o fsserver.o gfx_client.o ui.o ui_font_atlas.o ui_font_fontd.o backend_gfx.o
+CFLAGS+=-I../../sysroot/usr/include/ -I../libfsserver/ -I$(WAYLAND)/include -I.
+LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/ -L$(WAYLAND)/lib
+LDLIBS=-lwayland-client -lffi -lm
+
+# Lives on the ext2 disk; wlcomp spawns it.
+OBJ=terminal.o fsserver.o gfx_client.o xdg-shell-protocol.o ui.o ui_font_atlas.o ui_font_fontd.o
 
 terminal: $(OBJ)
-	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS)
+	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS) $(LDLIBS)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -15,10 +21,16 @@ terminal: $(OBJ)
 fsserver.o: ../libfsserver/fsserver.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-gfx_client.o: ../libgfx/gfx_client.c
+gfx_client.o: ../libgfx/gfx_client.c xdg-shell-client-protocol.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# libui, for fontd's shared glyphs and the settings panel's widgets.
+xdg-shell-client-protocol.h: $(XDG_SHELL)
+	$(SCANNER) client-header $< $@
+
+xdg-shell-protocol.c: $(XDG_SHELL)
+	$(SCANNER) private-code $< $@
+
+# libui, for fontd's shared glyphs.
 ui.o: ../libui/ui.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -28,12 +40,9 @@ ui_font_atlas.o: ../libui/ui_font_atlas.c
 ui_font_fontd.o: ../libui/ui_font_fontd.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-backend_gfx.o: ../libui/backend_gfx.c
-	$(CC) $(CFLAGS) -c $< -o $@
-
 install: terminal
 	mkdir -p $(INSTALL_DIR)
 	cp terminal $(INSTALL_DIR)/
 
 clean:
-	rm -f terminal $(OBJ)
+	rm -f terminal $(OBJ) backend_gfx.o xdg-shell-client-protocol.h xdg-shell-protocol.c

@@ -9,7 +9,7 @@
 // struct ui_backend.
 
 struct ui_window_opts {
-  int width, height; // 0 leaves it to the backend
+  int width, height; // 0 leaves it to the backend; backend_gfx.c ignores both
   const char *title; // NULL for none
 };
 

@@ -1,12 +1,18 @@
 include ../../meta/make_env
 
-CFLAGS+=-I../../sysroot/usr/include/
-LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/
+# libwayland for Salsola, built by thirdparty/wayland/build.sh.
+WAYLAND=../../thirdparty/wayland/build/salsola/prefix
+SCANNER=../../thirdparty/wayland/build/linux/prefix/bin/wayland-scanner
+XDG_SHELL=../wlcomp/protocol/xdg-shell.xml
 
-OBJ=main.o panel.o ui.o ui_font_atlas.o ui_font_fontd.o backend_gfx.o gfx_client.o
+CFLAGS+=-I../../sysroot/usr/include/ -I$(WAYLAND)/include -I.
+LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/ -L$(WAYLAND)/lib
+LDLIBS=-lwayland-client -lffi -lm
+
+OBJ=main.o panel.o ui.o ui_font_atlas.o ui_font_fontd.o backend_gfx.o gfx_client.o xdg-shell-protocol.o
 
 settings: $(OBJ)
-	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS)
+	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS) $(LDLIBS)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -23,12 +29,18 @@ ui_font_fontd.o: ../libui/ui_font_fontd.c
 backend_gfx.o: ../libui/backend_gfx.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-gfx_client.o: ../libgfx/gfx_client.c
+gfx_client.o: ../libgfx/gfx_client.c xdg-shell-client-protocol.h
 	$(CC) $(CFLAGS) -c $< -o $@
+
+xdg-shell-client-protocol.h: $(XDG_SHELL)
+	$(SCANNER) client-header $< $@
+
+xdg-shell-protocol.c: $(XDG_SHELL)
+	$(SCANNER) private-code $< $@
 
 install: settings
 	mkdir -p $(INSTALL_DIR)
 	cp settings $(INSTALL_DIR)/
 
 clean:
-	rm -f settings $(OBJ)
+	rm -f settings $(OBJ) xdg-shell-client-protocol.h xdg-shell-protocol.c

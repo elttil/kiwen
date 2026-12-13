@@ -20,7 +20,7 @@
 
 #include "../libfsserver/fsserver.h"
 #include "../libgfx/gfx_client.h"
-#include "../libui/backend_gfx.h"
+#include "../libui/ui.h"
 
 #define LOG(fmt, ...) logmsg("terminal", fmt, ##__VA_ARGS__)
 
@@ -28,11 +28,7 @@
 #define FALLBACK_CELL_W 8
 #define FALLBACK_CELL_H 8
 
-#define TERM_MENU_SETTINGS 1
-
 #define TERM_FACE "Iosevka-Regular.ttf"
-#define TERM_FONT_PX_MIN 8
-#define TERM_FONT_PX_MAX 32
 
 // Shortest gap between repaints. term_wait_ms() must wake the loop when it
 // is up, or a dirty grid waits for the next input.
@@ -47,7 +43,7 @@
 #define TERM_SCROLLBACK 256
 
 // fg/bg are palette indices, used only when the matching *_SET bit is on;
-// otherwise `settings` applies, so the panel recolours unstyled text.
+// otherwise `settings` applies.
 #define TERM_ATTR_BOLD (1 << 0)
 #define TERM_ATTR_REVERSE (1 << 1)
 #define TERM_ATTR_FG_SET (1 << 2)
@@ -59,7 +55,6 @@ struct term_cell {
   u8 attr;
 };
 
-// Everything the settings panel can change.
 struct term_settings {
   int font_px;
   u32 bg, fg, cursor;
@@ -1150,7 +1145,6 @@ static err_t term_control(struct fs_server_request *r) {
 static void term_shutdown(void) {
   LOG("closing\n");
 
-  // Not just win: the settings panel may be open too.
   gfx_close_all();
   exit(0);
 }
@@ -1217,11 +1211,11 @@ static bool start_shell(void) {
   }
   close(shell_group);
 
-  // channel() and the window may hold fds 0-2: close the reader and the
-  // window before the dup2s, and keep the writer if it is now one of stdio.
+  // channel() and the Wayland connection may hold fds 0-2: close the reader
+  // and the connection before the dup2s, and keep the writer if it is now
+  // one of stdio.
   close(reader);
-  // sh holding our window's objects would keep the window up after us.
-  // It keeps /graphics/self/, so programs it starts can claim the window.
+  // sh holding our connection would keep the window up after us.
   gfx_close_all();
   dup2(writer, STDIN_FILENO);
   dup2(writer, STDOUT_FILENO);
@@ -1263,100 +1257,6 @@ static void term_fit_grid(void) {
   screen_fit();
 }
 
-// --- the settings panel ---
-
-#define PANEL_W 320
-#define PANEL_H 180
-#define PANEL_FONT_PX 15
-
-static bool panel_open = false;
-static struct gfx_window panel;
-static struct backend_gfx panel_backend;
-static struct ui_ctx panel_ui;
-static struct ui_font panel_font;
-
-static void panel_close(void) {
-  if (!panel_open) {
-    return;
-  }
-  panel_open = false;
-  gfx_window_close(&panel);
-  ui_font_close(&panel_font);
-}
-
-static void panel_show(void) {
-  if (panel_open) {
-    return;
-  }
-  // Its own size, so the panel's labels do not follow the terminal's.
-  err_t e;
-  if (ERROR_SUCCESS !=
-      (e = ui_font_open_fontd(&panel_font, TERM_FACE, PANEL_FONT_PX))) {
-    LOG("no font: %s (%d), so no settings panel - the terminal needs none to "
-        "run\n",
-        error_name(e), e);
-    return;
-  }
-  if (ERROR_SUCCESS !=
-      (e = gfx_window_new(PANEL_W, PANEL_H, GFX_WANT_KEYBOARD | GFX_WANT_MOUSE,
-                          &panel))) {
-    LOG("could not open a settings window: %s (%d)\n", error_name(e), e);
-    ui_font_close(&panel_font);
-    return;
-  }
-  UNUSED(gfx_set_title(&panel, "terminal settings"));
-
-  struct ui_backend backend;
-  backend_gfx_init(&backend, &panel_backend, &panel);
-  ui_init(&panel_ui, backend, &panel_font);
-  panel_open = true;
-}
-
-static void panel_set_font_px(int px) {
-  if (px < TERM_FONT_PX_MIN || px > TERM_FONT_PX_MAX) {
-    return;
-  }
-  settings.font_px = px;
-  term_font_open();
-  term_fit_grid();
-  dirty = true;
-}
-
-static void panel_tick(void) {
-  if (!panel_open) {
-    return;
-  }
-  if (!ui_begin(&panel_ui)) {
-    // The panel's [X] closes only the panel.
-    panel_close();
-    return;
-  }
-
-  ui_label(&panel_ui, "Font size");
-  if (ui_button(&panel_ui, UI_ID, "-")) {
-    panel_set_font_px(settings.font_px - 1);
-  }
-  ui_same_line(&panel_ui);
-  char shown[16];
-  snprintf(shown, sizeof(shown), "%d px", settings.font_px);
-  ui_label_inline(&panel_ui, shown);
-  ui_same_line(&panel_ui);
-  if (ui_button(&panel_ui, UI_ID, "+")) {
-    panel_set_font_px(settings.font_px + 1);
-  }
-  ui_row_end(&panel_ui);
-
-  ui_spacer(&panel_ui, 8);
-  bool changed = ui_hex_field(&panel_ui, UI_ID, "Background", &settings.bg);
-  changed |= ui_hex_field(&panel_ui, UI_ID, "Foreground", &settings.fg);
-  changed |= ui_hex_field(&panel_ui, UI_ID, "Cursor", &settings.cursor);
-  if (changed) {
-    dirty = true;
-  }
-
-  ui_end(&panel_ui);
-}
-
 static u64 last_service = 0;
 
 // fs_server drops a watch once it fires.
@@ -1394,18 +1294,21 @@ static void window_unwatch(void) {
   watched_count = 0;
 }
 
-// The settings panel's window is not watched, so it is polled.
+// A held key repeats with no new input, so the window can set a deadline.
 static i32 term_wait_ms(void) {
-  if (panel_open) {
-    return TERM_REPAINT_INTERVAL_MS;
-  }
-  if (!dirty && !input_ready) {
+  i32 window_ms = gfx_wait_ms(&win);
+  bool waiting = dirty || input_ready;
+  if (!waiting && -1 == window_ms) {
     return -1;
   }
   u64 since = uptime_ms() - last_service;
-  return since >= TERM_REPAINT_INTERVAL_MS
-             ? 0
-             : (i32)(TERM_REPAINT_INTERVAL_MS - since);
+  i32 service_ms = since >= TERM_REPAINT_INTERVAL_MS
+                       ? 0
+                       : (i32)(TERM_REPAINT_INTERVAL_MS - since);
+  if (!waiting && window_ms > service_ms) {
+    return window_ms;
+  }
+  return service_ms;
 }
 
 static void term_poll(void) {
@@ -1418,30 +1321,6 @@ static void term_poll(void) {
   if (!gfx_poll(&win)) {
     term_shutdown();
   }
-
-  // Snap wmx's suggested size down to whole cells.
-  u32 want_w, want_h;
-  if (gfx_take_resize_request(&win, &want_w, &want_h)) {
-    u32 snapped_w = (want_w / cell_w) * cell_w;
-    u32 snapped_h = (want_h / cell_h) * cell_h;
-    if (snapped_w < cell_w) {
-      snapped_w = cell_w;
-    }
-    if (snapped_h < cell_h) {
-      snapped_h = cell_h;
-    }
-    err_t e;
-    if (ERROR_SUCCESS !=
-        (e = gfx_window_set_size(&win, snapped_w, snapped_h))) {
-      LOG("could not take the suggested size: %s (%d)\n", error_name(e), e);
-    }
-  }
-
-  u32 picked;
-  if (gfx_take_menu(&win, &picked) && TERM_MENU_SETTINGS == picked) {
-    panel_show();
-  }
-  panel_tick();
 
   if (gfx_take_resized(&win)) {
     term_fit_grid();
@@ -1484,9 +1363,7 @@ static void term_poll(void) {
     term_view_home();
   }
 
-  // Not drawn while another program has claimed the window, but the shell
-  // keeps being served: it launched that program.
-  if (dirty && win.visible) {
+  if (dirty) {
     term_redraw(gfx_begin_frame(&win), win.width, win.height);
     gfx_end_frame(&win);
   }
@@ -1500,15 +1377,7 @@ int main(void) {
     LOG("could not open a window: %s (%d)\n", error_name(err), err);
     return 1;
   }
-  if (-1 == win.kb_od) {
-    LOG("no keyboard stream\n");
-    gfx_window_close(&win);
-    return 1;
-  }
   UNUSED(gfx_set_title(&win, "terminal"));
-  // We answer resize suggestions ourselves - see term_poll().
-  win.auto_resize = false;
-  UNUSED(gfx_add_menu_item(&win, TERM_MENU_SETTINGS, "Terminal settings"));
 
   palette_init();
   term_font_open();

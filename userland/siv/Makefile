@@ -1,13 +1,19 @@
 include ../../meta/make_env
 
-CFLAGS+=-I../../sysroot/usr/include/
-LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/
+# libwayland for Salsola, built by thirdparty/wayland/build.sh.
+WAYLAND=../../thirdparty/wayland/build/salsola/prefix
+SCANNER=../../thirdparty/wayland/build/linux/prefix/bin/wayland-scanner
+XDG_SHELL=../wlcomp/protocol/xdg-shell.xml
 
-OBJ=siv.o image_decoder.o gfx_client.o ui.o ui_window_args.o ui_font_atlas.o \
-	ui_font_fontd.o backend_gfx.o
+CFLAGS+=-I../../sysroot/usr/include/ -I$(WAYLAND)/include -I.
+LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/ -L$(WAYLAND)/lib
+LDLIBS=-lwayland-client -lffi -lm
+
+OBJ=siv.o image_decoder.o gfx_client.o xdg-shell-protocol.o ui.o \
+	ui_window_args.o ui_font_atlas.o ui_font_fontd.o backend_gfx.o
 
 siv: $(OBJ)
-	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS)
+	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS) $(LDLIBS)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -15,8 +21,14 @@ siv: $(OBJ)
 image_decoder.o: ../libimage/image_decoder.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-gfx_client.o: ../libgfx/gfx_client.c
+gfx_client.o: ../libgfx/gfx_client.c xdg-shell-client-protocol.h
 	$(CC) $(CFLAGS) -c $< -o $@
+
+xdg-shell-client-protocol.h: $(XDG_SHELL)
+	$(SCANNER) client-header $< $@
+
+xdg-shell-protocol.c: $(XDG_SHELL)
+	$(SCANNER) private-code $< $@
 
 ui.o: ../libui/ui.c
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -38,4 +50,4 @@ install: siv
 	cp siv $(INSTALL_DIR)/
 
 clean:
-	rm -f siv $(OBJ)
+	rm -f siv $(OBJ) xdg-shell-client-protocol.h xdg-shell-protocol.c

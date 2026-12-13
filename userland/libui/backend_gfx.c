@@ -139,11 +139,7 @@ err_t ui_window_open(struct ui_window *w, const struct ui_window_opts *opts) {
       (e = gfx_window_open(GFX_WANT_KEYBOARD | GFX_WANT_MOUSE, &w->win))) {
     return e;
   }
-  if (opts->width > 0 || opts->height > 0) {
-    u32 width = opts->width > 0 ? (u32)opts->width : w->win.width;
-    u32 height = opts->height > 0 ? (u32)opts->height : w->win.height;
-    UNUSED(gfx_window_set_size(&w->win, width, height));
-  }
+  // opts->width and opts->height go unused: the compositor picks the size.
   if (opts->title) {
     UNUSED(gfx_set_title(&w->win, opts->title));
   }

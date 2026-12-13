@@ -3,3 +3,5 @@ settings
 settings-shot
 host_include/
 *.ppm
+xdg-shell-client-protocol.h
+xdg-shell-protocol.c
