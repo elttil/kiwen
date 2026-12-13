@@ -1,4 +1,4 @@
-exec     = /bin/guisetup
+exec     = /bin/wlcomp /bin/terminal
 requires = display as /ipc/display
 requires = keyboard as /ipc/keyboard ro
 requires = mouse as /ipc/mouse ro

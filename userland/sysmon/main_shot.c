@@ -34,7 +34,7 @@ static void *read_file(const char *path, size_t *out_len) {
 
 static const char *const names[NPROC] = {
     "init",  "ps2d",    "fbd",       "ext2fsd", "ahcid",    "usaged",
-    "netd",  "fontd",   "wmx",       "terminal", "settings", "sysmon"};
+    "netd",  "fontd",   "wlcomp",    "terminal", "settings", "sysmon"};
 
 int main(int argc, char **argv) {
   const char *out = (argc > 1) ? argv[1] : "sysmon.ppm";

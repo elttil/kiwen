@@ -7,9 +7,8 @@
 #include <sys/gfxproto.h>
 #include <typedefs.h>
 
-// The host side of gfxproto for a display driver: one window, the screen,
-// claimed by one client at a time. "keyboard"/"mouse" are not served here;
-// guisetup answers those itself.
+// The host side of <sys/gfxproto.h> for a display driver. The keyboard and
+// mouse are not served here; the compositor reads those from ps2d.
 
 struct gfx_screen {
   int frame_od;                   // handed out for every "frame" open

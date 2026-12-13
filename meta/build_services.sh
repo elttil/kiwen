@@ -6,7 +6,7 @@ cd "$scriptdir/.."
 
 source meta/env.sh
 
-SERVICES="ahcid ext2fsd ps2d fbd guisetup wmx testgui terminal settings sysmon fontd usaged piped devfsd minibox rtl8139d ac97d i915d audiod netd echoserver httpd newhttpd virtio_netd clockd cmosd imagedec siv wallpaper ntpd"
+SERVICES="ahcid ext2fsd ps2d fbd wlcomp testgui terminal settings sysmon fontd usaged piped devfsd minibox rtl8139d ac97d i915d audiod netd echoserver httpd newhttpd virtio_netd clockd cmosd imagedec siv wallpaper ntpd"
 RUST_SERVICES="httpd_rs echoserver_rs"
 
 echo "== libc =="
@@ -18,6 +18,11 @@ make -j`nproc` -C userland/libc
 make -j`nproc` -C userland/libc install
 
 echo "== services =="
+# wlcomp and every program with a window link against it.
+if [ ! -f thirdparty/wayland/build/salsola/prefix/lib/libwayland-server.a ]; then
+  echo "build_services: no libwayland for Salsola, run thirdparty/wayland/build.sh" >&2
+  exit 1
+fi
 if [ "$1" = "clean" ]; then
   find userland -name '*.o' -not -path 'userland/libc/*' -delete
   for d in $SERVICES init usbd; do

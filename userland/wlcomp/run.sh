@@ -5,9 +5,14 @@
 # Usage: run.sh linux [program...]
 #          wlcomp in an X11 window, with each program started as a client.
 #          SUPER+N starts the first one again.
+#        run.sh salsola [meta/run.sh argument...]
+#          Installs wlcomp, the terminal and ps2d into sysroot/, remakes the
+#          disk image and boots it. wlcomp owns the screen there and starts
+#          a terminal; SUPER+N starts another.
 set -e
 
 USERLAND=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$USERLAND/.." && pwd)
 
 case "$1" in
 linux)
@@ -17,8 +22,16 @@ linux)
 		make -C '$USERLAND/wlcomp' -f Makefile.linux"
 	exec "$USERLAND/wlcomp/linux/wlcomp" "$@"
 	;;
+salsola)
+	shift
+	for d in ps2d wlcomp terminal; do
+		make -C "$USERLAND/$d" install
+	done
+	"$ROOT/meta/make_disk.sh"
+	exec "$ROOT/meta/run.sh" "$@"
+	;;
 *)
-	sed -n '3,7s/^# \{0,1\}//p' "$0" >&2
+	sed -n '3,11s/^# \{0,1\}//p' "$0" >&2
 	exit 1
 	;;
 esac
