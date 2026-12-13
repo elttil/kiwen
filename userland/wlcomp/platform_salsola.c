@@ -257,15 +257,16 @@ void output_begin(struct frame *out) {
   out->stride = (int32_t)(frame->pitch / sizeof(u32));
 }
 
-void output_end(void) {
+void output_end(struct rect changed) {
   frame->front_index = 1 - (frame->front_index & 1);
   // After the index: this is what publishes the frame.
   frame->frame_seq++;
-  // The damage is left zero, which means the whole frame.
   struct wm_request request;
   memset(&request, 0, sizeof(request));
   request.type = WM_REQ_PRESENT;
   request.a = frame->frame_seq;
+  struct gfx_damage damage = {changed.x0, changed.y0, changed.x1, changed.y1};
+  memcpy(request.data, &damage, sizeof(damage));
   size_t written;
   UNUSED(fs_write_once(ctl.od, &request, sizeof(request), FS_OFFSET_CURSOR,
                        &written));

@@ -82,12 +82,6 @@
 #define XKB_MOD1 (1u << 3)
 #define XKB_MOD4 (1u << 6)
 
-// The pixels from (x0, y0) up to but not including (x1, y1). Empty when
-// x0 >= x1 or y0 >= y1.
-struct rect {
-  int32_t x0, y0, x1, y1;
-};
-
 struct surface {
   struct wl_resource *resource;
   // NULL until the client gives the surface that role. Their user data is
@@ -1355,8 +1349,10 @@ static void pointer_draw(const struct frame *f, struct rect clip) {
 static void composite(void) {
   struct frame f;
   output_begin(&f);
-  struct rect clip = rect_intersect(rect_union(damage, damage_previous),
-                                    rect_at(0, 0, f.width, f.height));
+  struct rect screen = rect_at(0, 0, f.width, f.height);
+  struct rect changed = rect_intersect(damage, screen);
+  struct rect clip =
+      rect_intersect(rect_union(damage, damage_previous), screen);
   damage_previous = damage;
   memset(&damage, 0, sizeof(damage));
   fill(&f, clip, 0, 0, f.width, f.height, BACKGROUND);
@@ -1379,7 +1375,7 @@ static void composite(void) {
   if (pointer_in_frame) {
     pointer_draw(&f, clip);
   }
-  output_end();
+  output_end(changed);
 }
 
 static bool spawn(char *path) {

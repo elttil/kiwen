@@ -238,7 +238,9 @@ void output_begin(struct frame *out) {
   out->stride = image->width;
 }
 
-void output_end(void) {
+// The whole image is put, not just what changed.
+void output_end(struct rect changed) {
+  (void)changed;
   image_show();
 }
 

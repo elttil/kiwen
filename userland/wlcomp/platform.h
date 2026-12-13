@@ -15,6 +15,12 @@
 #define LOG(fmt, ...) fprintf(stderr, "[wlcomp] " fmt, ##__VA_ARGS__)
 #endif
 
+// The pixels from (x0, y0) up to but not including (x1, y1). Empty when
+// x0 >= x1 or y0 >= y1.
+struct rect {
+  int32_t x0, y0, x1, y1;
+};
+
 // XRGB8888, `stride` pixels from one row to the next.
 struct frame {
   uint32_t *pixels;
@@ -95,9 +101,10 @@ bool output_draws_pointer(void);
 bool output_can_draw(void);
 
 // The frame to draw into, holding what was shown one or two output_end()s
-// ago. Valid until output_end(), which shows it.
+// ago. Valid until output_end(), which shows it. `changed` is where it
+// differs from the frame shown before it.
 void output_begin(struct frame *out);
-void output_end(void);
+void output_end(struct rect changed);
 
 // Makes `display` reachable by the programs this process starts afterwards.
 bool platform_listen(struct wl_display *display);
