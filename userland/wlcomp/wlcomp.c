@@ -105,9 +105,14 @@ struct surface {
   // NULL once the wl_surface was destroyed ahead of it.
   struct wl_resource *viewport;
 
-  // A copy of the committed buffer. NULL while no buffer is attached.
-  uint32_t *pixels;
+  // The committed buffer, read by composite() until a commit replaces it.
+  // NULL while none is committed.
+  struct wl_shm_buffer *shm;
   int32_t width, height;
+  // Its wl_buffer, which is sent the release. NULL once the client destroyed
+  // it; the pixels stay readable through `shm` until then.
+  struct wl_resource *buffer;
+  struct wl_listener buffer_destroy;
 
   struct wl_list link;
 };
@@ -361,9 +366,24 @@ static void surface_pending_buffer_destroyed(struct wl_listener *listener,
   s->pending_buffer = NULL;
 }
 
+static void surface_buffer_destroyed(struct wl_listener *listener, void *data) {
+  (void)data;
+  struct surface *s = wl_container_of(listener, s, buffer_destroy);
+  wl_list_remove(&s->buffer_destroy.link);
+  s->buffer = NULL;
+}
+
+// Gives the committed buffer back to the client.
 static void surface_unmap(struct surface *s) {
-  free(s->pixels);
-  s->pixels = NULL;
+  if (s->buffer) {
+    wl_list_remove(&s->buffer_destroy.link);
+    wl_buffer_send_release(s->buffer);
+    s->buffer = NULL;
+  }
+  if (s->shm) {
+    wl_shm_buffer_unref(s->shm);
+    s->shm = NULL;
+  }
   s->width = 0;
   s->height = 0;
 }
@@ -460,32 +480,22 @@ static void surface_set_region(struct wl_client *client,
   (void)region;
 }
 
-// The pixels are copied, so the client gets its buffer back at once.
-static bool surface_take_buffer(struct surface *s, struct wl_resource *buffer) {
+// The previous buffer is released: `buffer` is what composite() reads now.
+static void surface_hold_buffer(struct surface *s, struct wl_resource *buffer) {
+  // The same buffer committed again stays held, without a release.
+  if (buffer == s->buffer) {
+    return;
+  }
   // wl_shm is the only global that makes buffers.
   struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
   assert(shm);
-  int32_t width = wl_shm_buffer_get_width(shm);
-  int32_t height = wl_shm_buffer_get_height(shm);
-  int32_t stride = wl_shm_buffer_get_stride(shm);
-  uint32_t *pixels = malloc((size_t)width * (size_t)height * sizeof(uint32_t));
-  if (!pixels) {
-    wl_resource_post_no_memory(s->resource);
-    return false;
-  }
-  wl_shm_buffer_begin_access(shm);
-  const uint8_t *data = wl_shm_buffer_get_data(shm);
-  for (int32_t y = 0; y < height; y++) {
-    memcpy(pixels + (size_t)y * (size_t)width,
-           data + (size_t)y * (size_t)stride, (size_t)width * sizeof(uint32_t));
-  }
-  wl_shm_buffer_end_access(shm);
-  free(s->pixels);
-  s->pixels = pixels;
-  s->width = width;
-  s->height = height;
-  wl_buffer_send_release(buffer);
-  return true;
+  surface_unmap(s);
+  s->shm = wl_shm_buffer_ref(shm);
+  s->width = wl_shm_buffer_get_width(shm);
+  s->height = wl_shm_buffer_get_height(shm);
+  s->buffer = buffer;
+  s->buffer_destroy.notify = surface_buffer_destroyed;
+  wl_resource_add_destroy_listener(buffer, &s->buffer_destroy);
 }
 
 static void surface_commit(struct wl_client *client,
@@ -498,9 +508,7 @@ static void surface_commit(struct wl_client *client,
     if (buffer) {
       wl_list_remove(&s->pending_buffer_destroy.link);
       s->pending_buffer = NULL;
-      if (!surface_take_buffer(s, buffer)) {
-        return;
-      }
+      surface_hold_buffer(s, buffer);
     } else {
       surface_unmap(s);
     }
@@ -1204,11 +1212,14 @@ static void blit(const struct frame *f, const struct surface *s) {
   if (width <= 0) {
     return;
   }
+  size_t stride = (size_t)wl_shm_buffer_get_stride(s->shm);
+  wl_shm_buffer_begin_access(s->shm);
+  const uint8_t *data = wl_shm_buffer_get_data(s->shm);
   for (int32_t y = 0; y < height; y++) {
     memcpy(f->pixels + (size_t)(top + y) * (size_t)f->stride + left,
-           s->pixels + (size_t)y * (size_t)s->width,
-           (size_t)width * sizeof(uint32_t));
+           data + (size_t)y * stride, (size_t)width * sizeof(uint32_t));
   }
+  wl_shm_buffer_end_access(s->shm);
 }
 
 // The pointer as an arrow with its tip at the top left: X is the white
@@ -1279,7 +1290,7 @@ static void composite(void) {
     fill(&f, s->x, bottom, s->tile_width, BORDER, color);
     fill(&f, s->x, s->y, BORDER, s->tile_height, color);
     fill(&f, right, s->y, BORDER, s->tile_height, color);
-    if (s->pixels) {
+    if (s->shm) {
       blit(&f, s);
     }
   }
