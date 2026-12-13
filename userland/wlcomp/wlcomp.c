@@ -82,6 +82,12 @@
 #define XKB_MOD1 (1u << 3)
 #define XKB_MOD4 (1u << 6)
 
+// The pixels from (x0, y0) up to but not including (x1, y1). Empty when
+// x0 >= x1 or y0 >= y1.
+struct rect {
+  int32_t x0, y0, x1, y1;
+};
+
 struct surface {
   struct wl_resource *resource;
   // NULL until the client gives the surface that role. Their user data is
@@ -98,6 +104,8 @@ struct surface {
   bool pending_attach; // an attach since the last commit
   struct wl_resource *pending_buffer;
   struct wl_listener pending_buffer_destroy;
+  // Buffer coordinates, since the last commit.
+  struct rect pending_damage;
   // wl_callback resources: asked for since the last commit, and committed.
   struct wl_list pending_frames, frames;
 
@@ -123,7 +131,11 @@ static struct wl_display *display;
 static struct wl_list surfaces;
 static struct surface *focus; // the window that has the keyboard, or NULL
 static struct wl_event_source *frame_timer;
-static bool dirty = true;
+// The part of the screen composite() has to draw again.
+static struct rect damage;
+// What the last composite() drew. The frame output_begin() gives was drawn
+// two composites ago, so it lacks this as well.
+static struct rect damage_previous;
 static bool layout_dirty;   // the tiles have to be worked out again
 static int32_t nmaster = 1; // how many windows the master column holds
 // The master column's share of the width in percent, while both columns
@@ -166,6 +178,56 @@ static uint32_t time_ms(void) {
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   return (uint32_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
+static bool rect_empty(struct rect r) {
+  return r.x0 >= r.x1 || r.y0 >= r.y1;
+}
+
+// The smallest rectangle holding both.
+static struct rect rect_union(struct rect a, struct rect b) {
+  if (rect_empty(a)) {
+    return b;
+  }
+  if (rect_empty(b)) {
+    return a;
+  }
+  struct rect r;
+  r.x0 = a.x0 < b.x0 ? a.x0 : b.x0;
+  r.y0 = a.y0 < b.y0 ? a.y0 : b.y0;
+  r.x1 = a.x1 > b.x1 ? a.x1 : b.x1;
+  r.y1 = a.y1 > b.y1 ? a.y1 : b.y1;
+  return r;
+}
+
+static struct rect rect_intersect(struct rect a, struct rect b) {
+  struct rect r;
+  r.x0 = a.x0 > b.x0 ? a.x0 : b.x0;
+  r.y0 = a.y0 > b.y0 ? a.y0 : b.y0;
+  r.x1 = a.x1 < b.x1 ? a.x1 : b.x1;
+  r.y1 = a.y1 < b.y1 ? a.y1 : b.y1;
+  return r;
+}
+
+// Clients damage everything with sizes like INT32_MAX, so the far edge is
+// worked out in 64 bits and capped.
+static struct rect rect_at(int32_t x, int32_t y, int32_t width,
+                           int32_t height) {
+  int64_t x1 = (int64_t)x + width;
+  int64_t y1 = (int64_t)y + height;
+  struct rect r = {x, y, (int32_t)(x1 > INT32_MAX ? INT32_MAX : x1),
+                   (int32_t)(y1 > INT32_MAX ? INT32_MAX : y1)};
+  return r;
+}
+
+static void damage_add(struct rect r) {
+  damage = rect_union(damage, r);
+}
+
+static void damage_screen(void) {
+  int32_t width, height;
+  output_size(&width, &height);
+  damage_add(rect_at(0, 0, width, height));
 }
 
 static uint32_t xkb_modifiers(uint32_t held) {
@@ -254,7 +316,7 @@ static void focus_set(struct surface *s) {
     keyboard_send_enter(focus);
   }
   // The borders show which window has it.
-  dirty = true;
+  damage_screen();
 }
 
 // A client that bound wl_pointer version 5 or later takes the events up to a
@@ -419,7 +481,7 @@ static void surface_resource_destroy(struct wl_resource *resource) {
   wl_list_remove(&s->link);
   surface_unmap(s);
   free(s);
-  dirty = true;
+  damage_screen();
   layout_dirty = true;
 }
 
@@ -451,11 +513,9 @@ static void surface_damage(struct wl_client *client,
                            struct wl_resource *resource, int32_t x, int32_t y,
                            int32_t width, int32_t height) {
   (void)client;
-  (void)resource;
-  (void)x;
-  (void)y;
-  (void)width;
-  (void)height;
+  struct surface *s = wl_resource_get_user_data(resource);
+  s->pending_damage =
+      rect_union(s->pending_damage, rect_at(x, y, width, height));
 }
 
 static void surface_frame(struct wl_client *client,
@@ -498,12 +558,22 @@ static void surface_hold_buffer(struct surface *s, struct wl_resource *buffer) {
   wl_resource_add_destroy_listener(buffer, &s->buffer_destroy);
 }
 
+// The part of the screen inside the border of `s`, where its pixels go.
+static struct rect surface_inside(const struct surface *s) {
+  return rect_at(s->x + BORDER, s->y + BORDER, s->tile_width - 2 * BORDER,
+                 s->tile_height - 2 * BORDER);
+}
+
 static void surface_commit(struct wl_client *client,
                            struct wl_resource *resource) {
   (void)client;
   struct surface *s = wl_resource_get_user_data(resource);
+  struct rect changed = s->pending_damage;
+  memset(&s->pending_damage, 0, sizeof(s->pending_damage));
   if (s->pending_attach) {
     s->pending_attach = false;
+    int32_t width = s->width;
+    int32_t height = s->height;
     struct wl_resource *buffer = s->pending_buffer;
     if (buffer) {
       wl_list_remove(&s->pending_buffer_destroy.link);
@@ -512,7 +582,22 @@ static void surface_commit(struct wl_client *client,
     } else {
       surface_unmap(s);
     }
-    dirty = true;
+    // Where the old and new sizes differ, the background shows.
+    if (width != s->width || height != s->height) {
+      changed = rect_at(0, 0, INT32_MAX, INT32_MAX);
+    }
+  }
+  // Cut to the window in buffer coordinates, so moving it onto the screen
+  // cannot overflow.
+  struct rect inside = surface_inside(s);
+  changed = rect_intersect(
+      changed, rect_at(0, 0, inside.x1 - inside.x0, inside.y1 - inside.y0));
+  if (!rect_empty(changed)) {
+    changed.x0 += inside.x0;
+    changed.x1 += inside.x0;
+    changed.y0 += inside.y0;
+    changed.y1 += inside.y0;
+    damage_add(changed);
   }
   wl_list_insert_list(s->frames.prev, &s->pending_frames);
   wl_list_init(&s->pending_frames);
@@ -625,7 +710,7 @@ static void toplevel_resource_destroy(struct wl_resource *resource) {
   s->configured = false;
   s->tile_width = 0;
   s->tile_height = 0;
-  dirty = true;
+  damage_screen();
   layout_dirty = true;
 }
 
@@ -1173,51 +1258,43 @@ static void viewporter_bind(struct wl_client *client, void *data,
   wl_resource_set_implementation(resource, &viewporter_impl, NULL, NULL);
 }
 
-// A rectangle of one color, cut off at the frame's right and bottom edges.
-static void fill(const struct frame *f, int32_t x, int32_t y, int32_t width,
-                 int32_t height, uint32_t color) {
-  if (x + width > f->width) {
-    width = f->width - x;
+// The three below draw only inside `clip`, which lies inside the frame.
+
+// A rectangle of one color.
+static void fill(const struct frame *f, struct rect clip, int32_t x, int32_t y,
+                 int32_t width, int32_t height, uint32_t color) {
+  struct rect r = rect_intersect(rect_at(x, y, width, height), clip);
+  if (rect_empty(r)) {
+    return;
   }
-  if (y + height > f->height) {
-    height = f->height - y;
-  }
-  for (int32_t row = 0; row < height; row++) {
-    uint32_t *out = f->pixels + (size_t)(y + row) * (size_t)f->stride + x;
-    for (int32_t column = 0; column < width; column++) {
+  for (int32_t row = r.y0; row < r.y1; row++) {
+    uint32_t *out = f->pixels + (size_t)row * (size_t)f->stride;
+    for (int32_t column = r.x0; column < r.x1; column++) {
       out[column] = color;
     }
   }
 }
 
-// The window's pixels inside its border, cut off where the tile or the frame
-// ends.
-static void blit(const struct frame *f, const struct surface *s) {
-  int32_t left = s->x + BORDER;
-  int32_t top = s->y + BORDER;
-  int32_t width = s->tile_width - 2 * BORDER;
-  int32_t height = s->tile_height - 2 * BORDER;
-  if (width > s->width) {
-    width = s->width;
-  }
-  if (height > s->height) {
-    height = s->height;
-  }
-  if (left + width > f->width) {
-    width = f->width - left;
-  }
-  if (top + height > f->height) {
-    height = f->height - top;
-  }
-  if (width <= 0) {
+// The window's pixels inside its border, cut off where the tile ends.
+static void blit(const struct frame *f, struct rect clip,
+                 const struct surface *s) {
+  struct rect inside = surface_inside(s);
+  struct rect r =
+      rect_intersect(rect_intersect(inside, rect_at(inside.x0, inside.y0,
+                                                    s->width, s->height)),
+                     clip);
+  if (rect_empty(r)) {
     return;
   }
   size_t stride = (size_t)wl_shm_buffer_get_stride(s->shm);
+  size_t width = (size_t)(r.x1 - r.x0) * sizeof(uint32_t);
   wl_shm_buffer_begin_access(s->shm);
   const uint8_t *data = wl_shm_buffer_get_data(s->shm);
-  for (int32_t y = 0; y < height; y++) {
-    memcpy(f->pixels + (size_t)(top + y) * (size_t)f->stride + left,
-           data + (size_t)y * stride, (size_t)width * sizeof(uint32_t));
+  data += (size_t)(r.y0 - inside.y0) * stride +
+          (size_t)(r.x0 - inside.x0) * sizeof(uint32_t);
+  for (int32_t y = r.y0; y < r.y1; y++) {
+    memcpy(f->pixels + (size_t)y * (size_t)f->stride + r.x0, data, width);
+    data += stride;
   }
   wl_shm_buffer_end_access(s->shm);
 }
@@ -1247,20 +1324,21 @@ static const char *const pointer_rows[] = {
     "       XX",
 };
 // clang-format on
+// The longest row above.
+#define POINTER_WIDTH 12
+#define POINTER_HEIGHT ((int32_t)(sizeof(pointer_rows) / sizeof(*pointer_rows)))
 
-// Cut off at the frame's right and bottom edges.
-static void pointer_draw(const struct frame *f) {
-  for (size_t row = 0; row < sizeof(pointer_rows) / sizeof(*pointer_rows);
-       row++) {
-    int32_t y = pointer_y + (int32_t)row;
-    if (y >= f->height) {
-      break;
+static void pointer_draw(const struct frame *f, struct rect clip) {
+  for (int32_t row = 0; row < POINTER_HEIGHT; row++) {
+    int32_t y = pointer_y + row;
+    if (y < clip.y0 || y >= clip.y1) {
+      continue;
     }
     uint32_t *out = f->pixels + (size_t)y * (size_t)f->stride;
     for (int32_t column = 0; '\0' != pointer_rows[row][column]; column++) {
       int32_t x = pointer_x + column;
-      if (x >= f->width) {
-        break;
+      if (x < clip.x0 || x >= clip.x1) {
+        continue;
       }
       switch (pointer_rows[row][column]) {
       case 'X':
@@ -1277,7 +1355,11 @@ static void pointer_draw(const struct frame *f) {
 static void composite(void) {
   struct frame f;
   output_begin(&f);
-  fill(&f, 0, 0, f.width, f.height, BACKGROUND);
+  struct rect clip = rect_intersect(rect_union(damage, damage_previous),
+                                    rect_at(0, 0, f.width, f.height));
+  damage_previous = damage;
+  memset(&damage, 0, sizeof(damage));
+  fill(&f, clip, 0, 0, f.width, f.height, BACKGROUND);
   struct surface *s;
   wl_list_for_each(s, &surfaces, link) {
     if (!s->configured) {
@@ -1286,16 +1368,16 @@ static void composite(void) {
     uint32_t color = s == focus ? BORDER_FOCUS : BORDER_NORMAL;
     int32_t right = s->x + s->tile_width - BORDER;
     int32_t bottom = s->y + s->tile_height - BORDER;
-    fill(&f, s->x, s->y, s->tile_width, BORDER, color);
-    fill(&f, s->x, bottom, s->tile_width, BORDER, color);
-    fill(&f, s->x, s->y, BORDER, s->tile_height, color);
-    fill(&f, right, s->y, BORDER, s->tile_height, color);
+    fill(&f, clip, s->x, s->y, s->tile_width, BORDER, color);
+    fill(&f, clip, s->x, bottom, s->tile_width, BORDER, color);
+    fill(&f, clip, s->x, s->y, BORDER, s->tile_height, color);
+    fill(&f, clip, right, s->y, BORDER, s->tile_height, color);
     if (s->shm) {
-      blit(&f, s);
+      blit(&f, clip, s);
     }
   }
   if (pointer_in_frame) {
-    pointer_draw(&f);
+    pointer_draw(&f, clip);
   }
   output_end();
 }
@@ -1497,6 +1579,9 @@ static void pointer_update(const struct output_pointer *to) {
   };
   bool moved = to->x != pointer_x || to->y != pointer_y;
   if (moved) {
+    if (pointer_in_frame) {
+      damage_add(rect_at(pointer_x, pointer_y, POINTER_WIDTH, POINTER_HEIGHT));
+    }
     pointer_x = to->x;
     pointer_y = to->y;
     pointer_refocus(true);
@@ -1505,7 +1590,7 @@ static void pointer_update(const struct output_pointer *to) {
     }
     pointer_in_frame = !output_draws_pointer();
     if (pointer_in_frame) {
-      dirty = true;
+      damage_add(rect_at(pointer_x, pointer_y, POINTER_WIDTH, POINTER_HEIGHT));
     }
   }
   uint32_t changed = to->buttons ^ pointer_buttons;
@@ -1587,7 +1672,7 @@ static void arrange(void) {
     }
     i++;
   }
-  dirty = true;
+  damage_screen();
 }
 
 static int frame_tick(void *data) {
@@ -1602,7 +1687,7 @@ static int frame_tick(void *data) {
     return 0;
   }
   if (events.resized) {
-    dirty = true;
+    damage_screen();
     layout_dirty = true;
     struct wl_resource *output;
     wl_resource_for_each(output, &outputs) {
@@ -1667,10 +1752,9 @@ static int frame_tick(void *data) {
   }
   // The window under the pointer may have moved away or gone.
   pointer_refocus(false);
-  if (dirty) {
+  if (!rect_empty(damage)) {
     if (output_can_draw()) {
       composite();
-      dirty = false;
     }
   }
 
@@ -1730,6 +1814,7 @@ int main(int argc, char **argv) {
   if (!output_open()) {
     return 1;
   }
+  damage_screen();
   // After output_open(): a client that binds it is sent the output's size.
   if (!wl_global_create(display, &wl_output_interface, WL_OUTPUT_VERSION, NULL,
                         output_bind)) {

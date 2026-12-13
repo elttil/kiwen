@@ -94,7 +94,8 @@ bool output_draws_pointer(void);
 // False while the host is still reading the frame output_begin() would give.
 bool output_can_draw(void);
 
-// The frame to draw, in full. Valid until output_end(), which shows it.
+// The frame to draw into, holding what was shown one or two output_end()s
+// ago. Valid until output_end(), which shows it.
 void output_begin(struct frame *out);
 void output_end(void);
 
