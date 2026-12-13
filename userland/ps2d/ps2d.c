@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/gfxproto.h>
+#include <sys/inputproto.h>
 #include <sys/io_port.h>
 #include <unistd.h>
 
@@ -33,77 +33,45 @@ static err_t port_out(int port, u8 value) {
   return sa_io_port_write(port, value);
 }
 
-static bool is_shift_down = false;
-static bool is_alt_down = false;
-static bool is_ctrl_down = false;
-
-// 0 is "no character": consumers type ev.c as is, so the modifiers (0x1D,
-// 0x2A, 0x36, 0x38) must stay 0.
-static const u8 ascii_table[] = {
-    0, '\x1B', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 8,
-    '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n', 0,
-    'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z',
-    'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0, 0, 0, ' ',
-};
-
-// As long as ascii_table: keyboard_to_ascii() bounds both by its size.
-static const u8 capital_ascii_table[] = {
-    0, '\x1B', '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', 8,
-    '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n', 0,
-    'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '\"', '~', 0, '|', 'Z',
-    'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0, 0, 0, ' ',
-};
-
-static u8 keyboard_to_ascii(u16 key, bool capital) {
-  if ((key & 0xFF) >= sizeof(ascii_table)) {
-    return 0;
+// The Linux input event code of the key with this set-1 scancode. 0 for a
+// code that names no key.
+static u16 key_code(u8 code, bool extended) {
+  // Linux numbered its codes after set 1.
+  if (!extended) {
+    return code;
   }
-  return capital ? capital_ascii_table[key & 0xFF] : ascii_table[key & 0xFF];
-}
-
-// Set-1 make codes of the keys that produce no character.
-static u8 named_key(u8 code, bool extended) {
-  if (extended) {
-    switch (code) {
-    case 0x48: return KEY_UP;
-    case 0x50: return KEY_DOWN;
-    case 0x4B: return KEY_LEFT;
-    case 0x4D: return KEY_RIGHT;
-    case 0x47: return KEY_HOME;
-    case 0x4F: return KEY_END;
-    case 0x49: return KEY_PAGE_UP;
-    case 0x51: return KEY_PAGE_DOWN;
-    case 0x52: return KEY_INSERT;
-    case 0x53: return KEY_DELETE;
-    default: return KEY_NONE;
-    }
-  }
-  if (code >= 0x3B && code <= 0x44) {
-    return (u8)(KEY_F1 + (code - 0x3B)); // F1..F10
-  }
-  if (0x57 == code) {
-    return KEY_F1 + 10; // F11
-  }
-  if (0x58 == code) {
-    return KEY_F1 + 11; // F12
-  }
-  return KEY_NONE;
-}
-
-// Keypad Enter and '/' arrive behind 0xE0 with the main keys' codes.
-static char extended_ascii(u8 code) {
+  // 0xE0 prefixes the post-XT keys, whose codes collide with older ones: E0
+  // 48 is the up arrow, a bare 48 is keypad 8.
   switch (code) {
-  case 0x1C: return '\n';
-  case 0x35: return '/';
+  case 0x1C: return 96;  // keypad Enter
+  case 0x1D: return 97;  // right ctrl
+  case 0x35: return 98;  // keypad /
+  case 0x37: return 99;  // print screen
+  case 0x38: return 100; // right alt
+  case 0x47: return 102; // home
+  case 0x48: return 103; // up
+  case 0x49: return 104; // page up
+  case 0x4B: return 105; // left
+  case 0x4D: return 106; // right
+  case 0x4F: return 107; // end
+  case 0x50: return 108; // down
+  case 0x51: return 109; // page down
+  case 0x52: return 110; // insert
+  case 0x53: return 111; // delete
+  case 0x5B: return 125; // left super
+  case 0x5C: return 126; // right super
+  case 0x5D: return 127; // menu
+  // Among the rest: E0 2A and E0 36, shifts the keyboard makes up around
+  // some of the keys above.
   default: return 0;
   }
 }
 
 #define KEY_EVENT_MAX 128
-static struct key_event key_events[KEY_EVENT_MAX];
+static struct input_key key_events[KEY_EVENT_MAX];
 static size_t key_head = 0, key_count = 0;
 
-static void key_push(struct key_event ev) {
+static void key_push(struct input_key ev) {
   if (key_count == KEY_EVENT_MAX) {
     key_head = (key_head + 1) % KEY_EVENT_MAX;
     key_count--;
@@ -112,7 +80,7 @@ static void key_push(struct key_event ev) {
   key_count++;
 }
 
-static bool key_pop(struct key_event *out) {
+static bool key_pop(struct input_key *out) {
   if (0 == key_count) {
     return false;
   }
@@ -122,8 +90,9 @@ static bool key_pop(struct key_event *out) {
   return true;
 }
 
-// 0xE0 prefixes the post-XT keys, whose codes collide with the keypad's:
-// E0 48 is the up arrow, a bare 48 is keypad 8.
+// The keys held now, by key_code(): a make code for one of them is the
+// keyboard repeating it.
+static bool key_down[128];
 static bool extended_pending = false;
 
 static void handle_keyboard_byte(u8 c) {
@@ -134,80 +103,41 @@ static void handle_keyboard_byte(u8 c) {
   bool extended = extended_pending;
   extended_pending = false;
 
-  bool key_set = true;
-  switch (c & 0xFF) {
-  case 0x2A:
-  case 0x36:
-  case 0x38:
-  case 0x1D:
-    key_set = false;
-    break;
+  u16 code = key_code(c & 0x7F, extended);
+  if (0 == code) {
+    return;
   }
-
-  u8 released;
+  struct input_key ev = {.code = code};
+  // Bit 7 set is the break code: the key went up.
   if (c & 0x80) {
-    switch ((c & ~0x80) & 0xFF) {
-    case 0x2A:
-    case 0x36:
-      is_shift_down = false;
-      break;
-    case 0x38:
-      is_alt_down = false;
-      break;
-    case 0x1D:
-      is_ctrl_down = false;
-      break;
-    }
-    released = 1;
+    ev.value = INPUT_KEY_RELEASED;
+    key_down[code] = false;
+  } else if (key_down[code]) {
+    ev.value = INPUT_KEY_REPEATED;
   } else {
-    switch (c & 0xFF) {
-    case 0x2A:
-    case 0x36:
-      is_shift_down = true;
-      break;
-    case 0x38:
-      is_alt_down = true;
-      break;
-    case 0x1D:
-      is_ctrl_down = true;
-      break;
-    }
-    released = 0;
+    ev.value = INPUT_KEY_PRESSED;
+    key_down[code] = true;
   }
-
-  struct key_event ev;
-  // An extended code must not reach keyboard_to_ascii(): it would return
-  // the keypad key that shares the code.
-  u8 code = (c & ~0x80) & 0xFF;
-  ev.key = named_key(code, extended);
-  if (KEY_NONE != ev.key) {
-    ev.c = 0;
-  } else if (extended) {
-    ev.c = extended_ascii(code);
-  } else {
-    ev.c = key_set ? (char)keyboard_to_ascii(code, is_shift_down) : 0;
-  }
-  ev.release = released;
-  ev.mode = (u8)((is_shift_down << 0) | (is_alt_down << 1) |
-                (is_ctrl_down << 2) | (key_set << 3));
   key_push(ev);
 }
 
 static u8 mouse_cycle = 0;
 static u8 mouse_bytes[3];
-static int mouse_x = 0, mouse_y = 0;
-static struct mouse_event previous_mouse_event = {0};
+static u8 mouse_buttons;
 
 #define MOUSE_EVENT_MAX 32
-static struct mouse_event mouse_events[MOUSE_EVENT_MAX];
+static struct input_mouse mouse_events[MOUSE_EVENT_MAX];
 static size_t mouse_head = 0, mouse_count = 0;
 static bool mouse_tail_is_motion = false;
 
-// Only into a tail that is motion itself: merging into a press or release
-// would move where it happened.
-static void mouse_push(struct mouse_event ev, bool is_motion) {
+// Movement adds to the newest event while that is movement itself: added to
+// a press or release it would move where that happened.
+static void mouse_push(struct input_mouse ev, bool is_motion) {
   if (is_motion && mouse_tail_is_motion && mouse_count > 0) {
-    mouse_events[(mouse_head + mouse_count - 1) % MOUSE_EVENT_MAX] = ev;
+    struct input_mouse *tail =
+        &mouse_events[(mouse_head + mouse_count - 1) % MOUSE_EVENT_MAX];
+    tail->dx += ev.dx;
+    tail->dy += ev.dy;
     return;
   }
   mouse_tail_is_motion = is_motion;
@@ -219,7 +149,7 @@ static void mouse_push(struct mouse_event ev, bool is_motion) {
   mouse_count++;
 }
 
-static bool mouse_pop(struct mouse_event *out) {
+static bool mouse_pop(struct input_mouse *out) {
   if (0 == mouse_count) {
     return false;
   }
@@ -253,23 +183,14 @@ static void handle_mouse_byte(u8 b) {
     if (mouse_bytes[0] & (1 << 5)) {
       dy |= 0xFF00;
     }
-    mouse_x += dx;
-    mouse_y -= dy;
-    if (mouse_x < 0) {
-      mouse_x = 0;
-    }
-    if (mouse_y < 0) {
-      mouse_y = 0;
-    }
-
-    struct mouse_event e;
+    // The packet's y grows upwards.
+    struct input_mouse e = {.dx = dx, .dy = -dy};
+    // Bits 0 to 2 are left, right and middle, as INPUT_MOUSE_* are.
     e.buttons = mouse_bytes[0] & 0x7;
-    e.x = mouse_x;
-    e.y = mouse_y;
-    if (e.buttons != previous_mouse_event.buttons ||
-        e.x != previous_mouse_event.x || e.y != previous_mouse_event.y) {
-      mouse_push(e, e.buttons == previous_mouse_event.buttons);
-      previous_mouse_event = e;
+    bool is_motion = e.buttons == mouse_buttons;
+    if (!is_motion || 0 != dx || 0 != dy) {
+      mouse_push(e, is_motion);
+      mouse_buttons = e.buttons;
     }
     mouse_cycle = 0;
     break;
@@ -466,13 +387,13 @@ static struct fs_server_request **parked_slot(int connection) {
 static size_t take_events(int connection, void *buf, size_t count) {
   size_t n = 0;
   if (connection == keyboard_conn) {
-    struct key_event ev;
+    struct input_key ev;
     while (n + sizeof(ev) <= count && key_pop(&ev)) {
       memcpy((u8 *)buf + n, &ev, sizeof(ev));
       n += sizeof(ev);
     }
   } else {
-    struct mouse_event ev;
+    struct input_mouse ev;
     while (n + sizeof(ev) <= count && mouse_pop(&ev)) {
       memcpy((u8 *)buf + n, &ev, sizeof(ev));
       n += sizeof(ev);
@@ -511,8 +432,8 @@ static err_t ps2d_read(struct fs_server_request *r) {
     return ERROR_INVALID_ARGUMENT;
   }
   size_t event_size = r->connection == keyboard_conn
-                          ? sizeof(struct key_event)
-                          : sizeof(struct mouse_event);
+                          ? sizeof(struct input_key)
+                          : sizeof(struct input_mouse);
   r->length = take_into(r);
   if (0 != r->length || r->count < event_size) {
     return ERROR_SUCCESS;
