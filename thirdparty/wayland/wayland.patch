@@ -1,0 +1,1674 @@
+diff --git a/cursor/os-compatibility.c b/cursor/os-compatibility.c
+index 2b54bae..758bf53 100644
+--- a/cursor/os-compatibility.c
++++ b/cursor/os-compatibility.c
+@@ -119,6 +119,41 @@ create_tmpfile_cloexec(char *tmpname)
+  * make sure SIGBUS can't happen.  It also avoids requiring
+  * XDG_RUNTIME_DIR.
+  */
++#ifdef __salsola__
++#include <sys/shm.h>
++
++/* Shared memory on Salsola has a fixed length, but creating it backs no
++ * page, so every file is created this long and a resize within it costs
++ * nothing. */
++#define SALSOLA_ANONYMOUS_FILE_BYTES (64 << 20)
++
++int
++os_create_anonymous_file(off_t size)
++{
++	int od;
++
++	if (size > SALSOLA_ANONYMOUS_FILE_BYTES) {
++		errno = ENOMEM;
++		return -1;
++	}
++	if (sa_shm_create(SALSOLA_ANONYMOUS_FILE_BYTES, &od) != ERROR_SUCCESS) {
++		errno = ENOMEM;
++		return -1;
++	}
++	return od;
++}
++
++int
++os_resize_anonymous_file(int fd, off_t size)
++{
++	(void)fd;
++	if (size > SALSOLA_ANONYMOUS_FILE_BYTES) {
++		errno = ENOMEM;
++		return -1;
++	}
++	return 0;
++}
++#else
+ int
+ os_create_anonymous_file(off_t size)
+ {
+@@ -220,3 +255,4 @@ os_resize_anonymous_file(int fd, off_t size)
+ 
+ 	return 0;
+ }
++#endif /* __salsola__ */
+diff --git a/meson.build b/meson.build
+index 6f10034..3a3fa6b 100644
+--- a/meson.build
++++ b/meson.build
+@@ -86,10 +86,15 @@ if get_option('libraries')
+ 	ffi_dep = dependency('libffi')
+ 
+ 	decls = [
+-		{ 'header': 'sys/signalfd.h', 'symbol': 'SFD_CLOEXEC' },
+-		{ 'header': 'sys/timerfd.h', 'symbol': 'TFD_CLOEXEC' },
+ 		{ 'header': 'time.h', 'symbol': 'CLOCK_MONOTONIC' },
+ 	]
++	# Salsola's event loop is event-loop-salsola.c, on kpoll.
++	if host_machine.system() != 'salsola'
++		decls += [
++			{ 'header': 'sys/signalfd.h', 'symbol': 'SFD_CLOEXEC' },
++			{ 'header': 'sys/timerfd.h', 'symbol': 'TFD_CLOEXEC' },
++		]
++	endif
+ 
+ 	foreach d: decls
+ 		if not cc.has_header_symbol(d['header'], d['symbol'], dependencies: epoll_dep, args: cc_args)
+@@ -121,7 +126,10 @@ subdir('src')
+ 
+ if get_option('libraries')
+ 	subdir('cursor')
+-	subdir('egl')
++	# No EGL on Salsola.
++	if host_machine.system() != 'salsola'
++		subdir('egl')
++	endif
+ endif
+ if get_option('tests')
+ 	subdir('tests')
+diff --git a/src/connection.c b/src/connection.c
+index c421bff..33c2204 100644
+--- a/src/connection.c
++++ b/src/connection.c
+@@ -34,7 +34,12 @@
+ #include <string.h>
+ #include <stdio.h>
+ #include <errno.h>
++#ifdef __salsola__
++#include <error.h>
++#include <syscalls.h>
++#else
+ #include <sys/uio.h>
++#endif
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <sys/types.h>
+@@ -71,6 +76,19 @@ struct wl_connection {
+ 	struct wl_ring_buffer fds_in, fds_out;
+ 	int fd;
+ 	int want_flush;
++#ifdef __salsola__
++	/* fd is the reader of the channel from the peer, this the writer of
++	 * the channel to it. */
++	int writer;
++	/* For sa_ipc_send(): zero fails a flush with EAGAIN, as a socket
++	 * would. */
++	uint64_t send_timeout;
++	/* One uint32_t for each message in out: how many of fds_out it
++	 * takes. An ipc message is one Wayland message with its fds. */
++	struct wl_ring_buffer fd_counts_out;
++	/* The fds put in fds_out for the message not yet in out. */
++	uint32_t message_fds;
++#endif
+ };
+ 
+ static inline size_t
+@@ -115,6 +133,7 @@ ring_buffer_put(struct wl_ring_buffer *b, const void *data, size_t count)
+ 	return 0;
+ }
+ 
++#ifndef __salsola__
+ static void
+ ring_buffer_put_iov(struct wl_ring_buffer *b, struct iovec *iov, int *count)
+ {
+@@ -162,6 +181,7 @@ ring_buffer_get_iov(struct wl_ring_buffer *b, struct iovec *iov, int *count)
+ 		*count = 2;
+ 	}
+ }
++#endif /* !__salsola__ */
+ 
+ static void
+ ring_buffer_copy(struct wl_ring_buffer *b, void *data, size_t count)
+@@ -187,11 +207,13 @@ ring_buffer_size(struct wl_ring_buffer *b)
+ 	return b->head - b->tail;
+ }
+ 
++#ifndef __salsola__
+ static char *
+ ring_buffer_tail(const struct wl_ring_buffer *b)
+ {
+ 	return b->data + ring_buffer_mask(b, b->tail);
+ }
++#endif
+ 
+ static uint32_t
+ get_max_size_bits_for_size(size_t buffer_size)
+@@ -241,6 +263,16 @@ ring_buffer_get_bits_for_size(struct wl_ring_buffer *b, size_t net_size)
+ 	return max_size_bits;
+ }
+ 
++#ifdef __salsola__
++static bool
++ring_buffer_has_room(struct wl_ring_buffer *b, size_t count)
++{
++	size_t net_size = ring_buffer_size(b) + count;
++	size_t size_bits = ring_buffer_get_bits_for_size(b, net_size);
++
++	return net_size <= size_pot(size_bits);
++}
++#else
+ static bool
+ ring_buffer_is_max_size_reached(struct wl_ring_buffer *b)
+ {
+@@ -249,6 +281,7 @@ ring_buffer_is_max_size_reached(struct wl_ring_buffer *b)
+ 
+ 	return net_size >= size_pot(size_bits);
+ }
++#endif
+ 
+ static int
+ ring_buffer_ensure_space(struct wl_ring_buffer *b, size_t count)
+@@ -314,8 +347,33 @@ wl_connection_set_max_buffer_size(struct wl_connection *connection,
+ 
+ 	connection->out.max_size_bits = max_size_bits;
+ 	ring_buffer_ensure_space(&connection->out, 0);
++
++#ifdef __salsola__
++	connection->fd_counts_out.max_size_bits = max_size_bits;
++	ring_buffer_ensure_space(&connection->fd_counts_out, 0);
++#endif
+ }
+ 
++#ifdef __salsola__
++struct wl_connection *
++wl_connection_create(int reader, int writer, uint64_t send_timeout,
++		     size_t max_buffer_size)
++{
++	struct wl_connection *connection;
++
++	connection = zalloc(sizeof *connection);
++	if (connection == NULL)
++		return NULL;
++
++	wl_connection_set_max_buffer_size(connection, max_buffer_size);
++
++	connection->fd = reader;
++	connection->writer = writer;
++	connection->send_timeout = send_timeout;
++
++	return connection;
++}
++#else
+ struct wl_connection *
+ wl_connection_create(int fd, size_t max_buffer_size)
+ {
+@@ -331,6 +389,7 @@ wl_connection_create(int fd, size_t max_buffer_size)
+ 
+ 	return connection;
+ }
++#endif
+ 
+ static void
+ close_fds(struct wl_ring_buffer *buffer, int max)
+@@ -371,6 +430,11 @@ wl_connection_destroy(struct wl_connection *connection)
+ 	free(connection->fds_in.data);
+ 	free(connection->in.data);
+ 
++#ifdef __salsola__
++	free(connection->fd_counts_out.data);
++	close(connection->writer);
++#endif
++
+ 	free(connection);
+ 
+ 	return fd;
+@@ -388,6 +452,123 @@ wl_connection_consume(struct wl_connection *connection, size_t size)
+ 	connection->in.tail += size;
+ }
+ 
++#ifdef __salsola__
++int
++wl_connection_flush(struct wl_connection *connection)
++{
++	uint32_t message[WL_MAX_MESSAGE_SIZE / sizeof(uint32_t)];
++	int32_t fds[IPC_MAX_ODS];
++	uint32_t header[2], size, fd_count;
++	size_t tail;
++	err_t e;
++
++	if (!connection->want_flush)
++		return 0;
++
++	tail = connection->out.tail;
++	while (ring_buffer_size(&connection->out) > 0) {
++		ring_buffer_copy(&connection->out, header, sizeof header);
++		size = header[1] >> 16;
++		ring_buffer_copy(&connection->fd_counts_out, &fd_count,
++				 sizeof fd_count);
++		if (size > sizeof message || fd_count > IPC_MAX_ODS) {
++			errno = E2BIG;
++			return -1;
++		}
++		ring_buffer_copy(&connection->out, message, size);
++		ring_buffer_copy(&connection->fds_out, fds,
++				 fd_count * sizeof fds[0]);
++
++		e = sa_ipc_send(connection->writer, message, size, fds,
++				fd_count, NULL, connection->send_timeout);
++		if (e != ERROR_SUCCESS) {
++			errno = error_to_errno(e);
++			return -1;
++		}
++
++		/* The receiver has its own; a count of 0 would close all. */
++		if (fd_count > 0)
++			close_fds(&connection->fds_out, fd_count);
++		connection->fd_counts_out.tail += sizeof fd_count;
++		connection->out.tail += size;
++	}
++
++	connection->want_flush = 0;
++
++	return connection->out.head - tail;
++}
++
++uint32_t
++wl_connection_pending_input(struct wl_connection *connection)
++{
++	return ring_buffer_size(&connection->in);
++}
++
++int
++wl_connection_read(struct wl_connection *connection)
++{
++	uint32_t message[WL_MAX_MESSAGE_SIZE / sizeof(uint32_t)];
++	int fds[IPC_MAX_ODS];
++	uint64_t length, fd_count, i;
++	err_t e;
++
++	while (1) {
++		int data_size = ring_buffer_size(&connection->in);
++
++		/* A message cannot be left half read, so stop while the
++		 * largest still fits. */
++		if (!ring_buffer_has_room(&connection->in, sizeof message))
++			return data_size;
++
++		if (ring_buffer_ensure_space(&connection->in,
++					     sizeof message) < 0)
++			return -1;
++
++		e = sa_ipc_recv(connection->fd, message, sizeof message,
++				&length, fds, IPC_MAX_ODS, &fd_count, 0);
++		if (e == ERROR_IPC_CHANNEL_CLOSED) {
++			/* EOF, return previously read data first */
++			return data_size;
++		}
++		if (e == ERROR_READ_WOULD_BLOCK) {
++			if (data_size > 0) {
++				/* nothing new read, return previously read data */
++				return data_size;
++			}
++			errno = EAGAIN;
++			return -1;
++		}
++		if (e != ERROR_SUCCESS) {
++			errno = error_to_errno(e);
++			return -1;
++		}
++
++		if (length < 2 * sizeof message[0] ||
++		    message[1] >> 16 != length) {
++			wl_log("an ipc message of %llu bytes is not one "
++			       "Wayland message\n",
++			       (unsigned long long) length);
++			for (i = 0; i < fd_count; i++)
++				close(fds[i]);
++			errno = EPROTO;
++			return -1;
++		}
++
++		if (ring_buffer_ensure_space(&connection->fds_in,
++					     fd_count * sizeof fds[0]) < 0) {
++			for (i = 0; i < fd_count; i++)
++				close(fds[i]);
++			errno = EOVERFLOW;
++			return -1;
++		}
++		for (i = 0; i < fd_count; i++)
++			fds[i] = wl_os_cloexec_or_close(fds[i]);
++		ring_buffer_put(&connection->fds_in, fds,
++				fd_count * sizeof fds[0]);
++		ring_buffer_put(&connection->in, message, length);
++	}
++}
++#else
+ static void
+ build_cmsg(struct wl_ring_buffer *buffer, char *data, size_t *clen)
+ {
+@@ -565,6 +746,7 @@ wl_connection_read(struct wl_connection *connection)
+ 		connection->in.head += len;
+ 	}
+ }
++#endif /* __salsola__ */
+ 
+ int
+ wl_connection_write(struct wl_connection *connection,
+@@ -599,6 +781,17 @@ wl_connection_queue(struct wl_connection *connection,
+ 	if (ring_buffer_ensure_space(&connection->out, count) < 0)
+ 		return -1;
+ 
++#ifdef __salsola__
++	/* Every call queues one whole message. */
++	uint32_t fd_count = connection->message_fds;
++
++	if (ring_buffer_ensure_space(&connection->fd_counts_out,
++				     sizeof fd_count) < 0)
++		return -1;
++	ring_buffer_put(&connection->fd_counts_out, &fd_count, sizeof fd_count);
++	connection->message_fds = 0;
++#endif
++
+ 	return ring_buffer_put(&connection->out, data, count);
+ }
+ 
+@@ -633,6 +826,10 @@ wl_connection_put_fd(struct wl_connection *connection, int32_t fd)
+ 	if (ring_buffer_ensure_space(&connection->fds_out, sizeof fd) < 0)
+ 		return -1;
+ 
++#ifdef __salsola__
++	connection->message_fds++;
++#endif
++
+ 	return ring_buffer_put(&connection->fds_out, &fd, sizeof fd);
+ }
+ 
+diff --git a/src/event-loop-salsola.c b/src/event-loop-salsola.c
+new file mode 100644
+index 0000000..599b652
+--- /dev/null
++++ b/src/event-loop-salsola.c
+@@ -0,0 +1,546 @@
++/*
++ * Copyright © 2008 Kristian Høgsberg
++ * Copyright © 2026 Anton Kling
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining
++ * a copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sublicense, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the
++ * next paragraph) shall be included in all copies or substantial
++ * portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++ * NONINFRINGEMENT.  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
++ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
++ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
++ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++ * SOFTWARE.
++ */
++
++/* event-loop.c for Salsola: kpoll where that has epoll, and the kpoll
++ * timeout where that has a timerfd. There is no wl_event_loop_add_signal(). */
++
++#include <errno.h>
++#include <error.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/kpoll.h>
++#include <time.h>
++#include <unistd.h>
++#include "timespec-util.h"
++#include "wayland-util.h"
++#include "wayland-os.h"
++#include "wayland-private.h"
++#include "wayland-server-core.h"
++#include "wayland-server-private.h"
++
++enum source_type {
++	SOURCE_FD,
++	SOURCE_TIMER,
++	SOURCE_IDLE,
++};
++
++struct wl_event_source {
++	enum source_type type;
++	struct wl_event_loop *loop;
++	/* In the loop's check, idle or destroy list, or its own head. */
++	struct wl_list link;
++	void *data;
++	/* Freed after the dispatch that removed it: an event already
++	 * returned by kpoll may still name it. */
++	bool removed;
++
++	/* SOURCE_FD */
++	wl_event_loop_fd_func_t fd_func;
++	int fd;
++	uint32_t mask;
++	/* -1, or the od WL_EVENT_WRITABLE is about. */
++	int writer;
++	bool writer_watched;
++
++	/* SOURCE_TIMER */
++	wl_event_loop_timer_func_t timer_func;
++	/* In the loop's timer_list until freed. */
++	struct wl_list timer_link;
++	bool armed;
++	struct timespec deadline;
++
++	/* SOURCE_IDLE */
++	wl_event_loop_idle_func_t idle_func;
++};
++
++struct wl_event_loop {
++	int kpoll;
++	struct wl_list check_list;
++	struct wl_list idle_list;
++	struct wl_list destroy_list;
++	struct wl_list timer_list;
++
++	struct wl_priv_signal destroy_signal;
++};
++
++static struct wl_event_source *
++source_create(struct wl_event_loop *loop, enum source_type type, void *data)
++{
++	struct wl_event_source *source;
++
++	source = zalloc(sizeof *source);
++	if (source == NULL)
++		return NULL;
++
++	source->type = type;
++	source->loop = loop;
++	source->data = data;
++	source->fd = -1;
++	source->writer = -1;
++	wl_list_init(&source->link);
++
++	return source;
++}
++
++/* Every registration of a source carries the source as its identifier. */
++static int
++source_watch(struct wl_event_source *source, int od, uint8_t flags,
++	     uint8_t mod)
++{
++	struct kevent ev;
++	err_t e;
++
++	memset(&ev, 0, sizeof ev);
++	ev.od = od;
++	ev.mod = mod;
++	ev.flags = flags;
++	ev.identifier = (uintptr_t) source;
++
++	e = kpoll(source->loop->kpoll, &ev, 1, NULL, 0);
++	if (e != ERROR_SUCCESS) {
++		errno = KEVENT_KERNEL_RETURN_OOM == ev.mod ? ENOMEM : EBADF;
++		return -1;
++	}
++
++	return 0;
++}
++
++static uint8_t
++fd_flags_for_mask(const struct wl_event_source *source, uint32_t mask)
++{
++	uint8_t flags = 0;
++
++	if (mask & WL_EVENT_READABLE)
++		flags |= KEVENT_CAN_READ;
++	if ((mask & WL_EVENT_WRITABLE) && source->writer == -1)
++		flags |= KEVENT_CAN_WRITE;
++
++	return flags;
++}
++
++static int
++source_watch_writer(struct wl_event_source *source, uint32_t mask)
++{
++	bool watch = (mask & WL_EVENT_WRITABLE) && source->writer != -1;
++
++	if (watch == source->writer_watched)
++		return 0;
++
++	if (source_watch(source, source->writer, KEVENT_CAN_WRITE,
++			 watch ? KEVENT_ADD_OD : KEVENT_DEL_OD) < 0)
++		return -1;
++	source->writer_watched = watch;
++
++	return 0;
++}
++
++/* Unlike upstream, `fd` is watched as it is, not through a dup: it has to
++ * stay open for as long as the source exists. With an empty mask the
++ * source is still told when the other end closes, as WL_EVENT_HANGUP. */
++WL_EXPORT struct wl_event_source *
++wl_event_loop_add_fd(struct wl_event_loop *loop,
++		     int fd, uint32_t mask,
++		     wl_event_loop_fd_func_t func,
++		     void *data)
++{
++	struct wl_event_source *source;
++
++	source = source_create(loop, SOURCE_FD, data);
++	if (source == NULL)
++		return NULL;
++
++	source->fd_func = func;
++	source->fd = fd;
++	source->mask = mask;
++
++	if (source_watch(source, fd, fd_flags_for_mask(source, mask),
++			 KEVENT_ADD_OD) < 0) {
++		free(source);
++		return NULL;
++	}
++
++	return source;
++}
++
++WL_EXPORT int
++wl_event_source_fd_update(struct wl_event_source *source, uint32_t mask)
++{
++	if (source_watch(source, source->fd, fd_flags_for_mask(source, mask),
++			 KEVENT_MOD_OD) < 0)
++		return -1;
++	if (source_watch_writer(source, mask) < 0)
++		return -1;
++	source->mask = mask;
++
++	return 0;
++}
++
++void
++wl_event_source_fd_set_writer(struct wl_event_source *source, int writer)
++{
++	source->writer = writer;
++}
++
++static void
++source_fd_dispatch(struct wl_event_source *source, const struct kevent *ev)
++{
++	uint32_t mask = 0;
++	uint8_t asked;
++
++	if (ev->od == source->fd) {
++		asked = fd_flags_for_mask(source, source->mask);
++		if (ev->flags & KEVENT_CAN_READ)
++			mask |= WL_EVENT_READABLE;
++		if (ev->flags & KEVENT_CAN_WRITE)
++			mask |= WL_EVENT_WRITABLE;
++	} else {
++		asked = KEVENT_CAN_WRITE;
++		if (ev->flags & KEVENT_CAN_WRITE)
++			mask |= WL_EVENT_WRITABLE;
++	}
++	mask &= source->mask;
++
++	/* kpoll reports an od whose other end closed as both readable and
++	 * writable, whichever was asked for. */
++	if (ev->flags & ~asked)
++		mask |= WL_EVENT_HANGUP;
++
++	if (mask != 0)
++		source->fd_func(source->fd, mask, source->data);
++}
++
++WL_EXPORT struct wl_event_source *
++wl_event_loop_add_timer(struct wl_event_loop *loop,
++			wl_event_loop_timer_func_t func,
++			void *data)
++{
++	struct wl_event_source *source;
++
++	source = source_create(loop, SOURCE_TIMER, data);
++	if (source == NULL)
++		return NULL;
++
++	source->timer_func = func;
++	wl_list_insert(loop->timer_list.prev, &source->timer_link);
++
++	return source;
++}
++
++WL_EXPORT int
++wl_event_source_timer_update(struct wl_event_source *source, int ms_delay)
++{
++	struct timespec now;
++
++	if (ms_delay <= 0) {
++		source->armed = false;
++		return 0;
++	}
++
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	timespec_add_msec(&source->deadline, &now, ms_delay);
++	source->armed = true;
++
++	return 0;
++}
++
++/* The armed timer that is due first, or NULL. */
++static struct wl_event_source *
++next_timer(struct wl_event_loop *loop)
++{
++	struct wl_event_source *source, *first = NULL;
++
++	wl_list_for_each(source, &loop->timer_list, timer_link) {
++		if (!source->armed)
++			continue;
++		if (first == NULL) {
++			first = source;
++			continue;
++		}
++		if (timespec_sub_to_nsec(&source->deadline,
++					 &first->deadline) < 0)
++			first = source;
++	}
++
++	return first;
++}
++
++static void
++dispatch_timers(struct wl_event_loop *loop, const struct timespec *now)
++{
++	struct wl_event_source *source, *next;
++
++	/* A removed timer stays in the list until it is freed, so `next`
++	 * survives whatever the callback removes. */
++	wl_list_for_each_safe(source, next, &loop->timer_list, timer_link) {
++		if (!source->armed)
++			continue;
++		if (timespec_sub_to_nsec(now, &source->deadline) < 0)
++			continue;
++		source->armed = false;
++		source->timer_func(source->data);
++	}
++}
++
++WL_EXPORT struct wl_event_source *
++wl_event_loop_add_idle(struct wl_event_loop *loop,
++		       wl_event_loop_idle_func_t func,
++		       void *data)
++{
++	struct wl_event_source *source;
++
++	source = source_create(loop, SOURCE_IDLE, data);
++	if (source == NULL)
++		return NULL;
++
++	source->idle_func = func;
++	wl_list_insert(loop->idle_list.prev, &source->link);
++
++	return source;
++}
++
++WL_EXPORT void
++wl_event_source_check(struct wl_event_source *source)
++{
++	wl_list_insert(source->loop->check_list.prev, &source->link);
++}
++
++WL_EXPORT int
++wl_event_source_remove(struct wl_event_source *source)
++{
++	struct wl_event_loop *loop = source->loop;
++
++	if (source->type == SOURCE_FD) {
++		source_watch(source, source->fd, 0, KEVENT_DEL_OD);
++		if (source->writer_watched)
++			source_watch(source, source->writer, 0, KEVENT_DEL_OD);
++		source->writer_watched = false;
++	}
++	source->armed = false;
++	source->removed = true;
++
++	wl_list_remove(&source->link);
++	wl_list_insert(&loop->destroy_list, &source->link);
++
++	return 0;
++}
++
++static void
++wl_event_loop_process_destroy_list(struct wl_event_loop *loop)
++{
++	struct wl_event_source *source, *next;
++
++	wl_list_for_each_safe(source, next, &loop->destroy_list, link) {
++		if (source->type == SOURCE_TIMER)
++			wl_list_remove(&source->timer_link);
++		free(source);
++	}
++
++	wl_list_init(&loop->destroy_list);
++}
++
++WL_EXPORT struct wl_event_loop *
++wl_event_loop_create(void)
++{
++	struct wl_event_loop *loop;
++	err_t e;
++
++	loop = zalloc(sizeof *loop);
++	if (loop == NULL)
++		return NULL;
++
++	e = sa_kpoll_create(&loop->kpoll);
++	if (e != ERROR_SUCCESS) {
++		errno = error_to_errno(e);
++		free(loop);
++		return NULL;
++	}
++	loop->kpoll = wl_os_cloexec_or_close(loop->kpoll);
++	if (loop->kpoll < 0) {
++		free(loop);
++		return NULL;
++	}
++	wl_list_init(&loop->check_list);
++	wl_list_init(&loop->idle_list);
++	wl_list_init(&loop->destroy_list);
++	wl_list_init(&loop->timer_list);
++
++	wl_priv_signal_init(&loop->destroy_signal);
++
++	return loop;
++}
++
++WL_EXPORT void
++wl_event_loop_destroy(struct wl_event_loop *loop)
++{
++	wl_priv_signal_final_emit(&loop->destroy_signal, loop);
++
++	wl_event_loop_process_destroy_list(loop);
++	close(loop->kpoll);
++	free(loop);
++}
++
++static bool
++post_dispatch_check(struct wl_event_loop *loop)
++{
++	struct wl_event_source *source, *next;
++	bool needs_recheck = false;
++
++	wl_list_for_each_safe(source, next, &loop->check_list, link) {
++		if (source->type != SOURCE_FD)
++			continue;
++		if (source->fd_func(source->fd, 0, source->data) != 0)
++			needs_recheck = true;
++	}
++
++	return needs_recheck;
++}
++
++WL_EXPORT void
++wl_event_loop_dispatch_idle(struct wl_event_loop *loop)
++{
++	struct wl_event_source *source;
++
++	while (!wl_list_empty(&loop->idle_list)) {
++		source = wl_container_of(loop->idle_list.next, source, link);
++		source->idle_func(source->data);
++		wl_event_source_remove(source);
++	}
++}
++
++/* How long kpoll may wait at `now`, in its milliseconds. Never 0: with a
++ * timeout of 0 kpoll applies changes and reports no events. */
++static int32_t
++kpoll_wait(struct wl_event_loop *loop, const struct timespec *now,
++	   const struct timespec *deadline)
++{
++	struct wl_event_source *timer = next_timer(loop);
++	int64_t nsec, timer_nsec;
++
++	if (deadline == NULL && timer == NULL)
++		return -1;
++
++	nsec = INT64_MAX;
++	if (deadline != NULL)
++		nsec = timespec_sub_to_nsec(deadline, now);
++	if (timer != NULL) {
++		timer_nsec = timespec_sub_to_nsec(&timer->deadline, now);
++		if (timer_nsec < nsec)
++			nsec = timer_nsec;
++	}
++
++	if (nsec <= 0)
++		return 1;
++	/* Rounded up, so a wait does not end just short of a timer. */
++	nsec = (nsec + 999999) / 1000000;
++	if (nsec > INT32_MAX)
++		return INT32_MAX;
++
++	return (int32_t) nsec;
++}
++
++WL_EXPORT int
++wl_event_loop_dispatch(struct wl_event_loop *loop, int timeout)
++{
++	struct kevent ev[32];
++	struct wl_event_source *source, *timer;
++	struct timespec now, deadline;
++	bool use_timeout = timeout >= 0;
++	size_t count, i;
++	err_t e;
++
++	wl_event_loop_dispatch_idle(loop);
++
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	if (use_timeout)
++		timespec_add_msec(&deadline, &now, timeout);
++
++	while (true) {
++		memset(ev, 0, sizeof ev);
++		count = 0;
++		e = kpoll(loop->kpoll, ev, ARRAY_LENGTH(ev), &count,
++			  kpoll_wait(loop, &now,
++				     use_timeout ? &deadline : NULL));
++		if (e != ERROR_SUCCESS) {
++			errno = error_to_errno(e);
++			return -1;
++		}
++
++		clock_gettime(CLOCK_MONOTONIC, &now);
++		if (count > 0)
++			break;
++		timer = next_timer(loop);
++		if (timer != NULL) {
++			if (timespec_sub_to_nsec(&now, &timer->deadline) >= 0)
++				break;
++		}
++		if (use_timeout) {
++			if (timespec_sub_to_nsec(&now, &deadline) >= 0)
++				break;
++		}
++		/* A signal ends a kpoll wait early with nothing. */
++	}
++
++	/* Timers before the other sources, so those cannot cancel a timer
++	 * that is already due. */
++	dispatch_timers(loop, &now);
++
++	for (i = 0; i < count; i++) {
++		source = (struct wl_event_source *) (uintptr_t) ev[i].identifier;
++		if (source->removed)
++			continue;
++		source_fd_dispatch(source, &ev[i]);
++	}
++
++	wl_event_loop_process_destroy_list(loop);
++
++	wl_event_loop_dispatch_idle(loop);
++
++	while (post_dispatch_check(loop));
++
++	return 0;
++}
++
++WL_EXPORT int
++wl_event_loop_get_fd(struct wl_event_loop *loop)
++{
++	return loop->kpoll;
++}
++
++WL_EXPORT void
++wl_event_loop_add_destroy_listener(struct wl_event_loop *loop,
++				   struct wl_listener *listener)
++{
++	wl_priv_signal_add(&loop->destroy_signal, listener);
++}
++
++WL_EXPORT struct wl_listener *
++wl_event_loop_get_destroy_listener(struct wl_event_loop *loop,
++				   wl_notify_func_t notify)
++{
++	return wl_priv_signal_get(&loop->destroy_signal, notify);
++}
+diff --git a/src/meson.build b/src/meson.build
+index 0c71dcc..16c7d89 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -174,6 +174,12 @@ if get_option('libraries')
+ 		error('We probably need to bump the SONAME of libwayland-server and -client')
+ 	endif
+ 
++	if host_machine.system() == 'salsola'
++		event_loop_c = 'event-loop-salsola.c'
++	else
++		event_loop_c = 'event-loop.c'
++	endif
++
+ 	wayland_server = library(
+ 		'wayland-server',
+ 		sources: [
+@@ -182,7 +188,7 @@ if get_option('libraries')
+ 			wayland_protocol_c,
+ 			'wayland-server.c',
+ 			'wayland-shm.c',
+-			'event-loop.c'
++			event_loop_c
+ 		],
+ 		# To avoid an unnecessary SONAME bump, wayland 1.x.y produces
+ 		# libwayland-server.so.0.x.y.
+diff --git a/src/wayland-client-core.h b/src/wayland-client-core.h
+index e0523e4..ffd6d2c 100644
+--- a/src/wayland-client-core.h
++++ b/src/wayland-client-core.h
+@@ -239,8 +239,11 @@ wl_event_queue_get_name(const struct wl_event_queue *queue);
+ struct wl_display *
+ wl_display_connect(const char *name);
+ 
++/* On Salsola a connection is two channel ends, which one fd cannot name. */
++#ifndef __salsola__
+ struct wl_display *
+ wl_display_connect_to_fd(int fd);
++#endif
+ 
+ void
+ wl_display_disconnect(struct wl_display *display);
+diff --git a/src/wayland-client.c b/src/wayland-client.c
+index 1929884..90833a8 100644
+--- a/src/wayland-client.c
++++ b/src/wayland-client.c
+@@ -38,7 +38,13 @@
+ #include <string.h>
+ #include <unistd.h>
+ #include <sys/socket.h>
++#ifdef __salsola__
++#include <error.h>
++#include <mount_table.h>
++#include <syscalls.h>
++#else
+ #include <sys/un.h>
++#endif
+ #include <ctype.h>
+ #include <fcntl.h>
+ #include <poll.h>
+@@ -1154,6 +1160,60 @@ static const struct wl_display_listener display_listener = {
+ 	display_handle_delete_id
+ };
+ 
++#ifdef __salsola__
++/* `name` is where the compositor is mounted. Returns the reader of the
++ * channel from it, and in *out_writer the writer of the channel to it. */
++static int
++connect_to_socket(const char *name, int *out_writer)
++{
++	const char *rest;
++	int compositor, reader, to_compositor_reader;
++	err_t e;
++
++	if (name == NULL)
++		name = getenv("WAYLAND_DISPLAY");
++	if (name == NULL)
++		name = "/wayland";
++
++	if (mount_table_resolve(name, &compositor, &rest) == -1) {
++		errno = ENOENT;
++		return -1;
++	}
++	/* A shorter prefix such as "/" matched: some other server. */
++	if (*rest != '\0') {
++		errno = ENOENT;
++		return -1;
++	}
++
++	e = sa_channel(&to_compositor_reader, out_writer);
++	if (e != ERROR_SUCCESS) {
++		errno = error_to_errno(e);
++		return -1;
++	}
++
++	e = sa_ipc_call(compositor, NULL, 0, &to_compositor_reader, 1,
++			&reader, TIMEOUT_IPC_FOREVER);
++	close(to_compositor_reader);
++	if (e != ERROR_SUCCESS) {
++		close(*out_writer);
++		errno = error_to_errno(e);
++		return -1;
++	}
++
++	reader = wl_os_cloexec_or_close(reader);
++	if (reader < 0) {
++		close(*out_writer);
++		return -1;
++	}
++	*out_writer = wl_os_cloexec_or_close(*out_writer);
++	if (*out_writer < 0) {
++		close(reader);
++		return -1;
++	}
++
++	return reader;
++}
++#else
+ static int
+ connect_to_socket(const char *name)
+ {
+@@ -1222,6 +1282,7 @@ connect_to_socket(const char *name)
+ 
+ 	return fd;
+ }
++#endif
+ 
+ /** Connect to Wayland display on an already open fd
+  *
+@@ -1234,8 +1295,13 @@ connect_to_socket(const char *name)
+  *
+  * \memberof wl_display
+  */
++#ifdef __salsola__
++static struct wl_display *
++wl_display_connect_to_fd(int fd, int writer)
++#else
+ WL_EXPORT struct wl_display *
+ wl_display_connect_to_fd(int fd)
++#endif
+ {
+ 	struct wl_display *display;
+ 	const char *debug;
+@@ -1260,6 +1326,9 @@ wl_display_connect_to_fd(int fd)
+ 	display = zalloc(sizeof *display);
+ 	if (display == NULL) {
+ 		close(fd);
++#ifdef __salsola__
++		close(writer);
++#endif
+ 		return NULL;
+ 	}
+ 
+@@ -1307,7 +1376,14 @@ wl_display_connect_to_fd(int fd)
+ 	 */
+ 	display->proxy.version = 0;
+ 
++#ifdef __salsola__
++	/* A flush waits for room: the fd a client polls is the reader,
++	 * which cannot say when the writer has any. */
++	display->connection = wl_connection_create(display->fd, writer,
++						   TIMEOUT_IPC_FOREVER, 0);
++#else
+ 	display->connection = wl_connection_create(display->fd, 0);
++#endif
+ 	if (display->connection == NULL)
+ 		goto err_connection;
+ 
+@@ -1318,6 +1394,9 @@ wl_display_connect_to_fd(int fd)
+ 	pthread_cond_destroy(&display->reader_cond);
+ 	wl_map_release(&display->objects);
+ 	close(display->fd);
++#ifdef __salsola__
++	close(writer);
++#endif
+ 	free(display);
+ 
+ 	return NULL;
+@@ -1359,6 +1438,15 @@ wl_display_connect_to_fd(int fd)
+ WL_EXPORT struct wl_display *
+ wl_display_connect(const char *name)
+ {
++#ifdef __salsola__
++	int fd, writer;
++
++	fd = connect_to_socket(name, &writer);
++	if (fd < 0)
++		return NULL;
++
++	return wl_display_connect_to_fd(fd, writer);
++#else
+ 	char *connection, *end;
+ 	int flags, fd;
+ 
+@@ -1384,6 +1472,7 @@ wl_display_connect(const char *name)
+ 	}
+ 
+ 	return wl_display_connect_to_fd(fd);
++#endif
+ }
+ 
+ /** Close a connection to a Wayland display
+diff --git a/src/wayland-os.c b/src/wayland-os.c
+index 0ca00d0..5e3d637 100644
+--- a/src/wayland-os.c
++++ b/src/wayland-os.c
+@@ -33,9 +33,11 @@
+ #include <fcntl.h>
+ #include <errno.h>
+ #include <string.h>
++#ifndef __salsola__
+ #include <sys/epoll.h>
+-#include <sys/mman.h>
+ #include <sys/un.h>
++#endif
++#include <sys/mman.h>
+ #ifdef HAVE_SYS_UCRED_H
+ #include <sys/ucred.h>
+ #endif
+@@ -44,9 +46,11 @@
+ 
+ /* used by tests */
+ int (*wl_fcntl)(int fildes, int cmd, ...) = fcntl;
++#ifndef __salsola__
+ int (*wl_socket)(int domain, int type, int protocol) = socket;
+ ssize_t (*wl_recvmsg)(int socket, struct msghdr *message, int flags) = recvmsg;
+ int (*wl_epoll_create1)(int flags) = epoll_create1;
++#endif
+ 
+ static int
+ set_cloexec_or_close(int fd)
+@@ -70,6 +74,15 @@ err:
+ 	return -1;
+ }
+ 
++#ifdef __salsola__
++int
++wl_os_cloexec_or_close(int fd)
++{
++	return set_cloexec_or_close(fd);
++}
++#endif
++
++#ifndef __salsola__
+ int
+ wl_os_socket_cloexec(int domain, int type, int protocol)
+ {
+@@ -158,6 +171,7 @@ wl_os_socket_peercred(int sockfd, uid_t *uid, gid_t *gid, pid_t *pid)
+ #else
+ #error "Don't know how to read ucred on this platform"
+ #endif
++#endif /* !__salsola__ */
+ 
+ int
+ wl_os_dupfd_cloexec(int fd, int minfd)
+@@ -176,6 +190,7 @@ wl_os_dupfd_cloexec(int fd, int minfd)
+ 	return set_cloexec_or_close(newfd);
+ }
+ 
++#ifndef __salsola__
+ static ssize_t
+ recvmsg_cloexec_fallback(int sockfd, struct msghdr *msg, int flags)
+ {
+@@ -263,6 +278,7 @@ wl_os_accept_cloexec(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
+ 	fd = accept(sockfd, addr, addrlen);
+ 	return set_cloexec_or_close(fd);
+ }
++#endif /* !__salsola__ */
+ 
+ /*
+  * Fallback function for operating systems that don't implement
+diff --git a/src/wayland-os.h b/src/wayland-os.h
+index 42e2800..c171923 100644
+--- a/src/wayland-os.h
++++ b/src/wayland-os.h
+@@ -29,6 +29,18 @@
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ 
++int
++wl_os_dupfd_cloexec(int fd, int minfd);
++
++#ifdef __salsola__
++/* For an od this library made or was sent: like an fd, it is inherited
++ * across exec unless marked. */
++int
++wl_os_cloexec_or_close(int fd);
++#endif
++
++/* Salsola connects over channels and waits in kpoll. */
++#ifndef __salsola__
+ int
+ wl_os_socket_cloexec(int domain, int type, int protocol);
+ 
+@@ -38,9 +50,6 @@ wl_os_socketpair_cloexec(int domain, int type, int protocol, int sv[2]);
+ int
+ wl_os_socket_peercred(int sockfd, uid_t *uid, gid_t *gid, pid_t *pid);
+ 
+-int
+-wl_os_dupfd_cloexec(int fd, int minfd);
+-
+ ssize_t
+ wl_os_recvmsg_cloexec(int sockfd, struct msghdr *msg, int flags);
+ 
+@@ -49,6 +58,7 @@ wl_os_epoll_create_cloexec(void);
+ 
+ int
+ wl_os_accept_cloexec(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
++#endif
+ 
+ void *
+ wl_os_mremap_maymove(int fd, void *old_data, ssize_t *old_size,
+diff --git a/src/wayland-private.h b/src/wayland-private.h
+index d0e4cfc..f0de8de 100644
+--- a/src/wayland-private.h
++++ b/src/wayland-private.h
+@@ -132,8 +132,14 @@ wl_map_lookup_flags(struct wl_map *map, uint32_t i);
+ void
+ wl_map_for_each(struct wl_map *map, wl_iterator_func_t func, void *data);
+ 
++#ifdef __salsola__
++struct wl_connection *
++wl_connection_create(int reader, int writer, uint64_t send_timeout,
++		     size_t max_buffer_size);
++#else
+ struct wl_connection *
+ wl_connection_create(int fd, size_t max_buffer_size);
++#endif
+ 
+ int
+ wl_connection_destroy(struct wl_connection *connection);
+diff --git a/src/wayland-server-core.h b/src/wayland-server-core.h
+index 757f6a1..bcd68bc 100644
+--- a/src/wayland-server-core.h
++++ b/src/wayland-server-core.h
+@@ -145,11 +145,14 @@ wl_event_loop_add_timer(struct wl_event_loop *loop,
+ 			wl_event_loop_timer_func_t func,
+ 			void *data);
+ 
++/* Salsola has no signalfd for it to read. */
++#ifndef __salsola__
+ struct wl_event_source *
+ wl_event_loop_add_signal(struct wl_event_loop *loop,
+ 			 int signal_number,
+ 			 wl_event_loop_signal_func_t func,
+ 			 void *data);
++#endif
+ 
+ int
+ wl_event_source_timer_update(struct wl_event_source *source,
+@@ -196,11 +199,16 @@ wl_display_destroy(struct wl_display *display);
+ struct wl_event_loop *
+ wl_display_get_event_loop(struct wl_display *display);
+ 
++/* Salsola has no socket to name. A compositor passes
++ * wl_display_add_socket_fd() the reader of the channel whose writer its
++ * clients have mounted at "/wayland". */
++#ifndef __salsola__
+ int
+ wl_display_add_socket(struct wl_display *display, const char *name);
+ 
+ const char *
+ wl_display_add_socket_auto(struct wl_display *display);
++#endif
+ 
+ int
+ wl_display_add_socket_fd(struct wl_display *display, int sock_fd);
+@@ -309,8 +317,12 @@ wl_global_get_user_data(const struct wl_global *global);
+ void
+ wl_global_set_user_data(struct wl_global *global, void *data);
+ 
++/* On Salsola a client is two channel ends, and only a connect through
++ * wl_display_add_socket_fd() makes one. */
++#ifndef __salsola__
+ struct wl_client *
+ wl_client_create(struct wl_display *display, int fd);
++#endif
+ 
+ struct wl_list *
+ wl_display_get_client_list(struct wl_display *display);
+@@ -333,9 +345,12 @@ wl_client_destroy(struct wl_client *client);
+ void
+ wl_client_flush(struct wl_client *client);
+ 
++/* A channel does not say who is at its other end. */
++#ifndef __salsola__
+ void
+ wl_client_get_credentials(const struct wl_client *client,
+ 			  pid_t *pid, uid_t *uid, gid_t *gid);
++#endif
+ 
+ int
+ wl_client_get_fd(struct wl_client *client);
+diff --git a/src/wayland-server-private.h b/src/wayland-server-private.h
+index 23fa458..8c33b79 100644
+--- a/src/wayland-server-private.h
++++ b/src/wayland-server-private.h
+@@ -50,4 +50,11 @@ wl_priv_signal_emit(struct wl_priv_signal *signal, void *data);
+ void
+ wl_priv_signal_final_emit(struct wl_priv_signal *signal, void *data);
+ 
++#ifdef __salsola__
++/* A connection is a channel each way. WL_EVENT_WRITABLE on `source` reports
++ * `writer` instead of the od the source was added with. */
++void
++wl_event_source_fd_set_writer(struct wl_event_source *source, int writer);
++#endif
++
+ #endif
+diff --git a/src/wayland-server.c b/src/wayland-server.c
+index a0e118e..c4eaf01 100644
+--- a/src/wayland-server.c
++++ b/src/wayland-server.c
+@@ -35,12 +35,17 @@
+ #include <string.h>
+ #include <unistd.h>
+ #include <sys/socket.h>
+-#include <sys/un.h>
+-#include <dlfcn.h>
+ #include <sys/time.h>
+ #include <fcntl.h>
++#ifdef __salsola__
++#include <error.h>
++#include <syscalls.h>
++#else
++#include <sys/un.h>
++#include <dlfcn.h>
+ #include <sys/eventfd.h>
+ #include <sys/file.h>
++#endif
+ #include <sys/stat.h>
+ 
+ #include "wayland-util.h"
+@@ -61,10 +66,13 @@
+ #define LOCK_SUFFIXLEN	5
+ 
+ struct wl_socket {
++	/* On Salsola, the reader of the channel clients connect through. */
+ 	int fd;
++#ifndef __salsola__
+ 	int fd_lock;
+ 	struct sockaddr_un addr;
+ 	char lock_addr[UNIX_PATH_MAX + LOCK_SUFFIXLEN];
++#endif
+ 	struct wl_list link;
+ 	struct wl_event_source *source;
+ 	char *display_name;
+@@ -110,6 +118,10 @@ struct wl_display {
+ 	void *global_filter_data;
+ 
+ 	int terminate_efd;
++#ifdef __salsola__
++	/* A channel stands in for the eventfd: terminate_efd is its reader. */
++	int terminate_writer;
++#endif
+ 	struct wl_event_source *term_source;
+ 
+ 	size_t max_buffer_size;
+@@ -581,8 +593,15 @@ bind_display(struct wl_client *client, struct wl_display *display);
+  *
+  * \memberof wl_display
+  */
++#ifdef __salsola__
++/* `fd` is the reader of the channel from the client, `writer` the writer of
++ * the channel to it. */
++static struct wl_client *
++wl_client_create(struct wl_display *display, int fd, int writer)
++#else
+ WL_EXPORT struct wl_client *
+ wl_client_create(struct wl_display *display, int fd)
++#endif
+ {
+ 	struct wl_client *client;
+ 
+@@ -599,11 +618,19 @@ wl_client_create(struct wl_display *display, int fd)
+ 	if (!client->source)
+ 		goto err_client;
+ 
++#ifdef __salsola__
++	wl_event_source_fd_set_writer(client->source, writer);
++
++	/* A full channel must never block the compositor. */
++	client->connection = wl_connection_create(fd, writer, 0,
++						  display->max_buffer_size);
++#else
+ 	if (wl_os_socket_peercred(fd, &client->uid, &client->gid,
+ 				  &client->pid) != 0)
+ 		goto err_source;
+ 
+ 	client->connection = wl_connection_create(fd, display->max_buffer_size);
++#endif
+ 
+ 	if (client->connection == NULL)
+ 		goto err_source;
+@@ -656,6 +683,7 @@ err_client:
+  *
+  * \memberof wl_client
+  */
++#ifndef __salsola__
+ WL_EXPORT void
+ wl_client_get_credentials(const struct wl_client *client,
+ 			  pid_t *pid, uid_t *uid, gid_t *gid)
+@@ -667,6 +695,7 @@ wl_client_get_credentials(const struct wl_client *client,
+ 	if (gid)
+ 		*gid = client->gid;
+ }
++#endif
+ 
+ /** Get the file descriptor for the client
+  *
+@@ -1256,8 +1285,18 @@ static int
+ handle_display_terminate(int fd, uint32_t mask, void *data) {
+ 	uint64_t term_event;
+ 
++#ifdef __salsola__
++	uint64_t length;
++	err_t e;
++
++	e = sa_ipc_recv(fd, &term_event, sizeof(term_event), &length, NULL, 0,
++			NULL, 0);
++	if (e != ERROR_SUCCESS && e != ERROR_READ_WOULD_BLOCK)
++		return -1;
++#else
+ 	if (read(fd, &term_event, sizeof(term_event)) < 0 && errno != EAGAIN)
+ 		return -1;
++#endif
+ 
+ 	return 0;
+ }
+@@ -1303,9 +1342,27 @@ wl_display_create(void)
+ 		return NULL;
+ 	}
+ 
++#ifdef __salsola__
++	if (sa_channel(&display->terminate_efd,
++		       &display->terminate_writer) != ERROR_SUCCESS)
++		goto err_eventfd;
++	display->terminate_efd =
++		wl_os_cloexec_or_close(display->terminate_efd);
++	if (display->terminate_efd < 0) {
++		close(display->terminate_writer);
++		goto err_eventfd;
++	}
++	display->terminate_writer =
++		wl_os_cloexec_or_close(display->terminate_writer);
++	if (display->terminate_writer < 0) {
++		close(display->terminate_efd);
++		goto err_eventfd;
++	}
++#else
+ 	display->terminate_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+ 	if (display->terminate_efd < 0)
+ 		goto err_eventfd;
++#endif
+ 
+ 	display->term_source = wl_event_loop_add_fd(display->loop,
+ 						    display->terminate_efd,
+@@ -1338,6 +1395,9 @@ wl_display_create(void)
+ 
+ err_term_source:
+ 	close(display->terminate_efd);
++#ifdef __salsola__
++	close(display->terminate_writer);
++#endif
+ err_eventfd:
+ 	wl_event_loop_destroy(display->loop);
+ 	free(display);
+@@ -1349,14 +1409,18 @@ wl_socket_destroy(struct wl_socket *s)
+ {
+ 	if (s->source)
+ 		wl_event_source_remove(s->source);
++#ifndef __salsola__
+ 	if (s->addr.sun_path[0])
+ 		unlink(s->addr.sun_path);
++#endif
+ 	if (s->fd >= 0)
+ 		close(s->fd);
++#ifndef __salsola__
+ 	if (s->lock_addr[0])
+ 		unlink(s->lock_addr);
+ 	if (s->fd_lock >= 0)
+ 		close(s->fd_lock);
++#endif
+ 
+ 	wl_list_remove(&s->link);
+ 	free(s);
+@@ -1372,7 +1436,9 @@ wl_socket_alloc(void)
+ 		return NULL;
+ 
+ 	s->fd = -1;
++#ifndef __salsola__
+ 	s->fd_lock = -1;
++#endif
+ 	wl_list_init(&s->link);
+ 
+ 	return s;
+@@ -1404,6 +1470,9 @@ wl_display_destroy(struct wl_display *display)
+ 	}
+ 
+ 	close(display->terminate_efd);
++#ifdef __salsola__
++	close(display->terminate_writer);
++#endif
+ 	wl_event_source_remove(display->term_source);
+ 
+ 	wl_event_loop_destroy(display->loop);
+@@ -1726,9 +1795,19 @@ wl_display_terminate(struct wl_display *display)
+ 
+ 	display->run = false;
+ 
++#ifdef __salsola__
++	err_t e;
++
++	(void) ret;
++	e = sa_ipc_send(display->terminate_writer, &terminate,
++			sizeof(terminate), NULL, 0, NULL, 0);
++	if (e != ERROR_SUCCESS && e != ERROR_WRITE_WOULD_BLOCK)
++		wl_abort("Write failed at shutdown\n");
++#else
+ 	ret = write(display->terminate_efd, &terminate, sizeof(terminate));
+ 	if (ret < 0 && errno != EAGAIN)
+ 		wl_abort("Write failed at shutdown\n");
++#endif
+ }
+ 
+ WL_EXPORT void
+@@ -1835,6 +1914,48 @@ static int
+ socket_data(int fd, uint32_t mask, void *data)
+ {
+ 	struct wl_display *display = data;
++#ifdef __salsola__
++	/* A client connects with an empty sa_ipc_call() that attaches the
++	 * reader of the channel it will write to. That arrives as the writer
++	 * of the call's reply channel, then that reader. */
++	int ods[2];
++	uint64_t length, od_count, i;
++	err_t e;
++	/* Room for any message: one that does not fit is never dequeued,
++	 * and would hold up every connect behind it. */
++	static char payload[IPC_MAX_MSG_SIZE];
++
++	e = sa_ipc_recv(fd, payload, sizeof payload, &length, ods,
++			ARRAY_LENGTH(ods), &od_count, 0);
++	if (e == ERROR_READ_WOULD_BLOCK)
++		return 1;
++	if (e != ERROR_SUCCESS) {
++		wl_log("failed to accept: %s (%d)\n", error_name(e), e);
++		return 1;
++	}
++	if (length != 0 || od_count != ARRAY_LENGTH(ods)) {
++		wl_log("failed to accept: a connect of %llu bytes and %llu "
++		       "ods\n", (unsigned long long) length,
++		       (unsigned long long) od_count);
++		for (i = 0; i < od_count && i < ARRAY_LENGTH(ods); i++)
++			close(ods[i]);
++		return 1;
++	}
++	ods[0] = wl_os_cloexec_or_close(ods[0]);
++	if (ods[0] < 0) {
++		close(ods[1]);
++		return 1;
++	}
++	ods[1] = wl_os_cloexec_or_close(ods[1]);
++	if (ods[1] < 0) {
++		close(ods[0]);
++		return 1;
++	}
++	if (!wl_client_create(display, ods[1], ods[0])) {
++		close(ods[0]);
++		close(ods[1]);
++	}
++#else
+ 	struct sockaddr_un name;
+ 	socklen_t length;
+ 	int client_fd;
+@@ -1847,10 +1968,12 @@ socket_data(int fd, uint32_t mask, void *data)
+ 	else
+ 		if (!wl_client_create(display, client_fd))
+ 			close(client_fd);
++#endif
+ 
+ 	return 1;
+ }
+ 
++#ifndef __salsola__
+ static int
+ wl_socket_lock(struct wl_socket *socket)
+ {
+@@ -2030,6 +2153,7 @@ wl_display_add_socket_auto(struct wl_display *display)
+ 	errno = EINVAL;
+ 	return NULL;
+ }
++#endif /* !__salsola__ */
+ 
+ /**  Add a socket with an existing fd to Wayland display for the clients to connect.
+  *
+@@ -2051,12 +2175,17 @@ WL_EXPORT int
+ wl_display_add_socket_fd(struct wl_display *display, int sock_fd)
+ {
+ 	struct wl_socket *s;
++#ifdef __salsola__
++	if (sock_fd < 0)
++		return -1;
++#else
+ 	struct stat buf;
+ 
+ 	/* Require a valid fd or fail */
+ 	if (sock_fd < 0 || fstat(sock_fd, &buf) < 0 || !S_ISSOCK(buf.st_mode)) {
+ 		return -1;
+ 	}
++#endif
+ 
+ 	s = wl_socket_alloc();
+ 	if (s == NULL)
+@@ -2137,6 +2266,7 @@ wl_display_remove_socket_fd(struct wl_display *display, int sock_fd)
+  *
+  * \memberof wl_display
+  */
++#ifndef __salsola__
+ WL_EXPORT int
+ wl_display_add_socket(struct wl_display *display, const char *name)
+ {
+@@ -2168,6 +2298,7 @@ wl_display_add_socket(struct wl_display *display, const char *name)
+ 
+ 	return 0;
+ }
++#endif /* !__salsola__ */
+ 
+ WL_EXPORT void
+ wl_display_add_destroy_listener(struct wl_display *display,
