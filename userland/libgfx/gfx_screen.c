@@ -130,11 +130,6 @@ static err_t screen_write(struct fs_server_request *r) {
     }
     return ERROR_SUCCESS;
   }
-  case WM_REQ_RESIZE:
-    if (req.a != screen->frame->width || req.b != screen->frame->height) {
-      return ERROR_INVALID_ARGUMENT;
-    }
-    return ERROR_SUCCESS;
   default:
     return ERROR_SUCCESS;
   }

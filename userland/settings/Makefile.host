@@ -13,14 +13,13 @@ LDLIBS = $(shell pkg-config --libs sdl2) -lm
 OBJ = main_host.o panel.o ../libui/ui.o ../libui/ui_font_ttf.o \
       ../libui/backend_sdl2.o
 
-settings-host: host_include/sys/gfxproto.h $(OBJ)
+settings-host: host_include/typedefs.h $(OBJ)
 	$(CC) -o $@ $(OBJ) $(LDLIBS)
 
-host_include/sys/gfxproto.h:
-	mkdir -p host_include/sys
+host_include/typedefs.h:
+	mkdir -p host_include
 	ln -sf ../../../include/typedefs.h host_include/typedefs.h
 	ln -sf ../../../include/error.h host_include/error.h
-	ln -sf ../../../../include/sys/gfxproto.h host_include/sys/gfxproto.h
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -33,9 +32,9 @@ clean:
 SHOT_SRC = main_shot.c panel.c ../libui/ui.c ../libui/ui_font_ttf.c \
            ../libui/backend_headless.c
 SHOT_DEPS = $(SHOT_SRC) panel.h ../libui/ui.h ../libui/theme_fields.h \
-            ../libui/backend_headless.h ../../include/sys/gfxproto.h
+            ../libui/backend_headless.h
 SHOT_CFLAGS = -O2 -g -Wall -Wextra -I../libui -Ihost_include
 
 # SHOT_DEPS lists the headers too, or make keeps a stale binary.
-settings-shot: host_include/sys/gfxproto.h $(SHOT_DEPS)
+settings-shot: host_include/typedefs.h $(SHOT_DEPS)
 	$(CC) $(SHOT_CFLAGS) -o $@ $(SHOT_SRC) -lm

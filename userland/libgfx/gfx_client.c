@@ -1023,7 +1023,10 @@ void gfx_mark_dirty(struct gfx_window *w) {
 }
 
 void gfx_set_damage(struct gfx_window *w, i32 x0, i32 y0, i32 x1, i32 y1) {
-  w->damage = (struct gfx_damage){x0, y0, x1, y1};
+  w->damage.x0 = x0;
+  w->damage.y0 = y0;
+  w->damage.x1 = x1;
+  w->damage.y1 = y1;
 }
 
 bool gfx_can_draw(struct gfx_window *w) {
@@ -1044,11 +1047,11 @@ void gfx_end_frame(struct gfx_window *w) {
   }
   w->dirty = false;
   if (publish) {
-    struct gfx_damage *d = &w->damage;
     wl_surface_attach(w->surface, b->buffer, 0, 0);
-    if (d->x1 > d->x0 && d->y1 > d->y0) {
-      wl_surface_damage_buffer(w->surface, d->x0, d->y0, d->x1 - d->x0,
-                               d->y1 - d->y0);
+    if (w->damage.x1 > w->damage.x0 && w->damage.y1 > w->damage.y0) {
+      wl_surface_damage_buffer(w->surface, w->damage.x0, w->damage.y0,
+                               w->damage.x1 - w->damage.x0,
+                               w->damage.y1 - w->damage.y0);
     } else {
       wl_surface_damage_buffer(w->surface, 0, 0, (int32_t)w->width,
                                (int32_t)w->height);

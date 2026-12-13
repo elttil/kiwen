@@ -2,8 +2,6 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #ifndef PANEL_H
 #define PANEL_H
-#include <sys/gfxproto.h>
-
 #include "../libui/theme_fields.h"
 #include "../libui/ui.h"
 

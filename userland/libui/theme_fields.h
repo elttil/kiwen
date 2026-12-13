@@ -2,6 +2,38 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #ifndef THEME_FIELDS_H
 #define THEME_FIELDS_H
+#include <typedefs.h>
+
+// A desktop palette, every field 0xAARRGGBB with alpha not blended.
+struct wm_theme {
+  u32 desktop;
+  u32 cursor;
+
+  u32 border; // 1px outline around the whole frame
+
+  u32 title_bg;
+  u32 title_bg_unfocused;
+  u32 title_text;
+  u32 title_text_unfocused;
+
+  // Light on the top/left edge, dark on the bottom/right.
+  u32 bevel_light;
+  u32 bevel_dark;
+  u32 bevel_light_unfocused;
+  u32 bevel_dark_unfocused;
+
+  u32 button_glyph;
+  u32 button_hover_bg;
+
+  // Left-to-right gradient across the resize bar.
+  u32 resize_left;
+  u32 resize_right;
+  // The groove between the bar's drag handles: one dark pixel, one light.
+  u32 resize_groove_dark;
+  u32 resize_groove_light;
+  // The outline dragged during a resize.
+  u32 resize_outline;
+};
 
 // The fields of struct wm_theme with their labels, in presentation order.
 #define THEME_FIELDS(X)                                                        \

@@ -4,7 +4,7 @@
 #define GFX_CLIENT_H
 #include <error.h>
 #include <stdbool.h>
-#include <sys/gfxproto.h>
+#include <stddef.h>
 #include <typedefs.h>
 
 // A window is an xdg_toplevel on the Wayland compositor mounted at
@@ -15,6 +15,38 @@ struct wl_buffer;
 struct wl_surface;
 struct xdg_surface;
 struct xdg_toplevel;
+
+#define KEY_NONE 0
+#define KEY_UP 1
+#define KEY_DOWN 2
+#define KEY_LEFT 3
+#define KEY_RIGHT 4
+#define KEY_HOME 5
+#define KEY_END 6
+#define KEY_PAGE_UP 7
+#define KEY_PAGE_DOWN 8
+#define KEY_INSERT 9
+#define KEY_DELETE 10
+// F1..F12 are KEY_F1 + n.
+#define KEY_F1 11
+#define KEY_F12 (KEY_F1 + 11)
+
+struct key_event {
+  char c;
+  // shift (bit 0), alt (bit 1), ctrl (bit 2), key_set (bit 3)
+  u8 mode;
+  u8 release; // 0 pressed, 1 released
+  // KEY_* when the key has no character, else KEY_NONE and `c` is set.
+  u8 key;
+};
+
+struct mouse_event {
+  u8 buttons;
+  u8 reserved[3];
+  // The origin is the window's top-left.
+  i32 x;
+  i32 y;
+};
 
 #define GFX_KEY_QUEUE_MAX 64
 #define GFX_MOUSE_QUEUE_MAX 64
@@ -61,8 +93,11 @@ struct gfx_window {
   bool manual_dirty;
   bool dirty;
 
-  // gfx_set_damage(), sent with the next commit.
-  struct gfx_damage damage;
+  // gfx_set_damage(), sent with the next commit. x1/y1 are exclusive;
+  // x0 >= x1 means the whole window.
+  struct {
+    i32 x0, y0, x1, y1;
+  } damage;
 
   struct key_event keys[GFX_KEY_QUEUE_MAX];
   u32 key_head, key_count;

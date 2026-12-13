@@ -10,7 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <font8x8.h>
-#include <sys/gfxproto.h>
 #include <sys/termproto.h>
 #include <sys/mman.h>
 #include <sys/uptime.h>
@@ -544,8 +543,11 @@ enum parse_state {
   PARSE_STRING_ESC,
 };
 
+// A window title is the one string kept; a longer one is cut short.
+#define STRING_MAX 64
+
 static int parse_state = PARSE_TEXT;
-static char str_buf[WM_TITLE_MAX];
+static char str_buf[STRING_MAX];
 static size_t str_len;
 static char str_kind;
 
