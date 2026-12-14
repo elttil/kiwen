@@ -62,7 +62,7 @@ $QEMU -enable-kvm -cpu qemu64,+invtsc $MACHINE_ARGS $SMP_ARGS -no-reboot -no-shu
 	-drive id=disk,file=$DISK_IMG,if=none \
 	-device ahci,id=ahci -device ide-hd,drive=disk,bus=ahci.0 \
 	-drive id=cd,file=$ISO_FILE,if=none,media=cdrom,format=raw \
-	-netdev $NETDEV \
+	-netdev $NETDEV -vga none -device virtio-gpu \
 	-device ide-cd,drive=cd,bus=ahci.1,bootindex=0 \
 	-object filter-dump,maxlen=1024000,id=id,netdev=n0,file=./logs/netout \
 	-device $NIC_DRIVER,netdev=n0,mac=00:ff:00:11:11:11 -s
