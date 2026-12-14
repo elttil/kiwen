@@ -11,7 +11,7 @@
 , mpfr
 , binutilsSalsola
 , target ? "x86_64-salsola"
-, sysroot ? import ./sysroot-headers.nix { inherit runCommand; }
+, sysroot ? import ./stub-sysroot.nix { inherit runCommand; }
 }:
 let
   pname = "gcc-cross";
@@ -47,6 +47,10 @@ stdenv.mkDerivation {
   configureFlags = [
     "--target=${target}"
     "--with-sysroot=${sysroot}"
+    # libgcc is built without libc headers. With a sysroot, gcc's configure
+    # only does that when --with-newlib is given.
+    "--with-newlib"
+    "--without-headers"
     "--with-gmp=${gmp.dev or gmp}"
     "--with-mpfr=${mpfr.dev or mpfr}"
     "--with-mpc=${libmpc}"

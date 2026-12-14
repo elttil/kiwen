@@ -8,7 +8,7 @@
 , flex
 , zlib
 , target ? "x86_64-salsola"
-, sysroot ? import ./sysroot-headers.nix { inherit runCommand; }
+, sysroot ? import ./stub-sysroot.nix { inherit runCommand; }
 }:
 let
   pname = "binutils-cross";
