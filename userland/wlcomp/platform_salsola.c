@@ -90,9 +90,9 @@ static bool keep_private(int od) {
 static bool frame_map(int frame_od) {
   struct gfx_frame_header *header;
   err_t e;
-  if (ERROR_SUCCESS != (e = sa_mmap(NULL, GFX_FRAME_HEADER_SIZE,
-                                    PROT_READ | PROT_WRITE, MAP_SHARED,
-                                    frame_od, 0, (void **)&header))) {
+  if (ERROR_SUCCESS !=
+      (e = sa_mmap(NULL, GFX_FRAME_HEADER_SIZE, PROT_READ | PROT_WRITE,
+                   MAP_SHARED, frame_od, 0, (void **)&header))) {
     LOG("mmap of the frame header failed: %s (%d)\n", error_name(e), e);
     return false;
   }
@@ -100,9 +100,9 @@ static bool frame_map(int frame_od) {
   u32 height = header->height;
   u64 bytes = gfx_frame_bytes_pitched(header->pitch, height);
   UNUSED(sa_munmap(header, GFX_FRAME_HEADER_SIZE));
-  if (ERROR_SUCCESS != (e = sa_mmap(NULL, bytes, PROT_READ | PROT_WRITE,
-                                    MAP_SHARED, frame_od, 0,
-                                    (void **)&frame))) {
+  if (ERROR_SUCCESS !=
+      (e = sa_mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, frame_od, 0,
+                   (void **)&frame))) {
     LOG("mmap of the frame failed: %s (%d)\n", error_name(e), e);
     return false;
   }
@@ -267,9 +267,12 @@ void output_end(struct rect changed) {
   request.a = frame->frame_seq;
   struct gfx_damage damage = {changed.x0, changed.y0, changed.x1, changed.y1};
   memcpy(request.data, &damage, sizeof(damage));
-  size_t written;
-  UNUSED(fs_write_once(ctl.od, &request, sizeof(request), FS_OFFSET_CURSOR,
-                       &written));
+  // The reply says nothing WM_EVENT_PRESENTED does not, and waiting for it
+  // would hold us for as long as the host takes to show the frame.
+  u64 request_id;
+  if (-1 != write_async(ctl.od, &request, sizeof(request), &request_id)) {
+    async_fs_cancel(request_id);
+  }
 }
 
 bool platform_listen(struct wl_display *display) {

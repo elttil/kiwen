@@ -210,9 +210,9 @@ bool output_poll(struct output_events *out) {
     case FocusOut:
       unfocused = true;
       break;
-	default:
-	  printf("Got unknown event type: %d\n", event.type);
-	  break;
+    default:
+      printf("Got unknown event type: %d\n", event.type);
+      break;
     }
   }
   return true;
