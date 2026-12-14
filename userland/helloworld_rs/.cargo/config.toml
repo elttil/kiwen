@@ -1,2 +1,6 @@
 [build]
 target = "x86_64-unknown-salsola"
+
+[target.x86_64-unknown-salsola]
+# rustc links rust_crt0.o by name; userland/rust_rt installs it here.
+rustflags = ["-L", "native=../../sysroot/lib"]

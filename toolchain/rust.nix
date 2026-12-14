@@ -47,8 +47,8 @@ let
   src = fetchFromGitHub {
     owner = "elttil";
     repo = "rust";
-    rev = "1d4a6793278397aaa62724c9ea7a813f345cc78f";
-    hash = "sha256-c1uHfb3Rz0RU/cnkpW7wpcqhw2Q8mTDOreaHBsRL1nc=";
+    rev = "fc5ee1fde4b0de6a4cf2e9ff6456f8640f5ef33a";
+    hash = "sha256-ftuFWiyy0arHwlEdJsyNMQTLu7PshR6RS+drUuxRwDk=";
   };
 
   # The only submodule a std build reads; rev is the gitlink at src's rev.
