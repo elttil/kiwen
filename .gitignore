@@ -21,3 +21,4 @@ meta/pack_initblob
 meta/test_baseline/
 
 userland/*_rs/target/
+.dev-profile*
