@@ -1,0 +1,5 @@
+exec     = /bin/virtio_gpud /pci /ipc/display
+device   = pci vendor=1af4 device=1050 as /pci
+provides = display as /ipc/display
+priority
+memory   = 64M 32M reserved
