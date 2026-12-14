@@ -2,13 +2,13 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include <errno.h>
 #include <log.h>
-#include <sys/irq.h>
 #include <mount_table.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/inputproto.h>
 #include <sys/io_port.h>
+#include <sys/irq.h>
 #include <unistd.h>
 
 #include "../libfsserver/fsserver.h"
@@ -43,27 +43,46 @@ static u16 key_code(u8 code, bool extended) {
   // 0xE0 prefixes the post-XT keys, whose codes collide with older ones: E0
   // 48 is the up arrow, a bare 48 is keypad 8.
   switch (code) {
-  case 0x1C: return 96;  // keypad Enter
-  case 0x1D: return 97;  // right ctrl
-  case 0x35: return 98;  // keypad /
-  case 0x37: return 99;  // print screen
-  case 0x38: return 100; // right alt
-  case 0x47: return 102; // home
-  case 0x48: return 103; // up
-  case 0x49: return 104; // page up
-  case 0x4B: return 105; // left
-  case 0x4D: return 106; // right
-  case 0x4F: return 107; // end
-  case 0x50: return 108; // down
-  case 0x51: return 109; // page down
-  case 0x52: return 110; // insert
-  case 0x53: return 111; // delete
-  case 0x5B: return 125; // left super
-  case 0x5C: return 126; // right super
-  case 0x5D: return 127; // menu
+  case 0x1C:
+    return 96; // keypad Enter
+  case 0x1D:
+    return 97; // right ctrl
+  case 0x35:
+    return 98; // keypad /
+  case 0x37:
+    return 99; // print screen
+  case 0x38:
+    return 100; // right alt
+  case 0x47:
+    return 102; // home
+  case 0x48:
+    return 103; // up
+  case 0x49:
+    return 104; // page up
+  case 0x4B:
+    return 105; // left
+  case 0x4D:
+    return 106; // right
+  case 0x4F:
+    return 107; // end
+  case 0x50:
+    return 108; // down
+  case 0x51:
+    return 109; // page down
+  case 0x52:
+    return 110; // insert
+  case 0x53:
+    return 111; // delete
+  case 0x5B:
+    return 125; // left super
+  case 0x5C:
+    return 126; // right super
+  case 0x5D:
+    return 127; // menu
   // Among the rest: E0 2A and E0 36, shifts the keyboard makes up around
   // some of the keys above.
-  default: return 0;
+  default:
+    return 0;
   }
 }
 
@@ -303,8 +322,7 @@ static bool ps2_controller_init(void) {
   // 0x55 passed, 0xFC failed; anything else is stray data worth retrying.
   u8 result = ps2_command_call_expect(0xAA, 0x55, 0xFC); // controller self-test
   if (0x55 != result) {
-    LOG("controller self-test failed: expected 0x55 got %02x\n",
-           result);
+    LOG("controller self-test failed: expected 0x55 got %02x\n", result);
     return false;
   }
 
@@ -483,8 +501,8 @@ static void irq_watch(void) {
 }
 
 static void ps2d_poll(void) {
-  // Ack before draining: the line is edge-triggered and masked until acked,
-  // so a byte arriving mid-drain would otherwise raise no interrupt.
+  // Ack before draining: the ack clears the pending interrupt, so one raised
+  // by a byte arriving mid-drain would otherwise be lost.
   for (int i = 0; i < 2; i++) {
     if (irqs[i].fired) {
       irqs[i].fired = false;
@@ -498,10 +516,10 @@ static void ps2d_poll(void) {
 }
 
 static const struct fs_server_ops ps2d_ops = {
-  .open = NULL,
-  .read = ps2d_read,
-  .write = NULL,
-  .close = ps2d_close,
+    .open = NULL,
+    .read = ps2d_read,
+    .write = NULL,
+    .close = ps2d_close,
 };
 
 int main(int argc, char **argv) {
@@ -527,8 +545,8 @@ int main(int argc, char **argv) {
   if (argc >= 7) {
     if (-1 == mount_table_resolve(argv[5], &irqs[0].od, NULL) ||
         -1 == mount_table_resolve(argv[6], &irqs[1].od, NULL)) {
-      LOG("no IRQ capabilities, polling only: %s (errno %d)\n",
-          strerror(errno), errno);
+      LOG("no IRQ capabilities, polling only: %s (errno %d)\n", strerror(errno),
+          errno);
       irqs[0].od = irqs[1].od = -1;
     }
   }

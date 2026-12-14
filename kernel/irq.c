@@ -23,6 +23,9 @@ struct irq_vector {
   bool has_interrupt;
   bool enabled;
   bool is_msi;
+  // A level line stays asserted until its driver services the device, so it
+  // is masked from the interrupt until the ack. An edge is not re-raised.
+  bool level;
   u8 ioapic_id;
   u8 pin;
 };
@@ -57,8 +60,7 @@ static void irq_handler(struct cpu_status *r) {
     lock_release(&irq_vectors_lock);
     return;
   }
-  // A message is an edge: nothing re-raises it, so there is no line to mask.
-  if (!v->is_msi) {
+  if (v->level) {
     ioapic_set_mask_irq(v->ioapic_id, v->pin, true);
   }
   apic_eoi();
@@ -93,6 +95,7 @@ WARN_UNUSED static err_t irq_enable_line(u8 vector, u8 ioapic_id, u8 pin,
 
   v->enabled = true;
   v->is_msi = false;
+  v->level = level;
   v->has_interrupt = false;
   v->ioapic_id = ioapic_id;
   v->pin = pin;
@@ -104,8 +107,8 @@ WARN_UNUSED static err_t irq_enable_line(u8 vector, u8 ioapic_id, u8 pin,
     return ERROR_NO_MEMORY;
   }
   lock_release(&irq_vectors_lock);
-  ioapic_handler_install(ioapic_id, pin, vector, active_low, level,
-                         irq_handler, 0);
+  ioapic_handler_install(ioapic_id, pin, vector, active_low, level, irq_handler,
+                         0);
   return ERROR_SUCCESS;
 }
 
@@ -162,6 +165,7 @@ WARN_UNUSED err_t irq_msi_allocate(u8 *out_vector) {
     }
     v->enabled = true;
     v->is_msi = true;
+    v->level = false;
     v->has_interrupt = false;
     list_object_init(&v->listeners);
     handler_install((u8)vector, irq_handler, 0);
@@ -231,7 +235,7 @@ WARN_UNUSED err_t irq_ack(struct object *obj) {
     return was_pending ? ERROR_SUCCESS : ERROR_READ_WOULD_BLOCK;
   }
   v->has_interrupt = false;
-  if (!v->is_msi) {
+  if (v->level) {
     ioapic_set_mask_irq(v->ioapic_id, v->pin, false);
   }
   lock_release(&irq_vectors_lock);
@@ -254,7 +258,7 @@ void irq_close(struct object *obj) {
   // does.
   if (0 == list_object_num_entries(&v->listeners) && v->has_interrupt) {
     v->has_interrupt = false;
-    if (!v->is_msi) {
+    if (v->level) {
       ioapic_set_mask_irq(v->ioapic_id, v->pin, false);
     }
   }
