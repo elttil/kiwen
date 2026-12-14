@@ -560,5 +560,12 @@ int main(int argc, char **argv) {
   int server_channels[] = {keyboard_conn, mouse_conn};
   irq_watch();
   fs_server_set_own_output(FS_OP_READ);
-  fs_server_run(server_channels, 2, &ps2d_ops, ps2d_poll);
+  if (!fs_server_init(server_channels, 2, &ps2d_ops)) {
+    return 1;
+  }
+  for (;;) {
+    fs_server_wait(-1 == irqs[0].od ? 10 : -1);
+    fs_server_dispatch();
+    ps2d_poll();
+  }
 }
