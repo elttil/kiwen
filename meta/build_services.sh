@@ -17,12 +17,14 @@ fi
 make -j`nproc` -C userland/libc
 make -j`nproc` -C userland/libc install
 
-echo "== services =="
-# wlcomp and every program with a window link against it.
+echo "== libwayland =="
+# wlcomp and every program with a window link against it. It needs libc
+# installed above.
 if [ ! -f thirdparty/wayland/build/salsola/prefix/lib/libwayland-server.a ]; then
-  echo "build_services: no libwayland for Salsola, run thirdparty/wayland/build.sh" >&2
-  exit 1
+  ./thirdparty/wayland/build.sh
 fi
+
+echo "== services =="
 if [ "$1" = "clean" ]; then
   find userland -name '*.o' -not -path 'userland/libc/*' -delete
   for d in $SERVICES init usbd; do

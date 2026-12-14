@@ -3,7 +3,8 @@
 # Builds libwayland for this machine and for Salsola, from upstream's source
 # with wayland.patch applied. Each lands in its own prefix under build/;
 # nothing is installed into sysroot/.
-# Run inside: nix-shell -p meson ninja pkg-config libffi expat
+# Needs meson, ninja, pkg-config, libffi and expat; the dev shell has them.
+# meta/build_services.sh runs this when libwayland is missing.
 # Usage: build.sh [stage...]   stages: linux ffi salsola
 #   linux    libwayland and wayland-scanner for this machine, in
 #            build/linux/prefix. The salsola stage runs its wayland-scanner.

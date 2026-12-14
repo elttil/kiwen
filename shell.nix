@@ -18,6 +18,17 @@ pkgs.mkShell {
     pkgs.e2fsprogs
     pkgs.cargo
     pkgs.clang-tools
+    pkgs.meson
+    pkgs.ninja
+    pkgs.pkg-config
+    pkgs.curl
+  ];
+
+  # The libwayland for this machine that thirdparty/wayland/build.sh builds
+  # links these.
+  buildInputs = [
+    pkgs.libffi
+    pkgs.expat
   ];
 
   shellHook = ''

@@ -52,7 +52,9 @@ git submodule update --init toolchain/rust
 
 ## Building the OS
 
-Needs nasm, grub-mkrescue, xorriso, mke2fs and clang-format.
+Needs nasm, grub-mkrescue, xorriso, mke2fs and clang-format, and meson,
+ninja, pkg-config, libffi, expat and curl for libwayland. The Nix shell
+has them all.
 
 ```sh
 git submodule update --init kernel/acpi/uACPI
