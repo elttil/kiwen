@@ -3,33 +3,68 @@
 An attempt at a modern capability based UNIX-like microkernel OS
 targeting amd64.
 
-## Building the Toolchain
+## Quick start
 
-This project has a custom GCC, Binutils and Rust toolchain.
+With Nix (flakes enabled) and a machine that can run KVM:
 
-### Build the Toolchain (NixOS)
+```sh
+git clone https://github.com/elttil/kiwen.git
+cd kiwen
+git submodule update --init kernel/acpi/uACPI
+nix develop --profile .dev-profile   # first time: builds the toolchain
+./meta/build.sh
+./meta/run.sh
+```
 
-#### With flakes
+The first `nix develop` compiles the cross toolchain (Binutils, GCC and
+Rust), which takes a long time; GCC alone is around half an hour.
+Everything after that is quick.
 
-Enable flakes once, in `configuration.nix`:
+## The toolchain
+
+The OS is built with its own GCC, Binutils and Rust, targeting
+`x86_64-salsola`.
+
+### With Nix
+
+Enable flakes once. On NixOS, in `configuration.nix`:
 
 ```nix
 nix.settings.experimental-features = [ "nix-command" "flakes" ];
 ```
 
-then:
+Elsewhere, add `experimental-features = nix-command flakes` to
+`~/.config/nix/nix.conf`.
+
+Build the toolchain and save the shell as a profile:
 
 ```sh
-nix develop
+nix develop --profile .dev-profile
 ```
 
-#### Without flakes
+From then on, enter the shell from the saved profile:
 
 ```sh
-nix-shell
+nix develop ./.dev-profile
 ```
 
-### Build the Toolchain (other distributions)
+This skips evaluating the flake, so it is close to instant. The `./`
+matters: without it Nix reads `.dev-profile` as a flake name. The profile
+also keeps the toolchain from being removed by `nix-collect-garbage`.
+
+Run `nix develop --profile .dev-profile` again after changing
+`flake.nix`, `flake.lock`, `shell.nix` or anything in `toolchain/`.
+`.dev-profile` points into your own Nix store, so git ignores it and each
+machine makes its own.
+
+Changes to the OS's headers or libc do not rebuild the toolchain. GCC
+and Binutils are built against an empty sysroot, and the OS build points
+them at the real headers and libraries in `sysroot/` on the command line.
+
+Without flakes, `nix-shell` gives the same shell, but evaluates it on
+every entry.
+
+### Without Nix
 
 Needs a C compiler, make, bison, flex, texinfo, GMP, MPFR and MPC.
 
@@ -40,10 +75,8 @@ git submodule update --init toolchain/binutils-gdb toolchain/gcc
 export PATH="$PWD/toolchain/bin/bin:$PATH"
 ```
 
-### Rust (other distributions)
-
-Optional: without it the build skips the Rust programs. The Nix shell
-already has it. Otherwise this needs cargo:
+Rust is optional here; without it the build skips the Rust programs. To
+build it, with cargo installed:
 
 ```sh
 git submodule update --init toolchain/rust
@@ -52,28 +85,46 @@ git submodule update --init toolchain/rust
 
 ## Building the OS
 
-Needs nasm, grub-mkrescue, xorriso, mke2fs and clang-format, and meson,
-ninja, pkg-config, libffi, expat and curl for libwayland. The Nix shell
-has them all.
+The Nix shell has everything this needs. Without Nix, install nasm,
+grub-mkrescue, xorriso, mke2fs, clang-format, meson, ninja, pkg-config,
+libffi, expat and curl.
 
 ```sh
 git submodule update --init kernel/acpi/uACPI
 ./meta/build.sh
 ```
 
-This produces `kernel/salsola.iso` and `meta/disk.img`.
+This produces `kernel/salsola.iso` and `meta/disk.img`. Later runs only
+rebuild what changed; `./meta/build.sh clean` rebuilds everything.
+
+The first build downloads libwayland and libffi and builds them into
+`thirdparty/wayland/build/`. After editing `thirdparty/wayland/wayland.patch`,
+delete `thirdparty/wayland/build/` so the patch is applied again.
 
 ## Running
 
-Needs QEMU.
+Needs QEMU and access to KVM (`/dev/kvm`).
 
 ```sh
 ./meta/run.sh
 ```
 
-Logs go to `logs/serial.log`.
+The serial log goes to the terminal and to `logs/serial.log`. The
+machine has a virtio GPU, a virtio network card and 2 GiB of memory.
 
-## Creating an USB image
+Options:
+
+| Option               | Effect                                          |
+| -------------------- | ----------------------------------------------- |
+| `--headless`         | No display window                               |
+| `--cores=N`          | Number of CPU cores (default 4)                 |
+| `--nic=DEVICE`       | QEMU network device (default `virtio-net`)      |
+| `--tap=IFNAME`       | Use a tap interface instead of user networking  |
+| `--iommu`            | q35 machine with an Intel IOMMU                 |
+| `--audio[=FILE]`     | AC'97 sound card recorded to a WAV file         |
+| `--audio-out[=DRV]`  | AC'97 sound card played on the host (`pipewire`)|
+
+## Creating a USB image
 
 ```sh
 ./meta/make_usb_image.sh
