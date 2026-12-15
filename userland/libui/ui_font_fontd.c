@@ -15,50 +15,57 @@ err_t ui_font_open_fontd(struct ui_font *f, const char *face, int px) {
   int req;
   int connection;
   int ctl;
+  int atlas_od;
+  void *atlas = NULL;
+  size_t bytes;
   err_t e;
   if (ERROR_SUCCESS !=
-          (e = open_async_status(path, O_RDWR, &req, &connection)) ||
-      ERROR_SUCCESS != (e = open_result_status(req, connection, &ctl))) {
+      (e = open_async_status(path, O_RDWR, &req, &connection))) {
+    return e;
+  }
+  if (ERROR_SUCCESS != (e = open_result_status(req, connection, &ctl))) {
     return e;
   }
 
-  int atlas_od;
-  if (ERROR_SUCCESS != (e = open_async_on_status(ctl, "atlas", O_RDONLY, &req,
-                                                 &connection)) ||
-      ERROR_SUCCESS != (e = open_result_status(req, connection, &atlas_od))) {
-    close(ctl);
-    return e;
+  if (ERROR_SUCCESS !=
+      (e = open_async_on_status(ctl, "atlas", O_RDONLY, &req, &connection))) {
+    goto err_ctl;
+  }
+  if (ERROR_SUCCESS != (e = open_result_status(req, connection, &atlas_od))) {
+    goto err_ctl;
   }
 
   // Two maps: the region's length is in its header. Read/write because it
   // is shared memory rather than a file; nothing here writes to it.
-  void *atlas = NULL;
   if (ERROR_SUCCESS !=
       (e = sa_mmap(NULL, sizeof(struct font_atlas), PROT_READ | PROT_WRITE,
                    MAP_SHARED, atlas_od, 0, &atlas))) {
-    close(atlas_od);
-    close(ctl);
-    return e;
+    goto err_atlas_od;
   }
-  size_t bytes = ((struct font_atlas *)atlas)->sheet_offset +
-                 ((struct font_atlas *)atlas)->sheet_bytes;
+  bytes = ((struct font_atlas *)atlas)->sheet_offset +
+          ((struct font_atlas *)atlas)->sheet_bytes;
   UNUSED(sa_munmap(atlas, sizeof(struct font_atlas)));
 
   if (ERROR_SUCCESS != (e = sa_mmap(NULL, bytes, PROT_READ | PROT_WRITE,
                                     MAP_SHARED, atlas_od, 0, &atlas))) {
-    close(atlas_od);
-    close(ctl);
-    return e;
+    goto err_atlas_od;
   }
   close(atlas_od); // the mapping holds its own reference
 
   if (ERROR_SUCCESS != (e = ui_font_from_atlas(f, atlas, ctl))) {
-    UNUSED(sa_munmap(atlas, bytes));
-    close(ctl);
-    return e;
+    goto err_atlas;
   }
   f->atlas_bytes = bytes;
   return ERROR_SUCCESS;
+err_atlas:
+  UNUSED(sa_munmap(atlas, bytes));
+  close(ctl);
+  return e;
+err_atlas_od:
+  close(atlas_od);
+err_ctl:
+  close(ctl);
+  return e;
 }
 
 err_t ui_font_open(struct ui_font *f, const char *face, int px) {
