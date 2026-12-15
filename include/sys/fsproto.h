@@ -83,11 +83,11 @@ enum {
   FS_OP_GET_BUF = 22,
   // A watch on `path`, resolved as MKDIR's: the directory must exist, the
   // name need not. After a successful reply the reply channel gets an empty
-  // message per change: the name created, removed or renamed over, or its
-  // file written through a connection that has since closed. The directory
-  // is followed, not the path to it. Messages past a full queue are dropped.
-  // The server closes its end when the directory is removed or a message
-  // cannot be paid for. Optional (ERROR_OPERATION_NOT_SUPPORTED).
+  // message per change: the name removed or renamed over, or its file
+  // created or written through a connection that has since closed. The
+  // directory is followed, not the path to it. Messages past a full queue are
+  // dropped. The server closes its end when the directory is removed or a
+  // message cannot be paid for. Optional (ERROR_OPERATION_NOT_SUPPORTED).
   FS_OP_WATCH = 23,
 };
 

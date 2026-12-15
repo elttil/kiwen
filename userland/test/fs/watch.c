@@ -128,14 +128,30 @@ TEST(watch_on_a_missing_name_sees_it_created_and_removed) {
   int w = watch_open(path);
   CHECK(!watch_message(w, 0));
 
-  // The create, then the write once make_file() closes.
+  // Once, when make_file() closes: not while the file is still empty.
   REQUIRE(make_file(path, "x", 1));
-  CHECK_EQ(watch_count(w, 2), 2);
+  CHECK_EQ(watch_count(w, 1), 1);
   CHECK(!watch_message(w, WATCH_QUIET_MS));
 
   REQUIRE_POSIX(unlink(path));
   CHECK(watch_message(w, 0));
 
+  sa_close(w);
+  scratch_done(dir);
+}
+
+TEST(watch_reports_a_new_file_when_its_creator_closes) {
+  char dir[FS_PATH], path[FS_PATH];
+  scratch_make(dir, sizeof(dir), "watch-create");
+  path_join(path, sizeof(path), dir, "theme");
+  int w = watch_open(path);
+  int fd = open(path, O_WRONLY | O_CREAT, 0644);
+  REQUIRE_POSIX(fd);
+  CHECK(!watch_message(w, WATCH_QUIET_MS));
+  REQUIRE(write_all(fd, "x", 1));
+  CHECK(!watch_message(w, WATCH_QUIET_MS));
+  REQUIRE_POSIX(close(fd));
+  CHECK_EQ(watch_count(w, 1), 1);
   sa_close(w);
   scratch_done(dir);
 }
@@ -151,7 +167,7 @@ TEST(watch_wakes_a_waiting_receive) {
   path_join(path, sizeof(path), dir, "theme");
   int w = watch_open(path);
   int child = test_spawn(touch_later, path);
-  CHECK_EQ(watch_count(w, 2), 2);
+  CHECK_EQ(watch_count(w, 1), 1);
   CHECK_EQ(test_wait(child, WATCH_WAIT_MS), 0);
   sa_close(w);
   scratch_done(dir);

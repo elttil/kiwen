@@ -1764,6 +1764,20 @@ static bool watch_fire(const struct watch *w) {
   return false;
 }
 
+// A file created empty: watches follow it at once, and hear of it when its
+// creator closes.
+static void watch_name_created(u32 dir, struct sv name, u32 inode_num) {
+  for (size_t i = 0; i < num_watches; i++) {
+    if (watches[i].dir != dir) {
+      continue;
+    }
+    if (!sv_eq(sv_init(watches[i].name, watches[i].name_length), name)) {
+      continue;
+    }
+    watches[i].inode_num = inode_num;
+  }
+}
+
 // Entry `name` in directory `dir` now links to `inode_num`, 0 for nothing.
 static void watch_name_changed(u32 dir, struct sv name, u32 inode_num) {
   for (size_t i = 0; i < num_watches;) {
@@ -2560,8 +2574,13 @@ static err_t open_create(struct pending *p, u32 dir_num, struct sv name) {
   inode.last_modification_time = now;
   inode_put(inode_num, &inode);
   dir_insert(dir_num, room, name, inode_num, TYPE_INDICATOR_REGULAR);
-  watch_name_changed(dir_num, name, inode_num);
-  return open_done(p, inode_num, false);
+  watch_name_created(dir_num, name, inode_num);
+  err_t e;
+  if (ERROR_SUCCESS != (e = open_done(p, inode_num, true))) {
+    // Created, with no connection to report it at close.
+    watch_inode_changed(inode_num);
+  }
+  return e;
 }
 
 // A path whose last name would be in a file: through a file named on the

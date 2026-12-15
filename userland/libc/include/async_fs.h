@@ -57,9 +57,8 @@ err_t read_result_status(int reply_od, void *buf, size_t count, size_t *out_n);
 // FS_OP_WATCH: *out_od is a channel reader, paid for by
 // sa_default_allocator(), with an empty message per change to `path`.
 // Watch before reading the file, or a change in between is missed. Receive
-// until ERROR_READ_WOULD_BLOCK before rereading: a burst queues many. A new
-// file is reported before its bytes are written, and again at its writer's
-// close. ERROR_IPC_CHANNEL_CLOSED: the server ended the watch.
+// until ERROR_READ_WOULD_BLOCK before rereading: a burst queues many.
+// ERROR_IPC_CHANNEL_CLOSED: the server ended the watch.
 err_t fs_watch(const char *path, int *out_od);
 
 // FS_OP_ATTACH: the first `length` bytes of shared-memory object `shm`,
