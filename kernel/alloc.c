@@ -214,16 +214,6 @@ WARN_UNUSED err_t task_alloc_mint(int parent_od, u64 tier, u64 virtual_limit,
   return task_od_publish(parent, child, out_od);
 }
 
-static void alloc_respend(volatile u64 *spent, u64 old_limit, u64 new_limit) {
-  u64 was = alloc_mint_charge(old_limit);
-  u64 now = alloc_mint_charge(new_limit);
-  if (now >= was) {
-    atomic_fetch_add_u64(spent, now - was);
-  } else {
-    spend_give(spent, was - now);
-  }
-}
-
 // In place rather than a narrower child, so the allocator keeps its kheap.
 WARN_UNUSED err_t task_alloc_reduce(int od, u64 virtual_limit,
                                     u64 resident_limit) {
@@ -232,31 +222,69 @@ WARN_UNUSED err_t task_alloc_reduce(int od, u64 virtual_limit,
   if (OBJECT_TYPE_ALLOCATOR != a->type) {
     return ERROR_INVALID_OD;
   }
+  // The old limits are read under the tree lock too, so two reduces cannot
+  // both move the minter's charge from the same old limit, nor a slower one
+  // raise the limit a faster one set.
+  lock_acquire(&alloc_tree_lock);
   u64 old_virtual = a->as.allocator.virtual_limit;
   u64 old_resident = a->as.allocator.resident_limit;
   u64 v = (virtual_limit < old_virtual) ? virtual_limit : old_virtual;
   u64 r = (resident_limit < old_resident) ? resident_limit : old_resident;
   if (v < atomic_load_u64(&a->as.allocator.virtual_spent)) {
-    return ERROR_NO_MEMORY;
+    goto err_alloc_reduce_no_memory;
   }
   if (r < atomic_load_u64(&a->as.allocator.resident_spent)) {
-    return ERROR_NO_MEMORY;
+    goto err_alloc_reduce_no_memory;
   }
   // A reserve's resident limit is the run of frames it holds.
   if (ALLOC_TIER_RESERVED == a->as.allocator.tier && r != old_resident) {
-    return ERROR_INVALID_ARGUMENT;
+    goto err_alloc_reduce_invalid;
   }
 
-  lock_acquire(&alloc_tree_lock);
+  u64 virtual_was = alloc_mint_charge(old_virtual);
+  u64 virtual_now = alloc_mint_charge(v);
+  u64 resident_was = alloc_mint_charge(old_resident);
+  u64 resident_now = alloc_mint_charge(r);
   struct object *minter = a->as.allocator.minter;
   if (minter) {
-    alloc_respend(&minter->as.allocator.virtual_spent, old_virtual, v);
-    alloc_respend(&minter->as.allocator.resident_spent, old_resident, r);
+    // Only an unlimited limit made finite raises the charge. That is checked
+    // against wrapping alone: an unlimited child was never bound by its
+    // minter's limit. Raises first, as only they can fail.
+    if (virtual_now > virtual_was) {
+      if (!spend_take(&minter->as.allocator.virtual_spent, ALLOC_NO_LIMIT,
+                      virtual_now - virtual_was)) {
+        goto err_alloc_reduce_no_memory;
+      }
+    }
+    if (resident_now > resident_was) {
+      if (!spend_take(&minter->as.allocator.resident_spent, ALLOC_NO_LIMIT,
+                      resident_now - resident_was)) {
+        goto err_alloc_reduce_virtual;
+      }
+    }
+    if (virtual_now < virtual_was) {
+      spend_give(&minter->as.allocator.virtual_spent,
+                 virtual_was - virtual_now);
+    }
+    if (resident_now < resident_was) {
+      spend_give(&minter->as.allocator.resident_spent,
+                 resident_was - resident_now);
+    }
   }
   a->as.allocator.virtual_limit = v;
   a->as.allocator.resident_limit = r;
   lock_release(&alloc_tree_lock);
   return ERROR_SUCCESS;
+err_alloc_reduce_virtual:
+  if (virtual_now > virtual_was) {
+    spend_give(&minter->as.allocator.virtual_spent, virtual_now - virtual_was);
+  }
+err_alloc_reduce_no_memory:
+  lock_release(&alloc_tree_lock);
+  return ERROR_NO_MEMORY;
+err_alloc_reduce_invalid:
+  lock_release(&alloc_tree_lock);
+  return ERROR_INVALID_ARGUMENT;
 }
 
 void alloc_object_released(struct object *obj) {
