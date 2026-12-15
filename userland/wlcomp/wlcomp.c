@@ -2244,6 +2244,12 @@ static int frame_tick(void *data) {
   struct surface *s;
   uint32_t now = time_ms();
   wl_list_for_each(s, &surfaces, link) {
+    // A window on another workspace is told to draw once it is shown.
+    if (s->configured) {
+      if (s->workspace != workspace_current) {
+        continue;
+      }
+    }
     struct wl_resource *callback, *next;
     wl_resource_for_each_safe(callback, next, &s->frames) {
       wl_callback_send_done(callback, now);
