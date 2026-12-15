@@ -72,11 +72,6 @@ WARN_UNUSED err_t task_alloc_reduce(int od, u64 limit) {
   if (OBJECT_TYPE_ALLOCATOR != a->type) {
     return ERROR_INVALID_OD;
   }
-  // A reserve's limit is the run of frames it holds, which never changes.
-  if (ALLOC_TIER_RESERVED == a->as.allocator.tier &&
-      limit < a->as.allocator.limit) {
-    return ERROR_INVALID_ARGUMENT;
-  }
   if (!frame_payer_lower(a, limit)) {
     return ERROR_NO_MEMORY;
   }

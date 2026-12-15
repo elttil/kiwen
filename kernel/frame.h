@@ -58,8 +58,9 @@ WARN_UNUSED bool frame_reserve_acquire(struct object *reserve,
 // nothing is charged to it either, frame_take_dead() hands it out. Returns
 // the run's bitmap, or NULL, for the caller to kfree().
 WARN_UNUSED u64 *frame_payer_close(struct object *alloc);
-// Lowers `alloc`'s limit to `limit` if that is lower. False, changing
-// nothing, when it is below what is already charged.
+// Lowers `alloc`'s limit to `limit` if that is lower. A reserve gives back
+// the idle frames at the end of its run, down to the new limit. False,
+// changing nothing, when it is below what is already charged.
 WARN_UNUSED bool frame_payer_lower(struct object *alloc, u64 limit);
 // The closed allocators with nothing charged, linked through dead_next, now
 // the caller's to free.

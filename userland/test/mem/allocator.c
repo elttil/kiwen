@@ -289,7 +289,7 @@ TEST(alloc_reserved_tier) {
   void *x = NULL;
   REQUIRE_OK(try_map(r, MIB, &x));
   memset(x, 0x31, 64 * PAGE);
-  CHECK_ERR(sa_alloc_reduce(r, 128), ERROR_INVALID_ARGUMENT);
+  CHECK_ERR(sa_alloc_reduce(r, 32), ERROR_NO_MEMORY);
   CHECK_OK(sa_alloc_reduce(r, 256));
   CHECK_ERR(try_mint(r, BE, 16), ERROR_INVALID_ARGUMENT);
   CHECK_ERR(try_mint(r, RESERVED, 512), ERROR_NO_MEMORY);
@@ -297,6 +297,26 @@ TEST(alloc_reserved_tier) {
   CHECK_EQ(((char *)x)[64 * PAGE - 1], 0x31);
   CHECK_OK(sa_munmap(x, MIB));
   close(r);
+}
+
+// The run's idle end goes back to the minter, which can reserve it again.
+TEST(alloc_reserve_reduce_gives_back_its_idle_frames) {
+  int p = mem_mint(BE, 400);
+  int r = mint_from(p, RESERVED, 300);
+  CHECK_ERR(try_mint(p, RESERVED, 200), ERROR_NO_MEMORY);
+  void *x = NULL;
+  REQUIRE_OK(try_map(r, MIB, &x));
+  memset(x, 0x32, 16 * PAGE);
+  CHECK_OK(sa_alloc_reduce(r, 64));
+  CHECK_OK(try_mint(p, RESERVED, 200));
+  err_t why;
+  size_t more = commit_pages((char *)x + 16 * PAGE, 256 - 16, &why);
+  CHECK_ERR(why, ERROR_INVALID_USER_MEMORY);
+  CHECK_LE(more, 64 - 16);
+  CHECK_EQ(((char *)x)[16 * PAGE - 1], 0x32);
+  CHECK_OK(sa_munmap(x, MIB));
+  close(r);
+  close(p);
 }
 
 TEST(alloc_reserved_mint_is_charged_to_the_minter) {

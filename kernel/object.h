@@ -173,7 +173,8 @@ struct object {
       struct object *dead_next;
       // What ALLOC_TIER_RESERVED means: `reserve_frames` frames from
       // `reserve_base`, taken out of the frame allocator at mint and held
-      // until this object is closed, with one bit per frame in
+      // until a reduce gives back their idle end or this object is closed,
+      // with one bit per frame in
       // `reserve_bits` saying which are handed out. `reserve_bits` is NULL
       // on a best-effort allocator and on a closed reserve, and testing it
       // is what tells the frame allocator which pool to draw from. Guarded

@@ -650,6 +650,28 @@ bool frame_payer_lower(struct object *alloc, u64 limit) {
     frame_lock_release(&held);
     return false;
   }
+  if (alloc->as.allocator.reserve_bits) {
+    // The idle frames at the end of the run go back where it came from, down
+    // to the new limit, and stop being charged above it. reserve_take() fills
+    // from the bottom, so a frame still handed out rarely keeps many.
+    u64 keep = alloc->as.allocator.reserve_frames;
+    while (keep > limit && !reserve_bit(alloc, keep - 1)) {
+      keep--;
+    }
+    struct object *parent = alloc->as.allocator.minter;
+    struct object *pool = pool_of(parent);
+    paddr_t base = alloc->as.allocator.reserve_base;
+    for (u64 i = keep; i < alloc->as.allocator.reserve_frames; i++) {
+      paddr_t frame = base + i * PAGE_SIZE;
+      if (pool) {
+        reserve_give(pool, frame);
+      } else {
+        frames_mark_free(&held, frame, 1);
+      }
+    }
+    credit(&held, parent, alloc->as.allocator.reserve_frames - keep, pool);
+    alloc->as.allocator.reserve_frames = keep;
+  }
   // Atomic for alloc_mint(), which reads it without frame_lock.
   atomic_store_u64(&alloc->as.allocator.limit, limit);
   frame_lock_release(&held);

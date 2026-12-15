@@ -94,7 +94,8 @@ enum alloc_tier {
 #define SYS_ALLOC_MINT 62
 // SYS_ALLOC_REDUCE(od, limit): the limit becomes the lower of `limit` and the
 // current one (ALLOC_NO_LIMIT keeps it), for every holder. Refused below what
-// is already spent.
+// is already spent. A reserve gives the idle frames at the end of its run
+// back to `parent`.
 #define SYS_ALLOC_REDUCE 63
 
 // Record layouts for these are in sys/usage.h.
