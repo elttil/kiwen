@@ -1253,8 +1253,9 @@ static void handle_rename(struct fs_server_request *r, struct fs_request *req,
 
 static void handle_truncate(struct fs_server_request *r,
                             struct fs_request *req) {
+  // POSIX: EBADF for a descriptor not open for writing.
   if (!fs_conn_writable(r->conn)) {
-    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    fs_server_complete(r, ERROR_INVALID_OD);
     return;
   }
   if (!g_ops->truncate) {
