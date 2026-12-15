@@ -6,3 +6,5 @@ viewporter-server-protocol.h
 viewporter-protocol.c
 kiwen-background-server-protocol.h
 kiwen-background-protocol.c
+kiwen-bar-server-protocol.h
+kiwen-bar-protocol.c

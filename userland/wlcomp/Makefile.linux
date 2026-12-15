@@ -11,14 +11,15 @@ LDLIBS=$(WAYLAND)/lib/libwayland-server.a $(shell pkg-config --libs x11 libffi) 
 
 OBJ=$(OUT)/wlcomp.o $(OUT)/platform_linux.o $(OUT)/keymap.o \
 	$(OUT)/xdg-shell-protocol.o $(OUT)/viewporter-protocol.o \
-	$(OUT)/kiwen-background-protocol.o
+	$(OUT)/kiwen-background-protocol.o $(OUT)/kiwen-bar-protocol.o
 
 $(OUT)/wlcomp: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(LDLIBS)
 
 $(OUT)/%.o: %.c $(OUT)/xdg-shell-server-protocol.h \
 		$(OUT)/viewporter-server-protocol.h \
-		$(OUT)/kiwen-background-server-protocol.h
+		$(OUT)/kiwen-background-server-protocol.h \
+		$(OUT)/kiwen-bar-server-protocol.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OUT)/xdg-shell-protocol.o: $(OUT)/xdg-shell-protocol.c
@@ -51,6 +52,17 @@ $(OUT)/kiwen-background-server-protocol.h: protocol/kiwen-background.xml
 	$(SCANNER) server-header $< $@
 
 $(OUT)/kiwen-background-protocol.c: protocol/kiwen-background.xml
+	mkdir -p $(OUT)
+	$(SCANNER) private-code $< $@
+
+$(OUT)/kiwen-bar-protocol.o: $(OUT)/kiwen-bar-protocol.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/kiwen-bar-server-protocol.h: protocol/kiwen-bar.xml
+	mkdir -p $(OUT)
+	$(SCANNER) server-header $< $@
+
+$(OUT)/kiwen-bar-protocol.c: protocol/kiwen-bar.xml
 	mkdir -p $(OUT)
 	$(SCANNER) private-code $< $@
 

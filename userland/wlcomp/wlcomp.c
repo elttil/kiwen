@@ -13,6 +13,7 @@
 
 #include "keymap.h"
 #include "kiwen-background-server-protocol.h"
+#include "kiwen-bar-server-protocol.h"
 #include "platform.h"
 #include "viewporter-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
@@ -33,11 +34,15 @@
 #define WL_OUTPUT_VERSION 2
 #define WP_VIEWPORTER_VERSION 1
 #define KIWEN_BACKGROUND_VERSION 1
+#define KIWEN_BAR_VERSION 1
 
 // What a client does with a key that stays down: this many repeats a second,
 // starting after this many milliseconds.
 #define REPEAT_RATE 25
 #define REPEAT_DELAY_MS 600
+
+// SUPER+1 shows workspace 0, SUPER+9 workspace 8.
+#define WORKSPACES 9
 
 // Linux input event codes, which is what an output_key carries.
 #define KEY_1 2
@@ -119,6 +124,8 @@ struct surface {
   // Its kiwen_background_surface, or NULL. The role object's user data is
   // this surface, or NULL once the surface lost the role or was destroyed.
   struct wl_resource *background_role;
+  // Its kiwen_bar_surface, or NULL, the same way.
+  struct wl_resource *bar_role;
 
   // The committed buffer, read by composite() until a commit replaces it.
   // NULL while none is committed.
@@ -142,6 +149,9 @@ static struct surface *focus;     // the window that has the keyboard, or NULL
 static int32_t workspace_current; // the workspace on the screen
 // The surface drawn under every window, or NULL for BACKGROUND.
 static struct surface *background;
+// The surface across the top of the screen, `bar_height` pixels tall, or NULL.
+static struct surface *bar;
+static int32_t bar_height;
 static struct wl_event_source *frame_timer;
 // The part of the screen composite() has to draw again.
 static struct rect damage;
@@ -356,13 +366,33 @@ static void pointer_send_frame(struct wl_resource *resource) {
   }
 }
 
+// The part of the screen inside the border of `s`, where its pixels go.
+static struct rect surface_inside(const struct surface *s) {
+  return rect_at(s->x + BORDER, s->y + BORDER, s->frame_width - 2 * BORDER,
+                 s->frame_height - 2 * BORDER);
+}
+
+// Where the pixels of `s` go: the whole screen for the background, the top
+// of it for the bar, inside the border for a window.
+static struct rect surface_area(const struct surface *s) {
+  int32_t width, height;
+  output_size(&width, &height);
+  if (background == s) {
+    return rect_at(0, 0, width, height);
+  }
+  if (bar == s) {
+    return rect_at(0, 0, width, bar_height);
+  }
+  return surface_inside(s);
+}
+
 // Where the pointer is, counted from the top left of the pixels of `s`.
 static wl_fixed_t pointer_surface_x(struct surface *s) {
-  return wl_fixed_from_int(pointer_x - s->x - BORDER);
+  return wl_fixed_from_int(pointer_x - surface_area(s).x0);
 }
 
 static wl_fixed_t pointer_surface_y(struct surface *s) {
-  return wl_fixed_from_int(pointer_y - s->y - BORDER);
+  return wl_fixed_from_int(pointer_y - surface_area(s).y0);
 }
 
 // The four below reach every wl_pointer of the client that owns `s`.
@@ -526,6 +556,12 @@ static void surface_resource_destroy(struct wl_resource *resource) {
   if (background == s) {
     background = NULL;
   }
+  if (s->bar_role) {
+    wl_resource_set_user_data(s->bar_role, NULL);
+  }
+  if (bar == s) {
+    bar = NULL;
+  }
   wl_list_remove(&s->link);
   surface_unmap(s);
   free(s);
@@ -604,23 +640,6 @@ static void surface_hold_buffer(struct surface *s, struct wl_resource *buffer) {
   s->buffer = buffer;
   s->buffer_destroy.notify = surface_buffer_destroyed;
   wl_resource_add_destroy_listener(buffer, &s->buffer_destroy);
-}
-
-// The part of the screen inside the border of `s`, where its pixels go.
-static struct rect surface_inside(const struct surface *s) {
-  return rect_at(s->x + BORDER, s->y + BORDER, s->frame_width - 2 * BORDER,
-                 s->frame_height - 2 * BORDER);
-}
-
-// Where the pixels of `s` go: the whole screen for the background, inside
-// the border for a window.
-static struct rect surface_area(const struct surface *s) {
-  if (background == s) {
-    int32_t width, height;
-    output_size(&width, &height);
-    return rect_at(0, 0, width, height);
-  }
-  return surface_inside(s);
 }
 
 static void surface_commit(struct wl_client *client,
@@ -986,6 +1005,11 @@ static void wm_base_get_xdg_surface(struct wl_client *client,
   if (s->background_role) {
     wl_resource_post_error(resource, XDG_WM_BASE_ERROR_ROLE,
                            "the wl_surface is the background");
+    return;
+  }
+  if (s->bar_role) {
+    wl_resource_post_error(resource, XDG_WM_BASE_ERROR_ROLE,
+                           "the wl_surface is the bar");
     return;
   }
   s->xdg_surface = wl_resource_create(client, &xdg_surface_interface,
@@ -1389,6 +1413,11 @@ static void background_get_surface(struct wl_client *client,
                            "the wl_surface is already the background");
     return;
   }
+  if (s->bar_role) {
+    wl_resource_post_error(resource, KIWEN_BACKGROUND_ERROR_ROLE,
+                           "the wl_surface is the bar");
+    return;
+  }
   struct wl_resource *role =
       wl_resource_create(client, &kiwen_background_surface_interface,
                          wl_resource_get_version(resource), id);
@@ -1591,6 +1620,11 @@ static void composite(void) {
     }
     window_draw(&f, clip, s);
   }
+  if (bar) {
+    if (bar->shm) {
+      blit(&f, clip, bar);
+    }
+  }
   if (pointer_in_frame) {
     pointer_draw(&f, clip);
   }
@@ -1729,6 +1763,144 @@ static void focus_to_workspace(int32_t workspace) {
   damage_screen();
 }
 
+// Tells the bar the output's width, which its buffer should have.
+static void bar_send_configure(void) {
+  int32_t width, height;
+  output_size(&width, &height);
+  kiwen_bar_surface_send_configure(bar->bar_role, width, bar_height);
+}
+
+static void bar_send_workspaces(void) {
+  uint32_t occupied = 0;
+  struct surface *s;
+  wl_list_for_each(s, &surfaces, link) {
+    if (!s->configured) {
+      continue;
+    }
+    occupied |= 1u << s->workspace;
+  }
+  kiwen_bar_surface_send_workspaces(bar->bar_role, (uint32_t)workspace_current,
+                                    occupied);
+}
+
+// The bar stops being drawn and its client is told so. Its role object stays
+// until the client destroys it.
+static void bar_drop(void) {
+  struct surface *s = bar;
+  kiwen_bar_surface_send_closed(s->bar_role);
+  wl_resource_set_user_data(s->bar_role, NULL);
+  s->bar_role = NULL;
+  bar = NULL;
+  layout_dirty = true;
+  damage_screen();
+}
+
+// Only the bar's role object has a surface as its user data.
+static void bar_role_resource_destroy(struct wl_resource *resource) {
+  struct surface *s = wl_resource_get_user_data(resource);
+  if (!s) {
+    return;
+  }
+  assert(bar == s);
+  s->bar_role = NULL;
+  bar = NULL;
+  layout_dirty = true;
+  damage_screen();
+}
+
+static void bar_role_destroy(struct wl_client *client,
+                             struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static void bar_role_view(struct wl_client *client,
+                          struct wl_resource *resource, uint32_t workspace) {
+  (void)client;
+  if (!wl_resource_get_user_data(resource)) {
+    return;
+  }
+  if (workspace >= WORKSPACES) {
+    wl_resource_post_error(resource, KIWEN_BAR_SURFACE_ERROR_WORKSPACE,
+                           "no workspace %u", workspace);
+    return;
+  }
+  workspace_view((int32_t)workspace);
+}
+
+static const struct kiwen_bar_surface_interface bar_role_impl = {
+    .destroy = bar_role_destroy,
+    .view = bar_role_view,
+};
+
+static void bar_destroy(struct wl_client *client,
+                        struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static void bar_get_surface(struct wl_client *client,
+                            struct wl_resource *resource, uint32_t id,
+                            struct wl_resource *surface, int32_t height) {
+  struct surface *s = wl_resource_get_user_data(surface);
+  if (s->xdg_surface) {
+    wl_resource_post_error(resource, KIWEN_BAR_ERROR_ROLE,
+                           "the wl_surface has an xdg_surface");
+    return;
+  }
+  if (s->background_role) {
+    wl_resource_post_error(resource, KIWEN_BAR_ERROR_ROLE,
+                           "the wl_surface is the background");
+    return;
+  }
+  if (s->bar_role) {
+    wl_resource_post_error(resource, KIWEN_BAR_ERROR_ROLE,
+                           "the wl_surface is already the bar");
+    return;
+  }
+  if (height <= 0) {
+    wl_resource_post_error(resource, KIWEN_BAR_ERROR_HEIGHT,
+                           "a bar %d pixels tall", height);
+    return;
+  }
+  struct wl_resource *role =
+      wl_resource_create(client, &kiwen_bar_surface_interface,
+                         wl_resource_get_version(resource), id);
+  if (!role) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(role, &bar_role_impl, s,
+                                 bar_role_resource_destroy);
+  if (bar) {
+    bar_drop();
+  }
+  s->bar_role = role;
+  bar = s;
+  bar_height = height;
+  bar_send_configure();
+  bar_send_workspaces();
+  layout_dirty = true;
+  damage_screen();
+}
+
+static const struct kiwen_bar_interface bar_impl = {
+    .destroy = bar_destroy,
+    .get_bar_surface = bar_get_surface,
+};
+
+static void bar_bind(struct wl_client *client, void *data, uint32_t version,
+                     uint32_t id) {
+  (void)data;
+  struct wl_resource *resource =
+      wl_resource_create(client, &kiwen_bar_interface, (int)version, id);
+  if (!resource) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(resource, &bar_impl, NULL, NULL);
+}
+
 // True if the pressed key was a binding: it is acted on here and no client
 // sees it.
 static bool binding(const struct output_key *key) {
@@ -1818,6 +1990,11 @@ static bool surface_contains(const struct surface *s, int32_t x, int32_t y) {
 }
 
 static struct surface *surface_at(int32_t x, int32_t y) {
+  if (bar) {
+    if (y < bar_height) {
+      return bar;
+    }
+  }
   struct surface *s;
   wl_list_for_each(s, &floating_windows, floating_link) {
     if (!window_shown(s)) {
@@ -1861,6 +2038,10 @@ static void pointer_refocus(bool moved) {
     return;
   }
   pointer_send_enter(under);
+  // The bar never has the keyboard.
+  if (under == bar) {
+    return;
+  }
   if (moved) {
     focus_set(under);
   }
@@ -1915,6 +2096,9 @@ static void pointer_warp(int32_t x, int32_t y) {
 static bool grab_start(enum grab_kind kind, uint32_t button) {
   struct surface *s = surface_at(pointer_x, pointer_y);
   if (!s) {
+    return false;
+  }
+  if (s == bar) {
     return false;
   }
   if (s->floating) {
@@ -2083,9 +2267,14 @@ static void arrange(void) {
   } else if (n > nmaster) {
     master_width = width * mfact / 100;
   }
+  // The tiles start below the bar.
+  int32_t top = 0;
+  if (bar) {
+    top = bar_height;
+  }
   int32_t i = 0;
-  int32_t master_y = 0;
-  int32_t stack_y = 0;
+  int32_t master_y = top;
+  int32_t stack_y = top;
   wl_list_for_each_reverse(s, &surfaces, link) {
     if (!window_shown(s)) {
       continue;
@@ -2165,6 +2354,9 @@ static int frame_tick(void *data) {
     if (background) {
       background_send_configure();
     }
+    if (bar) {
+      bar_send_configure();
+    }
   }
 
   // Keeps in `events` only the keys that go on to the focused client.
@@ -2231,6 +2423,9 @@ static int frame_tick(void *data) {
 
   if (layout_dirty) {
     arrange();
+    if (bar) {
+      bar_send_workspaces();
+    }
     layout_dirty = false;
   }
   // The window under the pointer may have moved away or gone.
@@ -2299,6 +2494,11 @@ int main(int argc, char **argv) {
   if (!wl_global_create(display, &kiwen_background_interface,
                         KIWEN_BACKGROUND_VERSION, NULL, background_bind)) {
     LOG("no kiwen_background global: %s (errno %d)\n", strerror(errno), errno);
+    return 1;
+  }
+  if (!wl_global_create(display, &kiwen_bar_interface, KIWEN_BAR_VERSION, NULL,
+                        bar_bind)) {
+    LOG("no kiwen_bar global: %s (errno %d)\n", strerror(errno), errno);
     return 1;
   }
   keymap_size = (uint32_t)strlen(keymap_xkb) + 1;

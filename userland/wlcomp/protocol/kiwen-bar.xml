@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="kiwen_bar">
+  <copyright>
+    SPDX-License-Identifier: 0BSD
+    Copyright (C) 2026 Anton Kling &lt;anton@kling.gg&gt;
+  </copyright>
+
+  <interface name="kiwen_bar" version="1">
+    <description summary="a strip along the top of the output">
+      One surface at a time is the bar. It spans the top of the output,
+      above every window, and the tiled windows are laid out below it. It
+      gets the pointer but never the keyboard.
+
+      There are nine workspaces, numbered 0 to 8. SUPER+1 shows
+      workspace 0.
+    </description>
+
+    <enum name="error">
+      <entry name="role" value="0"
+             summary="the wl_surface already has another role"/>
+      <entry name="height" value="1" summary="the height is not positive"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="unbind; the bar stays">
+        The bar surface, if any, is not affected.
+      </description>
+    </request>
+
+    <request name="get_bar_surface">
+      <description summary="make a surface the bar">
+        Gives the surface the bar role, `height` pixels tall. The surface
+        that had it before is sent kiwen_bar_surface.closed and is no
+        longer drawn. The new one is sent a configure and a workspaces.
+      </description>
+      <arg name="id" type="new_id" interface="kiwen_bar_surface"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="height" type="int"/>
+    </request>
+  </interface>
+
+  <interface name="kiwen_bar_surface" version="1">
+    <description summary="the bar role of a wl_surface"/>
+
+    <enum name="error">
+      <entry name="workspace" value="0"
+             summary="no workspace has that number"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop being the bar"/>
+    </request>
+
+    <request name="view">
+      <description summary="show a workspace">
+        Ignored once the surface was sent closed.
+      </description>
+      <arg name="workspace" type="uint"/>
+    </request>
+
+    <event name="configure">
+      <description summary="the size to draw">
+        The output's width and the bar's height. Sent when the role is given
+        and whenever the output changes size. The client answers with a
+        buffer of this size. The buffer's top left is the output's top left.
+      </description>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="workspaces">
+      <description summary="what the workspaces hold">
+        Sent when the role is given and whenever the shown workspace or the
+        set of workspaces with a window may have changed.
+      </description>
+      <arg name="current" type="uint" summary="the workspace on the screen"/>
+      <arg name="occupied" type="uint"
+           summary="bit n is set when workspace n has a window"/>
+    </event>
+
+    <event name="closed">
+      <description summary="another surface took over">
+        The surface is no longer drawn. The client should destroy this
+        object.
+      </description>
+    </event>
+  </interface>
+</protocol>
