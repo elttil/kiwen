@@ -1627,15 +1627,22 @@ static struct pt_meta_free_ring *pt_meta_free_list(size_t pages) {
 }
 
 // Not mmu_unmap_frames(): its table reclaim would re-enter safe_allocation().
+// The flush comes before the frees and before the caller maps `slot` again:
+// any core may have cached a translation of `slot` while it was mapped.
 static void pt_meta_slot_unmap(const struct mmu_heap_held *heap, void *slot,
                                size_t pages) {
+  paddr_t frames[PT_META_GROWTH_SIZE / PAGE_SIZE];
+  sa_assert_check(pages <= sizeof(frames) / sizeof(frames[0]));
   for (size_t i = 0; i < pages; i++) {
     u64 *pte = get_page(heap, (void *)((vaddr_t)slot + i * PAGE_SIZE), NULL);
     sa_assert_check(pte);
-    paddr_t frame = *pte & ~(u64)0xFFF;
+    frames[i] = *pte & ~(u64)0xFFF;
     pte_write(pte, 0);
-    if (!is_fake_allocation_frame(frame)) {
-      frame_free(frame);
+  }
+  tlb_flush_everywhere();
+  for (size_t i = 0; i < pages; i++) {
+    if (!is_fake_allocation_frame(frames[i])) {
+      frame_free(frames[i]);
       pt_meta_held_bytes -= PAGE_SIZE;
     }
   }
@@ -1683,14 +1690,12 @@ static void *pt_meta_reback(const struct mmu_heap_held *heap, size_t pages) {
       paddr_t frame;
       if (!frame_alloc(&frame, 1, &kernel_allocator)) {
         pt_meta_slot_unmap(heap, slot, i);
-        flush_tlb();
         return NULL;
       }
       u64 *pte = get_page(heap, (void *)((vaddr_t)slot + i * PAGE_SIZE), NULL);
       if (!pte) {
         frame_free(frame);
         pt_meta_slot_unmap(heap, slot, i);
-        flush_tlb();
         return NULL;
       }
       pte_write(pte, frame | MMU_FLAG_RW | MMU_FLAG_PRESENT);
@@ -1718,9 +1723,6 @@ static void pt_meta_release(void *table, size_t size) {
     void *oldest = ring->slot[ring->head];
     if (pt_meta_owns(oldest)) {
       pt_meta_slot_unmap(&heap, oldest, pages);
-      // tlb_retired_everywhere() skips this core, and pt_meta_reback() maps
-      // the address to new frames without a flush.
-      tlb_quiesce();
       pt_meta_unbacked_add(&heap, oldest, pages);
     }
     ring->head = (ring->head + 1) % PT_META_FREE_CAP;
@@ -1774,7 +1776,6 @@ static bool pt_meta_grow(const struct mmu_heap_held *heap) {
     if (!mapped) {
       // All or nothing: PT_META_SAFETY_MARGIN counts on a whole batch.
       pt_meta_slot_unmap(heap, new_virtual, off / PAGE_SIZE);
-      flush_tlb();
       return false;
     }
     pt_meta_held_bytes += PAGE_SIZE;
