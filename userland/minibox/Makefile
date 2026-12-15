@@ -18,7 +18,6 @@ install:
 	ln -f $(INSTALL_DIR)/minibox $(INSTALL_DIR)/cat
 	ln -f $(INSTALL_DIR)/minibox $(INSTALL_DIR)/echo
 	ln -f $(INSTALL_DIR)/minibox $(INSTALL_DIR)/yes
-	ln -f $(INSTALL_DIR)/minibox $(INSTALL_DIR)/sh
 	ln -f $(INSTALL_DIR)/minibox $(INSTALL_DIR)/ls
 	ln -f $(INSTALL_DIR)/minibox $(INSTALL_DIR)/sha1sum
 	ln -f $(INSTALL_DIR)/minibox $(INSTALL_DIR)/head

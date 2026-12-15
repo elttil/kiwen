@@ -6,7 +6,7 @@ cd "$scriptdir/.."
 
 source meta/env.sh
 
-SERVICES="ahcid ext2fsd ps2d fbd wlcomp testgui terminal sysmon fontd usaged piped devfsd minibox rtl8139d ac97d i915d audiod netd echoserver httpd newhttpd virtio_netd clockd cmosd imagedec siv wallpaper bar ntpd virtio_gpud"
+SERVICES="ahcid ext2fsd ps2d fbd wlcomp testgui terminal sysmon fontd usaged piped devfsd minibox rtl8139d ac97d i915d audiod netd echoserver httpd newhttpd virtio_netd clockd cmosd imagedec siv wallpaper bar ntpd virtio_gpud oksh"
 RUST_SERVICES="httpd_rs echoserver_rs"
 
 echo "== libc =="
@@ -22,6 +22,13 @@ echo "== libwayland =="
 # installed above.
 if [ ! -f thirdparty/wayland/build/salsola/prefix/lib/libwayland-server.a ]; then
   ./thirdparty/wayland/build.sh
+fi
+
+echo "== libncurses =="
+# oksh links against it. It needs libc installed above.
+if [ ! -f sysroot/usr/local/lib/libncurses.a ]; then
+  ./thirdparty/ncurses/build.sh
+  ./thirdparty/ncurses/install.sh
 fi
 
 echo "== services =="

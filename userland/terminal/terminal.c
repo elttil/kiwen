@@ -1259,9 +1259,8 @@ static bool start_shell(void) {
   }
 
   char *args[] = {"sh", NULL};
-  execv("/bin/minibox", args);
-  LOG("shell: execv(/bin/minibox) failed: %s (errno %d)\n", strerror(errno),
-      errno);
+  execv("/bin/sh", args);
+  LOG("shell: execv(/bin/sh) failed: %s (errno %d)\n", strerror(errno), errno);
   exit(1);
 }
 
