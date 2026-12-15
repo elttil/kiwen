@@ -1,0 +1,26 @@
+--- a/src/vim.h
++++ b/src/vim.h
+@@ -273,6 +273,10 @@
+ 
+ // Mark unused function arguments with UNUSED, so that gcc -Wunused-parameter
+ // can be used to check for mistakes.
++#ifdef __salsola__
++// <error.h> has its own function-like UNUSED(expr).
++# undef UNUSED
++#endif
+ #ifndef UNUSED
+ # if defined(HAVE_ATTRIBUTE_UNUSED) || defined(__MINGW32__)
+ #  define UNUSED __attribute__((unused))
+--- a/src/feature.h
++++ b/src/feature.h
+@@ -261,8 +261,10 @@
+ /*
+  * +reltime		reltime() function
+  */
++// Salsola has neither timer_create() nor a SIGALRM to drive the timeout.
+ #if defined(FEAT_NORMAL) \
+ 	&& defined(FEAT_EVAL) \
++	&& !defined(__salsola__) \
+ 	&& ((defined(HAVE_GETTIMEOFDAY) && defined(HAVE_SYS_TIME_H) \
+ 		&& (!defined(MACOS_X) || defined(HAVE_DISPATCH_DISPATCH_H))) \
+ 	    || defined(MSWIN))

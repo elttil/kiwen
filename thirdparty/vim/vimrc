@@ -1,0 +1,7 @@
+" Installed as $VIM/vimrc, so a user's own vimrc still applies on top.
+
+" sh takes neither "2>&1" nor "( )", so filters go through pipes.
+set noshelltemp
+
+" The terminal is dark and does not answer Vim's background query.
+set background=dark
