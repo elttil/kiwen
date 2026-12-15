@@ -216,7 +216,7 @@ static WARN_UNUSED err_t kpoll_clear(struct ubuf events, size_t nevents) {
 }
 
 WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
-                             struct ubuf_optional nchanges, u64 timeout_ns) {
+                             struct ubuf_optional nchanges, u64 *timeout_ns) {
   // Refused before any change in `events` is applied.
   TRY(ubuf_check_writable(events));
   struct object *kpoll_obj;
@@ -235,9 +235,9 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
 
   struct kpoll *kpoll = &kpoll_obj->as.kpoll;
 
-  u64 deadline = (TIMEOUT_IPC_FOREVER == timeout_ns)
+  u64 deadline = (TIMEOUT_IPC_FOREVER == *timeout_ns)
                      ? (u64)-1
-                     : timer_get_ns() + timeout_ns;
+                     : timer_get_ns() + *timeout_ns;
   lock_acquire(&kpoll->lock);
 
   bool batch_had_failure = false;
@@ -412,7 +412,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
     return copy_err;
   }
 
-  if (!nchanges.present || 0 == timeout_ns) {
+  if (!nchanges.present || 0 == *timeout_ns) {
     lock_release(&kpoll->lock);
     // Unpin after the release at every exit: a last reference tears down
     // listeners, which must not run under kpoll->lock.
@@ -450,8 +450,18 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
     if (timer_get_ns() >= deadline) {
       break;
     }
-    // Zero events is what a timeout returns too, so no ERROR_RESTART.
-    if (task_kill_pending() || task_signal_claim()) {
+    if (task_kill_pending()) {
+      break;
+    }
+    // Give up so the handler can run, with what is left of the timeout
+    // written back as the other waits do. The changes were applied and
+    // cleared from `events` above, so a re-issued call applies none twice.
+    if (task_signal_claim()) {
+      if (TIMEOUT_IPC_FOREVER != *timeout_ns) {
+        u64 now = timer_get_ns();
+        *timeout_ns = (deadline > now) ? deadline - now : 0;
+      }
+      err = ERROR_RESTART;
       break;
     }
   }

@@ -172,9 +172,9 @@ pub fn kpoll_create() -> std::io::Result<i32> {
 /// returned count of leading slots come back as completions.
 pub fn kpoll(od: i32, events: &mut [Kevent], timeout_ms: i32) -> std::io::Result<usize> {
     let mut nchanges: u64 = 0;
-    let timeout = Timespec::from_ms(timeout_ms.max(0) as u64);
+    let mut timeout = Timespec::from_ms(timeout_ms.max(0) as u64);
     // A null timeout is forever.
-    let timeout_addr = if timeout_ms < 0 { 0 } else { &timeout as *const Timespec as u64 };
+    let timeout_addr = if timeout_ms < 0 { 0 } else { &mut timeout as *mut Timespec as u64 };
     let status = unsafe {
         syscall5(
             SYS_KPOLL,
@@ -185,6 +185,10 @@ pub fn kpoll(od: i32, events: &mut [Kevent], timeout_ms: i32) -> std::io::Result
             timeout_addr,
         ) as i32
     };
+    // A handler ran mid-wait: no events, as when the wait times out.
+    if status == ERROR_RESTART {
+        return Ok(0);
+    }
     if status != ERROR_SUCCESS {
         return Err(std::io::Error::from_raw_os_error(status));
     }

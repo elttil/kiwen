@@ -417,7 +417,7 @@ WARN_UNUSED err_t task_add_image_mapping(void *address, size_t length,
 WARN_UNUSED err_t task_kpoll_create(int alloc_od, struct ubuf out_od);
 // `events` holds `nevents` struct kevent.
 WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
-                             struct ubuf_optional nchanges, u64 timeout_ns);
+                             struct ubuf_optional nchanges, u64 *timeout_ns);
 // Call wherever a task becomes runnable, so it runs before the next tick.
 void task_poke_idle_core(void);
 // Wakes another core only if one is idle.

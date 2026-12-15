@@ -195,7 +195,7 @@ enum alloc_tier {
 // already observes its own position in time through scheduling.
 #define SYS_UPTIME 93
 // SYS_KPOLL(od, struct kevent *events, nevents, size_t *nchanges,
-// const struct timespec *timeout)
+// struct timespec *timeout): in-out, see the timeouts below.
 #define SYS_KPOLL 94
 // SYS_IPC_SEND(od, buf, length, const int *ods, od_count, u64 *out_sent,
 // struct timespec *timeout)
@@ -270,9 +270,9 @@ enum alloc_tier {
 #define IPC_MAX_ODS 16
 #define IPC_MAX_MSG_SIZE (32 * 1024)
 
-// A timeout is a duration in a struct timespec. SYS_IPC_SEND, SYS_IPC_RECV
-// and SYS_SLEEP take it in-out: the kernel writes back what is left of it, so
-// a re-issued call with the same arguments continues the same wait.
+// A timeout is a duration in a struct timespec. SYS_IPC_SEND, SYS_IPC_RECV,
+// SYS_KPOLL and SYS_SLEEP take it in-out: the kernel writes back what is left
+// of it, so a re-issued call with the same arguments continues the same wait.
 //
 // Values that are not plain durations:
 //   NULL                  - wait indefinitely. SYS_SLEEP refuses it.

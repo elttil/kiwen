@@ -49,9 +49,14 @@ _Static_assert(offsetof(struct kevent, identifier) == 24,
 // ERROR_INVALID_ARGUMENT, since the batch runs with interrupts masked.
 #define KPOLL_MAX_EVENTS 256
 
-// `timeout` is in milliseconds; negative waits forever.
+// `timeout` is in milliseconds; negative waits forever. A signal handler that
+// runs mid-wait ends it with no events, as a timeout does.
 err_t kpoll(int od, struct kevent *events, size_t nevents, size_t *nchanges,
             i32 timeout);
+// kpoll() that returns ERROR_RESTART instead when a signal handler ran
+// mid-wait, so the caller can tell that from a timeout.
+err_t kpoll_once(int od, struct kevent *events, size_t nevents,
+                 size_t *nchanges, i32 timeout);
 
 err_t sa_kpoll_create(int *out_od);
 // The allocator named explicitly, for a caller funding a kpoll on somebody

@@ -35,6 +35,8 @@ struct poll_state {
   bool park;
   int ready;
   int unanswered;
+  // A signal handler ran mid-wait: poll() fails with EINTR.
+  bool interrupted;
 };
 
 static struct fs_request g_req;
@@ -170,7 +172,11 @@ static void answered(struct poll_state *st, size_t i) {
 static void harvest(struct poll_state *st, struct kevent *events, size_t cap,
                     i32 wait_ms) {
   size_t n = 0;
-  err_t e = kpoll(st->kpoll_od, events, cap, &n, wait_ms);
+  err_t e = kpoll_once(st->kpoll_od, events, cap, &n, wait_ms);
+  if (ERROR_RESTART == e) {
+    st->interrupted = true;
+    return;
+  }
   if (ERROR_SUCCESS != e && ERROR_KPOLL_PARTIAL_FAILURE != e) {
     return;
   }
@@ -241,8 +247,10 @@ int poll(struct pollfd *fds, nfds_t nfds, int timeout) {
     }
   } else {
     u64 deadline = (0 > timeout) ? (u64)-1 : uptime_ms() + (u64)timeout;
-    // A signal ends a kpoll() wait early with nothing, so loop on the clock.
     while (0 == st.ready) {
+      if (st.interrupted) {
+        break;
+      }
       i32 wait_ms = -1;
       if ((u64)-1 != deadline) {
         u64 now = uptime_ms();
@@ -261,5 +269,12 @@ int poll(struct pollfd *fds, nfds_t nfds, int timeout) {
   close(st.kpoll_od);
   free(st.slots);
   free(events);
+  // POSIX: a handler that ran ends the wait, never restarted.
+  if (0 == st.ready) {
+    if (st.interrupted) {
+      errno = EINTR;
+      return -1;
+    }
+  }
   return st.ready;
 }

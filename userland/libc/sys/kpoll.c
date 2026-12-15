@@ -8,12 +8,25 @@
 #include <syscalls.h>
 #include <time.h>
 
-err_t kpoll(int od, struct kevent *events, size_t nevents, size_t *nchanges,
-            i32 timeout) {
+err_t kpoll_once(int od, struct kevent *events, size_t nevents,
+                 size_t *nchanges, i32 timeout) {
   struct timespec ts = {.tv_sec = timeout / 1000,
                         .tv_nsec = (long)(timeout % 1000) * 1000000};
   return syscall(SYS_KPOLL, od, (u64)events, nevents, (u64)nchanges,
                  (0 > timeout) ? 0 : (u64)&ts);
+}
+
+err_t kpoll(int od, struct kevent *events, size_t nevents, size_t *nchanges,
+            i32 timeout) {
+  err_t err = kpoll_once(od, events, nevents, nchanges, timeout);
+  // A handler ran mid-wait: no events, as when the wait times out.
+  if (ERROR_RESTART == err) {
+    if (nchanges) {
+      *nchanges = 0;
+    }
+    return ERROR_SUCCESS;
+  }
+  return err;
 }
 
 err_t sa_kpoll_create(int *out_od) {

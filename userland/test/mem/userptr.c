@@ -424,7 +424,7 @@ static const struct ucase cases[] = {
     {"dup.out", 4, U_OUT, 0, c_dup, NULL},
     {"kpoll.events", 32, U_OUT, 0, c_kpoll_events, NULL},
     {"kpoll.nchanges", 8, U_OUT | U_OPTIONAL, 0, c_kpoll_nchanges, NULL},
-    {"kpoll.timeout", 16, U_OPTIONAL, 0, c_kpoll_timeout, NULL},
+    {"kpoll.timeout", 16, U_OUT | U_OPTIONAL, 0, c_kpoll_timeout, NULL},
     {"waitod.code", 1, U_OUT | U_OPTIONAL, 0, c_waitod_code, NULL},
     {"waitod.pid", 4, U_OUT | U_OPTIONAL, 0, c_waitod_pid, NULL},
     {"sleep.duration", 16, U_OUT, 0, c_sleep, NULL},

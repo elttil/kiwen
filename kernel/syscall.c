@@ -226,7 +226,15 @@ static WARN_UNUSED err_t syscall_kpoll(int od, u64 events_addr, size_t nevents,
   struct ubuf_optional timeout_buf;
   u64 timeout;
   TRY(timeout_get(timeout_addr, false, &timeout_buf, &timeout));
-  return task_kpoll(od, events, nevents, nchanges, timeout);
+  // Events are consumed before the write-back, so a fault there would lose
+  // them.
+  if (timeout_buf.present) {
+    TRY(ubuf_check_writable(timeout_buf.buf));
+  }
+  err_t err = task_kpoll(od, events, nevents, nchanges, &timeout);
+  // ERROR_RESTART: what is left of the timeout, for the call libc re-issues.
+  TRY(timeout_put(timeout_buf, timeout));
+  return err;
 }
 
 __attribute__((noreturn)) static void syscall_exit(u8 exit_code) {
