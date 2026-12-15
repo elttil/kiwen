@@ -45,8 +45,7 @@ static void format_duration(int64_t ns, char *buf, size_t size) {
   }
 }
 
-size_t test_report_format(const struct test_report *r, char *buf,
-                          size_t size) {
+size_t test_report_format(const struct test_report *r, char *buf, size_t size) {
   int n = 0;
   char duration[32];
   switch (r->kind) {

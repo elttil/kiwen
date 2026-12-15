@@ -368,8 +368,8 @@ static void find_buses(u8 bus, bool *present) {
 
 static void add_function(struct pci_function probe, u32 id) {
   if (num_functions >= MAX_FUNCTIONS) {
-    panic("PCI: more than %d functions, at %d:%d.%d", MAX_FUNCTIONS,
-          probe.bus, probe.slot, probe.func);
+    panic("PCI: more than %d functions, at %d:%d.%d", MAX_FUNCTIONS, probe.bus,
+          probe.slot, probe.func);
   }
   struct pci_function *f = &functions[num_functions++];
   *f = probe;

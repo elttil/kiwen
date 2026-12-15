@@ -41,7 +41,8 @@ TEST(create_join) {
   static struct basic_seen seen;
   struct thread t;
   int alloc = sa_default_allocator();
-  REQUIRE_OK(thread_create_from(&t, basic_fn, &seen, alloc, alloc, (u64)&block));
+  REQUIRE_OK(
+      thread_create_from(&t, basic_fn, &seen, alloc, alloc, (u64)&block));
   CHECK_GE(t.od, 0);
   CHECK_NE(t.tid, 0);
   u64 stack = (u64)t.stack;
@@ -424,8 +425,8 @@ static int fpu_spin(void *arg) {
     d += step;
   }
   double want = (double)fpu_spin_rounds;
-  return a == seed + want && b == seed + 1.0 + want &&
-                 c == seed + 2.0 + want && d == seed + 3.0 + want
+  return a == seed + want && b == seed + 1.0 + want && c == seed + 2.0 + want &&
+                 d == seed + 3.0 + want
              ? 0
              : 1;
 }

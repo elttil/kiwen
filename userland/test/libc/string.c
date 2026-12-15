@@ -46,7 +46,9 @@ static size_t ref_diff(const void *a, const void *b, size_t n) {
   return n;
 }
 
-static int sign(int v) { return (v > 0) - (v < 0); }
+static int sign(int v) {
+  return (v > 0) - (v < 0);
+}
 
 static void pattern(unsigned char *p, size_t n, unsigned seed) {
   for (size_t i = 0; i < n; i++) {
@@ -90,8 +92,8 @@ TEST(memset_every_alignment_length_and_value) {
         void *r = memset(buf + off, values[v], n);
         size_t at = ref_diff(buf, want, AREA);
         if (r != buf + off || at != AREA) {
-          CHECK_MSG(false, "memset(buf+%zu, %#x, %zu): ret %+td, byte %zu",
-                    off, values[v], n, (unsigned char *)r - buf, at);
+          CHECK_MSG(false, "memset(buf+%zu, %#x, %zu): ret %+td, byte %zu", off,
+                    values[v], n, (unsigned char *)r - buf, at);
           return;
         }
       }

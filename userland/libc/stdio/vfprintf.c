@@ -12,7 +12,17 @@
 
 #include "stdio/vfprintf.h"
 
-enum length { LEN_HH, LEN_H, LEN_NONE, LEN_L, LEN_LL, LEN_J, LEN_Z, LEN_T, LEN_BIG_L };
+enum length {
+  LEN_HH,
+  LEN_H,
+  LEN_NONE,
+  LEN_L,
+  LEN_LL,
+  LEN_J,
+  LEN_Z,
+  LEN_T,
+  LEN_BIG_L
+};
 
 struct spec {
   int flags;
@@ -82,7 +92,7 @@ static void format_integer(FILE *f, struct spec *sp, unsigned long long v,
 
   const char *prefix = "";
   if ('d' == sp->conv || 'i' == sp->conv) {
-    prefix = negative               ? "-"
+    prefix = negative                   ? "-"
              : (sp->flags & FLAG_PLUS)  ? "+"
              : (sp->flags & FLAG_SPACE) ? " "
                                         : "";
@@ -206,8 +216,8 @@ static int vfprintf_unlocked(FILE *f, const char *fmt, va_list ap_in) {
     const char *spec_start = s;
     s++;
 
-    struct spec sp = {.flags = 0, .width = 0, .precision = -1,
-                      .length = LEN_NONE, .conv = 0};
+    struct spec sp = {
+        .flags = 0, .width = 0, .precision = -1, .length = LEN_NONE, .conv = 0};
     for (;; s++) {
       if ('-' == *s) {
         sp.flags |= FLAG_LEFT;

@@ -96,35 +96,59 @@ static bool ctype_want(int k, int c) {
   bool digit = c >= '0' && c <= '9';
   bool graph = c >= 0x21 && c <= 0x7e;
   switch (k) {
-  case 0: return upper || lower;
-  case 1: return digit;
-  case 2: return digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-  case 3: return upper || lower || digit;
-  case 4: return c == ' ' || (c >= '\t' && c <= '\r');
-  case 5: return upper;
-  case 6: return lower;
-  case 7: return c >= 0x20 && c <= 0x7e;
-  case 8: return graph;
-  case 9: return graph && !(upper || lower || digit);
-  case 10: return c < 0x20 || c == 0x7f;
-  default: return c == ' ' || c == '\t';
+  case 0:
+    return upper || lower;
+  case 1:
+    return digit;
+  case 2:
+    return digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+  case 3:
+    return upper || lower || digit;
+  case 4:
+    return c == ' ' || (c >= '\t' && c <= '\r');
+  case 5:
+    return upper;
+  case 6:
+    return lower;
+  case 7:
+    return c >= 0x20 && c <= 0x7e;
+  case 8:
+    return graph;
+  case 9:
+    return graph && !(upper || lower || digit);
+  case 10:
+    return c < 0x20 || c == 0x7f;
+  default:
+    return c == ' ' || c == '\t';
   }
 }
 
 static bool ctype_got(int k, int c) {
   switch (k) {
-  case 0: return isalpha(c);
-  case 1: return isdigit(c);
-  case 2: return isxdigit(c);
-  case 3: return isalnum(c);
-  case 4: return isspace(c);
-  case 5: return isupper(c);
-  case 6: return islower(c);
-  case 7: return isprint(c);
-  case 8: return isgraph(c);
-  case 9: return ispunct(c);
-  case 10: return iscntrl(c);
-  default: return isblank(c);
+  case 0:
+    return isalpha(c);
+  case 1:
+    return isdigit(c);
+  case 2:
+    return isxdigit(c);
+  case 3:
+    return isalnum(c);
+  case 4:
+    return isspace(c);
+  case 5:
+    return isupper(c);
+  case 6:
+    return islower(c);
+  case 7:
+    return isprint(c);
+  case 8:
+    return isgraph(c);
+  case 9:
+    return ispunct(c);
+  case 10:
+    return iscntrl(c);
+  default:
+    return isblank(c);
   }
 }
 
@@ -165,8 +189,9 @@ static void check_basename(const char *in, const char *want) {
   char buf[64];
   copy_path(buf, in);
   const char *got = basename(buf);
-  CHECK_MSG(got && 0 == strcmp(got, want), "basename(\"%s\") = \"%s\", want \"%s\"",
-            in, got ? got : "(null)", want);
+  CHECK_MSG(got && 0 == strcmp(got, want),
+            "basename(\"%s\") = \"%s\", want \"%s\"", in, got ? got : "(null)",
+            want);
 }
 
 static void check_dirname(const char *in, const char *want,
@@ -174,7 +199,8 @@ static void check_dirname(const char *in, const char *want,
   char buf[64];
   copy_path(buf, in);
   const char *got = dirname(buf);
-  bool ok = got && (0 == strcmp(got, want) || (also_ok && 0 == strcmp(got, also_ok)));
+  bool ok =
+      got && (0 == strcmp(got, want) || (also_ok && 0 == strcmp(got, also_ok)));
   CHECK_MSG(ok, "dirname(\"%s\") = \"%s\", want \"%s\"", in,
             got ? got : "(null)", want);
 }
@@ -247,9 +273,9 @@ static void check_gmtime(const struct known_time *k) {
                 tm.tm_mday == k->mday && tm.tm_hour == k->hour &&
                 tm.tm_min == k->min && tm.tm_sec == k->sec &&
                 tm.tm_wday == k->wday && tm.tm_yday == k->yday,
-            "gmtime(%lld) = %d-%02d-%02d %02d:%02d:%02d wday %d yday %d",
-            k->t, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
-            tm.tm_min, tm.tm_sec, tm.tm_wday, tm.tm_yday);
+            "gmtime(%lld) = %d-%02d-%02d %02d:%02d:%02d wday %d yday %d", k->t,
+            tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min,
+            tm.tm_sec, tm.tm_wday, tm.tm_yday);
 }
 
 TEST(gmtime_known_timestamps) {
@@ -303,9 +329,9 @@ TEST(mktime_normalizes_and_inverts_gmtime) {
   REQUIRE(0 == setenv("TZ", "UTC", 1));
   for (size_t i = 0; i < KNOWN_COUNT; i++) {
     const struct known_time *k = &known_times[i];
-    CHECK_EQ(utc_mktime(k->year, k->mon, k->mday, k->hour, k->min, k->sec,
-                        NULL),
-             k->t);
+    CHECK_EQ(
+        utc_mktime(k->year, k->mon, k->mday, k->hour, k->min, k->sec, NULL),
+        k->t);
   }
 
   struct tm tm;
@@ -326,7 +352,8 @@ TEST(mktime_normalizes_and_inverts_gmtime) {
   CHECK_EQ(utc_mktime(1970, 0, 1, 0, 0, -1, &tm), -1);
   CHECK_EQ(tm.tm_year, 69);
   CHECK_EQ(tm.tm_sec, 59);
-  CHECK_EQ(utc_mktime(1970, 0, 1, 25, 61, 3661, &tm), 25 * 3600 + 61 * 60 + 3661);
+  CHECK_EQ(utc_mktime(1970, 0, 1, 25, 61, 3661, &tm),
+           25 * 3600 + 61 * 60 + 3661);
   CHECK_EQ(tm.tm_mday, 2);
   CHECK_EQ(tm.tm_hour, 3);
   CHECK_EQ(tm.tm_min, 2);
@@ -334,7 +361,8 @@ TEST(mktime_normalizes_and_inverts_gmtime) {
 
   uint64_t state = test_seed();
   for (int i = 0; i < 2000; i++) {
-    time_t t = (time_t)((long long)(test_rand(&state) % 4294967296ULL) - 2147483648LL);
+    time_t t =
+        (time_t)((long long)(test_rand(&state) % 4294967296ULL) - 2147483648LL);
     struct tm g;
     REQUIRE(gmtime_r(&t, &g));
     g.tm_isdst = 0;

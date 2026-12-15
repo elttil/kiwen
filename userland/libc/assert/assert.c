@@ -2,9 +2,9 @@
 // Copyright (C) 2022-2026 Anton Kling <anton@kling.gg>
 #include <assert.h>
 #include <errno.h>
-#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 int debug_printf(const char *fmt, ...);
 

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include <errno.h>
 #include <fcntl.h>
+#include <font8x8.h>
 #include <log.h>
 #include <mount_table.h>
 #include <signal.h>
@@ -9,9 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <font8x8.h>
-#include <sys/termproto.h>
 #include <sys/mman.h>
+#include <sys/termproto.h>
 #include <sys/uptime.h>
 #include <sys/usage.h>
 #include <sys/wait.h>
@@ -197,8 +197,7 @@ static void draw_char(u32 *px, u32 fb_w, int col, int row, char c, u32 fg,
     int bit_row = i / 8;
     int bit_col = i % 8;
     bool set = (bitmap[bit_row] >> bit_col) & 0x1;
-    px[(size_t)(oy + bit_row) * fb_w + (size_t)(ox + bit_col)] =
-        set ? fg : bg;
+    px[(size_t)(oy + bit_row) * fb_w + (size_t)(ox + bit_col)] = set ? fg : bg;
   }
 }
 
@@ -207,9 +206,8 @@ static u32 palette[256];
 
 static void palette_init(void) {
   static const u32 base[16] = {
-      0xFF000000, 0xFFCD0000, 0xFF00CD00, 0xFFCDCD00,
-      0xFF0000EE, 0xFFCD00CD, 0xFF00CDCD, 0xFFE5E5E5,
-      0xFF7F7F7F, 0xFFFF0000, 0xFF00FF00, 0xFFFFFF00,
+      0xFF000000, 0xFFCD0000, 0xFF00CD00, 0xFFCDCD00, 0xFF0000EE, 0xFFCD00CD,
+      0xFF00CDCD, 0xFFE5E5E5, 0xFF7F7F7F, 0xFFFF0000, 0xFF00FF00, 0xFFFFFF00,
       0xFF5C5CFF, 0xFFFF00FF, 0xFF00FFFF, 0xFFFFFFFF,
   };
   static const u32 level[6] = {0, 95, 135, 175, 215, 255};
@@ -231,8 +229,7 @@ static void cell_colors(const struct term_cell *c, u32 *out_fg, u32 *out_bg) {
   u32 fg = (c->attr & TERM_ATTR_FG_SET) ? palette[c->fg] : settings.fg;
   u32 bg = (c->attr & TERM_ATTR_BG_SET) ? palette[c->bg] : settings.bg;
   // Bold on colours 0-7 means the bright variant, as on a VT.
-  if ((c->attr & TERM_ATTR_BOLD) && (c->attr & TERM_ATTR_FG_SET) &&
-      c->fg < 8) {
+  if ((c->attr & TERM_ATTR_BOLD) && (c->attr & TERM_ATTR_FG_SET) && c->fg < 8) {
     fg = palette[c->fg + 8];
   }
   if (c->attr & TERM_ATTR_REVERSE) {
@@ -261,7 +258,9 @@ static void line_blank(u64 line) {
 // above the newest line.
 static u64 screen_base = 0;
 
-static u64 live_top(void) { return screen_base; }
+static u64 live_top(void) {
+  return screen_base;
+}
 
 static void screen_fit(void) {
   if (cursor_line >= screen_base + (u64)rows) {
@@ -280,7 +279,9 @@ static void screen_fit(void) {
   }
 }
 
-static u64 term_view_top(void) { return view_follow ? live_top() : view_top; }
+static u64 term_view_top(void) {
+  return view_follow ? live_top() : view_top;
+}
 
 // Brings `line` into existence, blanking it and retiring the oldest
 // lines once the ring is full.
@@ -425,8 +426,7 @@ static void term_font_open(void) {
     cell_h = FALLBACK_CELL_H;
   }
   text.font = font;
-  LOG("%s at %dpx, cell %dx%d\n", TERM_FACE, settings.font_px, cell_w,
-      cell_h);
+  LOG("%s at %dpx, cell %dx%d\n", TERM_FACE, settings.font_px, cell_w, cell_h);
 }
 
 static void fill_cells(u32 *px, u32 width, u32 height, int col, int row,
@@ -531,7 +531,7 @@ static void term_redraw(u32 *px, u32 width, u32 height) {
 
 static int csi_param[CSI_PARAM_MAX];
 static int csi_params;
-static char csi_prefix;        // '?', '>', '<' or '=' before the parameters
+static char csi_prefix;       // '?', '>', '<' or '=' before the parameters
 static bool csi_intermediate; // a byte in 0x20-0x2F before the final one
 
 enum parse_state {
@@ -977,8 +977,7 @@ static void term_feed(char c) {
       parse_state = PARSE_CSI;
       return;
     }
-    if (']' == c || 'k' == c || 'P' == c || 'X' == c || '^' == c ||
-        '_' == c) {
+    if (']' == c || 'k' == c || 'P' == c || 'X' == c || '^' == c || '_' == c) {
       str_kind = c;
       str_len = 0;
       parse_state = PARSE_STRING;
@@ -1036,8 +1035,7 @@ static void term_feed(char c) {
       if (csi_param[csi_params - 1] < 0) {
         csi_param[csi_params - 1] = 0;
       }
-      csi_param[csi_params - 1] =
-          csi_param[csi_params - 1] * 10 + (c - '0');
+      csi_param[csi_params - 1] = csi_param[csi_params - 1] * 10 + (c - '0');
       return;
     }
     if (';' == c) {

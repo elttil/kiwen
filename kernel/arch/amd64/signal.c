@@ -181,8 +181,8 @@ bool signal_frame_pop(struct signal_regs *out, u64 frame, u32 *blocked,
   if (ERROR_SUCCESS != ubuf_user(frame, sizeof(struct signal_frame), &f)) {
     return false;
   }
-  if (ERROR_SUCCESS != ubuf_slice(f, offsetof(struct signal_frame, fpu),
-                                  FPU_STATE_SIZE, &fpu)) {
+  if (ERROR_SUCCESS !=
+      ubuf_slice(f, offsetof(struct signal_frame, fpu), FPU_STATE_SIZE, &fpu)) {
     return false;
   }
   if (ERROR_SUCCESS != ubuf_slice(f, offsetof(struct signal_frame, regs),

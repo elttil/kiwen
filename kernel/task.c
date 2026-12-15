@@ -1753,7 +1753,7 @@ err_untold:
 }
 
 static struct object *task_thread_object_create(struct object *alloc,
-                                        struct task *task) {
+                                                struct task *task) {
   struct object *obj = object_allocate(alloc, OBJECT_TYPE_THREAD);
   if (!obj) {
     return NULL;

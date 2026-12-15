@@ -50,8 +50,7 @@ int reap_within(int process, u64 timeout_ms);
 int kill_and_reap(int process, u64 timeout_ms);
 
 // Sends `signo` every interval_ms until the child exits, then reaps it.
-int signal_until_exit(int process, int signo, u64 interval_ms,
-                      u64 timeout_ms);
+int signal_until_exit(int process, int signo, u64 interval_ms, u64 timeout_ms);
 
 struct capture {
   char *data;

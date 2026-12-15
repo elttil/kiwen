@@ -68,8 +68,8 @@ static void graph(struct ui_ctx *ui, const struct sysmon_model *m) {
     }
     int ch = (int)((u64)(r.h - 2) * m->cpu_history[slot] / 1000);
     ui_fill(ui, x, r.y + r.h - 1 - ch, step, ch, CPU_COLOR);
-    int my = r.y + r.h - 2 - (int)((u64)(r.h - 3) * m->mem_history[slot] /
-                                    1000);
+    int my =
+        r.y + r.h - 2 - (int)((u64)(r.h - 3) * m->mem_history[slot] / 1000);
     ui_fill(ui, x, my, step, 2, MEM_COLOR);
   }
   ui_frame(ui, r.x, r.y, r.w, r.h, ui_style.bevel_dark);
@@ -110,8 +110,7 @@ void sysmon_panel(struct ui_ctx *ui, const struct sysmon_model *m) {
   snprintf(line, sizeof(line), "%s/%s", used, total);
   bar(ui, "mem", total_kb ? (u32)(used_kb * 1000 / total_kb) : 0, MEM_COLOR,
       line);
-  snprintf(line, sizeof(line), "kernel heap %s   page tables %s", heap,
-           tables);
+  snprintf(line, sizeof(line), "kernel heap %s   page tables %s", heap, tables);
   ui_label(ui, line);
   ui_spacer(ui, 4);
 

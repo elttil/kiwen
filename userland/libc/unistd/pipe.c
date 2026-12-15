@@ -31,8 +31,8 @@ static err_t pipe_request(int endpoint, int allocator, int fd[2]) {
   u64 length = 0;
   u64 count = 0;
   int ends[2] = {-1, -1};
-  e = sa_ipc_recv(reply_reader, &reply, sizeof(reply), &length, ends, 2,
-                  &count, TIMEOUT_IPC_DEFAULT);
+  e = sa_ipc_recv(reply_reader, &reply, sizeof(reply), &length, ends, 2, &count,
+                  TIMEOUT_IPC_DEFAULT);
   close(reply_reader);
   if (ERROR_SUCCESS == e && length < sizeof(reply)) {
     e = ERROR_GENERIC_TODO;

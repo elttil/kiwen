@@ -96,8 +96,7 @@ TEST(rmdir_of_non_empty_dir_fails) {
 }
 
 TEST(remove_ops_check_the_type) {
-  char dir[FS_PATH], sub[FS_PATH], f[FS_PATH], missing[FS_PATH],
-      dot[FS_PATH];
+  char dir[FS_PATH], sub[FS_PATH], f[FS_PATH], missing[FS_PATH], dot[FS_PATH];
   scratch_make(dir, sizeof(dir), "rmtype");
   path_join(sub, sizeof(sub), dir, "sub");
   path_join(f, sizeof(f), dir, "f");
@@ -376,8 +375,7 @@ static bool rename_ok(const char *from, const char *to) {
   if (-1 == e) {
     CHECK_MSG(false, "rename(%s, %s) took its process down", from, to);
   } else if (0 != e) {
-    CHECK_MSG(false, "rename(%s, %s): %s (errno %d)", from, to, strerror(e),
-              e);
+    CHECK_MSG(false, "rename(%s, %s): %s (errno %d)", from, to, strerror(e), e);
   }
   return 0 == e;
 }
@@ -421,8 +419,8 @@ TEST(rename_moves_a_file_between_directories) {
 }
 
 TEST(rename_a_directory_keeps_its_contents) {
-  char dir[FS_PATH], d1[FS_PATH], d2[FS_PATH], inner[FS_PATH],
-      moved[FS_PATH], into_self[FS_PATH];
+  char dir[FS_PATH], d1[FS_PATH], d2[FS_PATH], inner[FS_PATH], moved[FS_PATH],
+      into_self[FS_PATH];
   scratch_make(dir, sizeof(dir), "rend");
   path_join(d1, sizeof(d1), dir, "d1");
   path_join(d2, sizeof(d2), dir, "d2");
@@ -461,8 +459,8 @@ TEST(paths_with_dots_and_extra_slashes) {
   snprintf(p, sizeof(p), "%s/f/", dir);
   errno = 0;
   int fd = open(p, O_RDONLY);
-  CHECK_MSG(-1 == fd && ENOTDIR == errno, "open(\"%s\"): fd %d, errno %d",
-            p, fd, errno);
+  CHECK_MSG(-1 == fd && ENOTDIR == errno, "open(\"%s\"): fd %d, errno %d", p,
+            fd, errno);
   close(fd);
   snprintf(p, sizeof(p), "%s/f/x", dir);
   errno = 0;
@@ -513,8 +511,8 @@ TEST(long_names_are_exact_or_rejected) {
     bool found = false;
     for (size_t i = 0; names && i < count; i++) {
       if (0 == strncmp(names[i], name, 5)) {
-        CHECK_MSG(strlen(names[i]) == len,
-                  "%zu-byte name stored as %zu bytes", len, strlen(names[i]));
+        CHECK_MSG(strlen(names[i]) == len, "%zu-byte name stored as %zu bytes",
+                  len, strlen(names[i]));
         found = found || 0 == strcmp(names[i], name);
       }
     }
@@ -538,8 +536,7 @@ TEST(name_longer_than_255_is_rejected) {
   errno = 0;
   int fd = open(path, O_WRONLY | O_CREAT, 0644);
   CHECK_MSG(-1 == fd && ENAMETOOLONG == errno,
-            "256-byte name: fd %d, errno %d (%s)", fd, errno,
-            strerror(errno));
+            "256-byte name: fd %d, errno %d (%s)", fd, errno, strerror(errno));
   close(fd);
   errno = 0;
   CHECK_EQ(mkdir(path, 0755), -1);
@@ -622,8 +619,8 @@ TEST(opendir_rejects_files_and_missing_paths) {
   }
   errno = 0;
   d = opendir(missing);
-  CHECK_MSG(!d && ENOENT == errno, "opendir(missing): %p, errno %d",
-            (void *)d, errno);
+  CHECK_MSG(!d && ENOENT == errno, "opendir(missing): %p, errno %d", (void *)d,
+            errno);
   if (d) {
     closedir(d);
   }

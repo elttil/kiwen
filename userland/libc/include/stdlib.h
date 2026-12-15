@@ -33,8 +33,8 @@ void abort(void);
 int abs(int i);
 long labs(long i);
 long long llabs(long long i);
-unsigned long long strtoull(const char *__restrict str, char **__restrict endptr,
-                            int base);
+unsigned long long strtoull(const char *__restrict str,
+                            char **__restrict endptr, int base);
 void *bsearch(const void *key, const void *base, size_t nel, size_t width,
               int (*compar)(const void *, const void *));
 void qsort(void *base, size_t nel, size_t width,

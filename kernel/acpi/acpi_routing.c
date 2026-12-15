@@ -5,8 +5,8 @@
 #include <arch/amd64/acpi.h>
 #include <log.h>
 #include <mmu.h>
-#include <panic.h>
 #include <multiboot2.h>
+#include <panic.h>
 #include <pci.h>
 #include <string.h>
 #include <uacpi/context.h>

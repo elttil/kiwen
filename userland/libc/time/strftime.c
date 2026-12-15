@@ -6,7 +6,7 @@
 #include <string.h>
 #include <time.h>
 
-static const char *const day_names[7] = {"Sunday",   "Monday", "Tuesday",
+static const char *const day_names[7] = {"Sunday",    "Monday",   "Tuesday",
                                          "Wednesday", "Thursday", "Friday",
                                          "Saturday"};
 static const char *const month_names[12] = {
@@ -29,7 +29,9 @@ static void put(struct out *o, const char *s, size_t n) {
   o->used += n;
 }
 
-static void put_str(struct out *o, const char *s) { put(o, s, strlen(s)); }
+static void put_str(struct out *o, const char *s) {
+  put(o, s, strlen(s));
+}
 
 static void put_num(struct out *o, const char *fmt, long long v) {
   char buf[32];

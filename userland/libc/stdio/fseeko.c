@@ -6,4 +6,6 @@ int fseeko(FILE *stream, off_t offset, int whence) {
   return fseek(stream, (long)offset, whence);
 }
 
-off_t ftello(FILE *stream) { return (off_t)ftell(stream); }
+off_t ftello(FILE *stream) {
+  return (off_t)ftell(stream);
+}

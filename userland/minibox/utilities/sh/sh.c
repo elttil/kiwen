@@ -86,10 +86,9 @@ static void apply_file_out(struct AST *ast) {
     return;
   }
   char *path = SV_TO_C(ast->file_out);
-  int fd = open(path,
-                O_WRONLY | O_CREAT |
-                    ((ast->file_out_append) ? O_APPEND : O_TRUNC),
-                0666);
+  int fd = open(
+      path, O_WRONLY | O_CREAT | ((ast->file_out_append) ? O_APPEND : O_TRUNC),
+      0666);
   if (-1 == fd) {
     fprintf(stderr, "sh: %s: %s\n", path, strerror(errno));
     exit(1);

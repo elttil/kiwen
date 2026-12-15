@@ -412,8 +412,8 @@ TEST(process_pid_names_the_child) {
     if (ERROR_SUCCESS != sa_process_pid(OD_SELF, &mine)) {
       exit(2);
     }
-    if (ERROR_SUCCESS != sa_ipc_send(sync.writer, &mine, sizeof(mine), NULL, 0,
-                                     NULL, 5000)) {
+    if (ERROR_SUCCESS !=
+        sa_ipc_send(sync.writer, &mine, sizeof(mine), NULL, 0, NULL, 5000)) {
       exit(3);
     }
     exit((u64)getpid() == mine ? 0 : 1);
@@ -462,8 +462,8 @@ static int start_orphan(int *out_grandchild, pid_t *out_middle_pid,
     if (0 == pid) {
       grandchild_heartbeat(w);
     }
-    if (ERROR_SUCCESS != sa_ipc_send(handoff_w, &pid, sizeof(pid), &grandchild,
-                                     1, NULL, 5000)) {
+    if (ERROR_SUCCESS !=
+        sa_ipc_send(handoff_w, &pid, sizeof(pid), &grandchild, 1, NULL, 5000)) {
       exit(3);
     }
     exit(0);
@@ -473,8 +473,8 @@ static int start_orphan(int *out_grandchild, pid_t *out_middle_pid,
   pid_t grandchild_pid = 0;
   int grandchild = -1;
   u64 len = 0, nods = 0;
-  CHECK_OK(sa_ipc_recv(handoff_r, &grandchild_pid, sizeof(grandchild_pid),
-                       &len, &grandchild, 1, &nods, 5000));
+  CHECK_OK(sa_ipc_recv(handoff_r, &grandchild_pid, sizeof(grandchild_pid), &len,
+                       &grandchild, 1, &nods, 5000));
   close(handoff_r);
   CHECK_EQ(nods, 1);
   CHECK_EQ(test_wait(middle, 5000), 0);
@@ -726,8 +726,8 @@ TEST_CASE(kill_during_waitod, 20000, 0) {
   pid_t gpid = 0;
   int grandchild = -1;
   u64 nods = 0;
-  REQUIRE_OK(sa_ipc_recv(r, &gpid, sizeof(gpid), NULL, &grandchild, 1, &nods,
-                         10000));
+  REQUIRE_OK(
+      sa_ipc_recv(r, &gpid, sizeof(gpid), NULL, &grandchild, 1, &nods, 10000));
   REQUIRE_EQ(nods, 1);
   msleep(100);
   CHECK_OK(sa_process_kill(child));

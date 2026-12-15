@@ -165,15 +165,13 @@ TEST_CASE(perf_writes_after_fork, 120000, TEST_NO_STRESS | TEST_SERIAL) {
   REQUIRE(mem_system_usage(&during));
   test_metric("fork_frames_taken",
               (int64_t)before.free_frames - (int64_t)during.free_frames);
-  test_metric("parent_write_after_fork_ns",
-              (int64_t)time_touch(p, PIECES, 5));
+  test_metric("parent_write_after_fork_ns", (int64_t)time_touch(p, PIECES, 5));
   test_metric("parent_rewrite_after_fork_ns",
               (int64_t)time_touch(p, PIECES, 6));
   __atomic_store_n(&shared->go, 1, __ATOMIC_RELEASE);
   reap(child);
   test_metric("child_write_after_fork_ns", (int64_t)shared->child_write_ns);
-  test_metric("child_rewrite_after_fork_ns",
-              (int64_t)shared->child_rewrite_ns);
+  test_metric("child_rewrite_after_fork_ns", (int64_t)shared->child_rewrite_ns);
   for (size_t off = 0; off < PIECES * PAGE; off += PAGE) {
     if (6 != p[off]) {
       CHECK_EQ(p[off], 6);

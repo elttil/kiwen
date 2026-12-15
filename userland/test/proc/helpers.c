@@ -23,8 +23,8 @@ void ready_signal(struct ready *r) {
   err_t e;
   if (ERROR_SUCCESS !=
       (e = sa_ipc_send(r->writer, &byte, 1, NULL, 0, NULL, 10000))) {
-    test_check_fail(__FILE__, __LINE__, "ready_signal: %s (%d)",
-                    error_name(e), e);
+    test_check_fail(__FILE__, __LINE__, "ready_signal: %s (%d)", error_name(e),
+                    e);
   }
 }
 
@@ -76,8 +76,7 @@ int kill_and_reap(int process, u64 timeout_ms) {
   return reap_within(process, timeout_ms);
 }
 
-int signal_until_exit(int process, int signo, u64 interval_ms,
-                      u64 timeout_ms) {
+int signal_until_exit(int process, int signo, u64 interval_ms, u64 timeout_ms) {
   u64 deadline = test_now_ns() + timeout_ms * 1000000ull;
   for (;;) {
     u8 code = 0;
@@ -136,8 +135,8 @@ bool capture_run(void (*body)(void *), void *arg, struct capture *out) {
       }
       continue;
     }
-    ssize_t n = read(ends[0], out->data + out->length,
-                     CAPTURE_MAX - out->length);
+    ssize_t n =
+        read(ends[0], out->data + out->length, CAPTURE_MAX - out->length);
     if (n <= 0) {
       if (n < 0) {
         test_check_fail(__FILE__, __LINE__, "read pipe: %s (errno %d)",

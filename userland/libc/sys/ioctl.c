@@ -26,8 +26,8 @@ int ioctl(int fd, unsigned long request, ...) {
   struct term_ctl req = {.op = TERM_CTL_SIZE};
   struct term_ctl_size size;
   size_t len = 0;
-  if (ERROR_SUCCESS != fs_control_once(fd, &req, sizeof(req), &size,
-                                       sizeof(size), &len) ||
+  if (ERROR_SUCCESS !=
+          fs_control_once(fd, &req, sizeof(req), &size, sizeof(size), &len) ||
       len < sizeof(size)) {
     // Not a terminal - a file, a pipe, or a server that takes no
     // control requests at all.

@@ -43,6 +43,10 @@ struct passwd *getpwent(void) {
   return the_user();
 }
 
-void setpwent(void) { enumerated = false; }
+void setpwent(void) {
+  enumerated = false;
+}
 
-void endpwent(void) { enumerated = false; }
+void endpwent(void) {
+  enumerated = false;
+}

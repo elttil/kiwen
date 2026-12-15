@@ -52,9 +52,8 @@ static const struct wm_theme defaults = {
 };
 
 int main(int argc, char **argv) {
-  const char *font_path = (argc > 1)
-                              ? argv[1]
-                              : "thirdparty/fonts/Iosevka-Regular.ttf";
+  const char *font_path =
+      (argc > 1) ? argv[1] : "thirdparty/fonts/Iosevka-Regular.ttf";
   size_t ttf_len;
   void *ttf = read_file(font_path, &ttf_len);
   if (!ttf) {

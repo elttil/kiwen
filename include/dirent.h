@@ -5,9 +5,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#include <typedefs.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <typedefs.h>
 
 struct dirent {
   u64 d_off; // the server's cookie for the entry after this one

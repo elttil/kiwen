@@ -26,8 +26,8 @@ static char *shm_map_ok(int od, size_t length, size_t offset) {
   void *p = NULL;
   err_t e;
   if (ERROR_SUCCESS != (e = shm_map(od, length, offset, &p))) {
-    test_check_fail(__FILE__, __LINE__, "map shm %d (%zu at %zu): %s (%d)",
-                    od, length, offset, error_name(e), e);
+    test_check_fail(__FILE__, __LINE__, "map shm %d (%zu at %zu): %s (%d)", od,
+                    length, offset, error_name(e), e);
     test_abort();
   }
   return p;
@@ -118,10 +118,14 @@ TEST(shm_offset_mappings) {
     size_t length;
     size_t offset;
   } refused[] = {
-      {2 * PAGE, 3 * PAGE},        {PAGE, 4 * PAGE},
-      {PAGE, 100 * PAGE},          {PAGE, PAGE + 1},
-      {5 * PAGE, 0},               {PAGE, (size_t)1 << 63},
-      {PAGE, (size_t)0 - PAGE},    {(size_t)0 - PAGE, PAGE},
+      {2 * PAGE, 3 * PAGE},
+      {PAGE, 4 * PAGE},
+      {PAGE, 100 * PAGE},
+      {PAGE, PAGE + 1},
+      {5 * PAGE, 0},
+      {PAGE, (size_t)1 << 63},
+      {PAGE, (size_t)0 - PAGE},
+      {(size_t)0 - PAGE, PAGE},
   };
   for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
     void *p = NULL;
@@ -202,8 +206,8 @@ static int receiver_child(void *arg) {
   char tag[8];
   u64 len = 0, count = 0;
   int ods[2] = {-1, -1};
-  REQUIRE_OK(sa_ipc_recv(reader, tag, sizeof(tag), &len, ods, 2, &count,
-                         10000));
+  REQUIRE_OK(
+      sa_ipc_recv(reader, tag, sizeof(tag), &len, ods, 2, &count, 10000));
   REQUIRE_EQ(count, 1);
   char *p = shm_map_ok(ods[0], 2 * PAGE, 0);
   close(ods[0]);

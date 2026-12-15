@@ -36,12 +36,12 @@ int ps_main(int argc, char **argv) {
     }
     for (u64 i = 0; i < reply.count; i++) {
       const struct usage_process *p = &reply.records[i];
-      printf("%5lu %5lu %s %9lu %8lu %8lu %.*s\n", (unsigned long)p->pid,
-             (unsigned long)p->parent_pid, p->state < 3 ? states[p->state] : "?",
-             (unsigned long)(p->cpu_us / 1000),
-             (unsigned long)(p->private_frames * 4),
-             (unsigned long)(p->shared_frames * 4), (int)p->name_length,
-             p->name);
+      printf(
+          "%5lu %5lu %s %9lu %8lu %8lu %.*s\n", (unsigned long)p->pid,
+          (unsigned long)p->parent_pid, p->state < 3 ? states[p->state] : "?",
+          (unsigned long)(p->cpu_us / 1000),
+          (unsigned long)(p->private_frames * 4),
+          (unsigned long)(p->shared_frames * 4), (int)p->name_length, p->name);
     }
     req.index += reply.count;
     if (0 == reply.count || req.index >= reply.total) {

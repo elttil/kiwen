@@ -145,8 +145,8 @@ static bool decoder_start(void) {
   }
   image_decoder_close(&decoder);
   err_t e;
-  if (ERROR_SUCCESS != (e = image_decoder_spawn(&decoder, decoder_allocator,
-                                                  decoder_flags))) {
+  if (ERROR_SUCCESS !=
+      (e = image_decoder_spawn(&decoder, decoder_allocator, decoder_flags))) {
     LOG("could not spawn imagedec: %s (%d)\n", error_name(e), e);
     return false;
   }
@@ -185,8 +185,7 @@ static void load_start(struct pixels *p, const char *path) {
   p->read_us = now_us();
   u64 out_length = (u64)max * max * 4;
   if (ERROR_SUCCESS != (e = sa_shm_create(out_length, &p->out_shm))) {
-    LOG("%s: no memory for %ux%u: %s (%d)\n", path, max, max, error_name(e),
-        e);
+    LOG("%s: no memory for %ux%u: %s (%d)\n", path, max, max, error_name(e), e);
     close(file_shm);
     p->out_shm = -1;
     p->state = LOAD_FAILED;
@@ -791,8 +790,8 @@ static size_t grid_hit(const struct grid *g, int mx, int my) {
   if (col >= g->cols) {
     return NONE;
   }
-  size_t i = (grid_top_row + (size_t)(my / SIV_CELL)) * (size_t)g->cols +
-             (size_t)col;
+  size_t i =
+      (grid_top_row + (size_t)(my / SIV_CELL)) * (size_t)g->cols + (size_t)col;
   return i < picture_count ? i : NONE;
 }
 
@@ -827,8 +826,7 @@ static void grid_frame(struct ui_ctx *ui) {
     }
   }
 
-  size_t hovered =
-      pointer_live ? grid_hit(&g, ui->mouse_x, ui->mouse_y) : NONE;
+  size_t hovered = pointer_live ? grid_hit(&g, ui->mouse_x, ui->mouse_y) : NONE;
   size_t clicked = grid_hit(&g, ui->mouse_x, ui->mouse_y);
   if (ui->mouse_pressed && NONE != clicked) {
     u64 now = now_us();
@@ -903,8 +901,8 @@ static void pan(struct ui_ctx *ui, int dx, int dy) {
     return;
   }
   int vw = ui->fb_w, vh = ui->fb_h - bar_height(ui);
-  double scale = look_scale(src->info.source_width, src->info.source_height,
-                            vw, vh);
+  double scale =
+      look_scale(src->info.source_width, src->info.source_height, vw, vh);
   look.cx += dx * (vw / 8.0) / scale;
   look.cy += dy * (vh / 8.0) / scale;
 }

@@ -6,9 +6,9 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/shm.h>
 #include <sys/framebuffer.h>
 #include <sys/mman.h>
+#include <sys/shm.h>
 #include <unistd.h>
 
 #include "../libgfx/gfx_screen.h"
@@ -91,8 +91,7 @@ static void fbd_present(u32 index, const struct gfx_damage *damage, u32 seq) {
   u8 *src = (u8 *)gfx_buffer(h, index);
   for (i32 y = y0; y < y1; y++) {
     memcpy(fb + (size_t)y * fb_pitch + (size_t)x0 * 4,
-           src + (size_t)y * h->pitch + (size_t)x0 * 4,
-           (size_t)(x1 - x0) * 4);
+           src + (size_t)y * h->pitch + (size_t)x0 * 4, (size_t)(x1 - x0) * 4);
   }
   if (cursor_shown) {
     draw_cursor();

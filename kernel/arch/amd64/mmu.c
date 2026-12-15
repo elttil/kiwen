@@ -709,8 +709,8 @@ static bool user_range_place(const struct mmu_user_held *writer, size_t length,
       }
     }
     vaddr_t fit;
-    bool found = first_fit(&walk, from, base + MMU_USER_RANGE_SIZE, aligned,
-                           &fit);
+    bool found =
+        first_fit(&walk, from, base + MMU_USER_RANGE_SIZE, aligned, &fit);
     if (!found) {
       found = first_fit(&walk, base, from + aligned, aligned, &fit);
     }
@@ -1419,9 +1419,9 @@ WARN_UNUSED err_t mmu_setup_user_random_region(void *address, size_t length,
   vaddr_t candidate;
   bool placed = user_range_place(&writer, length, &candidate);
   for (int attempt = 0; !placed && attempt < 64; attempt++) {
-    candidate = MMU_USER_SPACE_FLOOR +
-                csprng_core_get_uniform(MMU_USER_MAP_LIMIT -
-                                        MMU_USER_SPACE_FLOOR - 1);
+    candidate =
+        MMU_USER_SPACE_FLOOR +
+        csprng_core_get_uniform(MMU_USER_MAP_LIMIT - MMU_USER_SPACE_FLOOR - 1);
     sa_assert_check(candidate < MMU_USER_MAP_LIMIT);
     candidate &= ~(u64)0xFFF;
     vaddr_t end;

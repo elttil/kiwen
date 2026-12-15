@@ -219,8 +219,8 @@ static int send_later(void *arg) {
   struct later *l = arg;
   close(l->other);
   msleep(l->delay_ms);
-  return ERROR_SUCCESS == sa_ipc_send(l->od, "x", 1, NULL, 0, NULL,
-                                      TIMEOUT_IPC_FOREVER)
+  return ERROR_SUCCESS ==
+                 sa_ipc_send(l->od, "x", 1, NULL, 0, NULL, TIMEOUT_IPC_FOREVER)
              ? 0
              : 1;
 }
@@ -568,8 +568,7 @@ TEST(kpoll_close_watched_od_while_thread_waits) {
   int r2, w2;
   REQUIRE_OK(sa_channel(&r2, &w2));
   CHECK_OK(sa_ipc_send(w2, "x", 1, NULL, 0, NULL, 0));
-  CHECK_ERR(sa_ipc_send(w, "x", 1, NULL, 0, NULL, 0),
-            ERROR_IPC_CHANNEL_CLOSED);
+  CHECK_ERR(sa_ipc_send(w, "x", 1, NULL, 0, NULL, 0), ERROR_IPC_CHANNEL_CLOSED);
   CHECK_EQ(thread_join(&t, 10000), 0);
   CHECK_EQ(k.got, 0);
   close(k.kp);

@@ -187,8 +187,7 @@ TEST(od_close_twice_and_bogus_numbers) {
   for (u64 i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
     CHECK_ERR(sa_close(bad[i]), ERROR_INVALID_OD);
   }
-  CHECK_ERR(sa_ipc_send(w, "x", 1, NULL, 0, NULL, 0),
-            ERROR_IPC_CHANNEL_CLOSED);
+  CHECK_ERR(sa_ipc_send(w, "x", 1, NULL, 0, NULL, 0), ERROR_IPC_CHANNEL_CLOSED);
   CHECK_OK(sa_close(w));
 }
 
@@ -224,8 +223,7 @@ TEST_CASE(od_table_fills_cleanly_and_recovers, 180000, TEST_SERIAL) {
   }
   CHECK_ERR(e, ERROR_NO_MEMORY);
   CHECK_GT(n, TASK_OD_LIMIT - 1000);
-  test_note("%llu dups before the table filled",
-            (unsigned long long)n);
+  test_note("%llu dups before the table filled", (unsigned long long)n);
 
   int a, b;
   CHECK_ERR(sa_channel(&a, &b), ERROR_NO_MEMORY);
@@ -269,8 +267,8 @@ static int strip_child(void *arg) {
     return 3;
   }
   char c;
-  return ERROR_SUCCESS == sa_ipc_recv(s->go_r, &c, 1, NULL, NULL, 0, NULL,
-                                      10000)
+  return ERROR_SUCCESS ==
+                 sa_ipc_recv(s->go_r, &c, 1, NULL, NULL, 0, NULL, 10000)
              ? 0
              : 4;
 }
@@ -326,9 +324,8 @@ static int inherited_user(void *arg) {
     return 1;
   }
   close(in->r);
-  return ERROR_SUCCESS == sa_ipc_send(in->w, "child", 6, NULL, 0, NULL, 0)
-             ? 0
-             : 2;
+  return ERROR_SUCCESS == sa_ipc_send(in->w, "child", 6, NULL, 0, NULL, 0) ? 0
+                                                                           : 2;
 }
 
 TEST(od_fork_inherits_the_same_objects) {
@@ -372,8 +369,8 @@ static void pass_round(u64 capacity) {
     if (i < installed) {
       CHECK_OK(sa_ipc_send(got[i], &i, sizeof(i), NULL, 0, NULL, 0));
       CHECK_MSG(probe_recv(readers[i], ERROR_SUCCESS),
-                "capacity %llu: installed od %llu", (unsigned long long)capacity,
-                (unsigned long long)i);
+                "capacity %llu: installed od %llu",
+                (unsigned long long)capacity, (unsigned long long)i);
       close(got[i]);
     } else {
       CHECK_MSG(probe_recv(readers[i], ERROR_IPC_CHANNEL_CLOSED),

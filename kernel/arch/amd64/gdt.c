@@ -23,7 +23,7 @@ _Static_assert(sizeof(struct GDTR) == 10, "lgdt operand");
 #define GDT_TSS_SEGMENT 0x5
 #define GDT_TSS2_SEGMENT 0x6
 #define GDT_ENTRIES (GDT_TSS2_SEGMENT + 1)
-_Static_assert(GDT_KERNEL_CODE_SEGMENT * GDT_ENTRY_SIZE ==
+_Static_assert(GDT_KERNEL_CODE_SEGMENT *GDT_ENTRY_SIZE ==
                    GDT_KERNEL_CODE_SELECTOR,
                "kernel code selector");
 

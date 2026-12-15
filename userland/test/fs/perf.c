@@ -94,12 +94,14 @@ TEST_CASE(metric_small_file_cycle, 60000, TEST_NO_STRESS) {
     unlink_ns += test_now_ns() - t;
   }
   uint64_t total_ns = test_now_ns() - start;
-  test_metric("small_file_create_us", (int64_t)(create_ns / SMALL_FILES / 1000));
+  test_metric("small_file_create_us",
+              (int64_t)(create_ns / SMALL_FILES / 1000));
   test_metric("small_file_write_us", (int64_t)(write_ns / SMALL_FILES / 1000));
   test_metric("small_file_close_us", (int64_t)(close_ns / SMALL_FILES / 1000));
-  test_metric("small_file_unlink_us", (int64_t)(unlink_ns / SMALL_FILES / 1000));
-  test_metric("small_files_per_s",
-              (int64_t)(SMALL_FILES * 1000000000ull / (total_ns ? total_ns : 1)));
+  test_metric("small_file_unlink_us",
+              (int64_t)(unlink_ns / SMALL_FILES / 1000));
+  test_metric("small_files_per_s", (int64_t)(SMALL_FILES * 1000000000ull /
+                                             (total_ns ? total_ns : 1)));
   scratch_done(dir);
 }
 
@@ -210,8 +212,8 @@ TEST_CASE(metric_pipe_throughput_and_latency, 60000, TEST_NO_STRESS) {
   for (int i = 0; i < PING_PONGS; i++) {
     char c = 'p';
     if (1 != write(ping[1], &c, 1) || 1 != read(back[0], &c, 1)) {
-      CHECK_MSG(false, "ping-pong %d failed: %s (errno %d)", i,
-                strerror(errno), errno);
+      CHECK_MSG(false, "ping-pong %d failed: %s (errno %d)", i, strerror(errno),
+                errno);
       break;
     }
   }

@@ -6,14 +6,13 @@
 char *asctime_r(const struct tm *tm, char *buf) {
   static const char days[7][4] = {"Sun", "Mon", "Tue", "Wed",
                                   "Thu", "Fri", "Sat"};
-  static const char months[12][4] = {"Jan", "Feb", "Mar", "Apr",
-                                     "May", "Jun", "Jul", "Aug",
-                                     "Sep", "Oct", "Nov", "Dec"};
+  static const char months[12][4] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
   int wday = (tm->tm_wday >= 0 && tm->tm_wday < 7) ? tm->tm_wday : 0;
   int mon = (tm->tm_mon >= 0 && tm->tm_mon < 12) ? tm->tm_mon : 0;
   // POSIX fixes the buffer at 26 bytes.
-  snprintf(buf, 26, "%.3s %.3s%3d %.2d:%.2d:%.2d %d\n", days[wday],
-           months[mon], tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec,
+  snprintf(buf, 26, "%.3s %.3s%3d %.2d:%.2d:%.2d %d\n", days[wday], months[mon],
+           tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec,
            1900 + tm->tm_year);
   return buf;
 }

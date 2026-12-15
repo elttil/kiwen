@@ -73,7 +73,9 @@ int tcsetattr(int fd, int optional_actions, const struct termios *termios_p) {
 }
 
 // write() returns only once the terminal has taken the bytes.
-int tcdrain(int fd) { return require_terminal(fd); }
+int tcdrain(int fd) {
+  return require_terminal(fd);
+}
 
 int tcflow(int fd, int action) {
   if (action < TCOOFF || action > TCION) {

@@ -2,8 +2,8 @@
 // Copyright (C) 2023-2026 Anton Kling <anton@kling.gg>
 #ifndef AST_H
 #define AST_H
-#include <tb/sv.h>
 #include "lexer.h"
+#include <tb/sv.h>
 
 typedef enum {
   AST_VALUE_STRING,

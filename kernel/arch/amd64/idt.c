@@ -103,8 +103,7 @@ _Static_assert(offsetof(struct cpu_status, error_code) == 16 * 8,
                "ISR stub push");
 _Static_assert(offsetof(struct cpu_status, iret_cs) == 15 * 8 + 3 * 8,
                "FRAME_CS");
-_Static_assert(sizeof(struct cpu_status) == 15 * 8 + 7 * 8,
-               "FRAME_IST_PERCPU");
+_Static_assert(sizeof(struct cpu_status) == 15 * 8 + 7 * 8, "FRAME_IST_PERCPU");
 
 struct interrupt_descriptor idt[256] __attribute__((aligned(0x1000)));
 

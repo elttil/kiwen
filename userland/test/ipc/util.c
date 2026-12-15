@@ -35,17 +35,16 @@ static u64 ms_from_timespec(struct timespec ts) {
 err_t raw_ipc_send_ts(int od, const void *buf, u64 length, const int *ods,
                       u64 od_count, struct timespec *timeout) {
   u64 sent = 0;
-  return (err_t)syscall_long(SYS_IPC_SEND, (u64)od, (u64)buf, length,
-                             (u64)ods, od_count, (u64)&sent, (u64)timeout, 0,
-                             0, 0);
+  return (err_t)syscall_long(SYS_IPC_SEND, (u64)od, (u64)buf, length, (u64)ods,
+                             od_count, (u64)&sent, (u64)timeout, 0, 0, 0);
 }
 
 err_t raw_ipc_recv_ts(int od, void *buf, u64 length, u64 *out_len,
                       struct timespec *timeout) {
   u64 len = 0, count = 0;
-  err_t e = (err_t)syscall_long(SYS_IPC_RECV, (u64)od, (u64)buf, length,
-                                (u64)&len, 0, 0, (u64)&count, (u64)timeout, 0,
-                                0);
+  err_t e =
+      (err_t)syscall_long(SYS_IPC_RECV, (u64)od, (u64)buf, length, (u64)&len, 0,
+                          0, (u64)&count, (u64)timeout, 0, 0);
   if (out_len) {
     *out_len = len;
   }
@@ -136,8 +135,8 @@ int small_allocator(u64 frames) {
   if (ERROR_SUCCESS !=
       (e = sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
                          (u64)64 << 20, frames, &alloc))) {
-    test_check_fail(__FILE__, __LINE__, "sa_alloc_mint: %s (%d)",
-                    error_name(e), e);
+    test_check_fail(__FILE__, __LINE__, "sa_alloc_mint: %s (%d)", error_name(e),
+                    e);
     test_abort();
   }
   return alloc;
@@ -191,12 +190,11 @@ void thread_start(struct test_thread *t, int (*fn)(void *), void *arg) {
   t->arg = arg;
   t->stack_size = THREAD_STACK_SIZE;
   err_t e;
-  if (ERROR_SUCCESS != (e = sa_mmap(NULL, t->stack_size,
-                                    PROT_READ | PROT_WRITE,
-                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0,
-                                    &t->stack))) {
-    test_check_fail(__FILE__, __LINE__, "thread stack: %s (%d)",
-                    error_name(e), e);
+  if (ERROR_SUCCESS !=
+      (e = sa_mmap(NULL, t->stack_size, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0, &t->stack))) {
+    test_check_fail(__FILE__, __LINE__, "thread stack: %s (%d)", error_name(e),
+                    e);
     test_abort();
   }
   memset(t->stack, 0, t->stack_size);

@@ -571,5 +571,4 @@ int main(int argc, char **argv) {
 
   int server_channels[] = {serve_reader};
   fs_server_run(server_channels, 1, &ac97d_ops, ac97d_poll);
-
 }

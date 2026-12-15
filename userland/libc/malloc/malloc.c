@@ -42,7 +42,9 @@ static void *raw_mmap(size_t length) {
   return out;
 }
 
-static void raw_munmap(void *addr, size_t length) { sa_munmap(addr, length); }
+static void raw_munmap(void *addr, size_t length) {
+  sa_munmap(addr, length);
+}
 
 // A class is a chain of equally-sized chunks.
 struct slab {

@@ -19,9 +19,15 @@ static pid_t own_group(pid_t pid) {
   return pid;
 }
 
-pid_t getpgrp(void) { return getpid(); }
-pid_t getpgid(pid_t pid) { return own_group(pid); }
-pid_t getsid(pid_t pid) { return own_group(pid); }
+pid_t getpgrp(void) {
+  return getpid();
+}
+pid_t getpgid(pid_t pid) {
+  return own_group(pid);
+}
+pid_t getsid(pid_t pid) {
+  return own_group(pid);
+}
 
 static int leave_group(pid_t pid) {
   if (pid == getpid()) {

@@ -244,10 +244,9 @@ WARN_UNUSED err_t elf_load_memory(const void *blob, size_t length, void **ds,
       }
     }
     if (lazy_bytes > 0) {
-      if (!mmu_allocate_region((void *)file_end, lazy_bytes,
-                               MMU_FLAG_RW | MMU_FLAG_USER |
-                                   MMU_FLAG_FAKE_ALLOCATION,
-                               alloc)) {
+      if (!mmu_allocate_region(
+              (void *)file_end, lazy_bytes,
+              MMU_FLAG_RW | MMU_FLAG_USER | MMU_FLAG_FAKE_ALLOCATION, alloc)) {
         return ERROR_NO_MEMORY;
       }
     }

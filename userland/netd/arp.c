@@ -141,8 +141,7 @@ void arp_handle(const u8 *payload, size_t len) {
   }
   const struct arp_packet *pkt = (const struct arp_packet *)payload;
   if (ARP_HTYPE_ETHERNET != ntohs(pkt->htype) ||
-      ARP_PTYPE_IPV4 != ntohs(pkt->ptype) || 6 != pkt->hlen ||
-      4 != pkt->plen) {
+      ARP_PTYPE_IPV4 != ntohs(pkt->ptype) || 6 != pkt->hlen || 4 != pkt->plen) {
     return;
   }
 

@@ -12,10 +12,18 @@ static int only_zero(long id) {
   return 0;
 }
 
-int setuid(uid_t uid) { return only_zero(uid); }
-int seteuid(uid_t uid) { return only_zero(uid); }
-int setgid(gid_t gid) { return only_zero(gid); }
-int setegid(gid_t gid) { return only_zero(gid); }
+int setuid(uid_t uid) {
+  return only_zero(uid);
+}
+int seteuid(uid_t uid) {
+  return only_zero(uid);
+}
+int setgid(gid_t gid) {
+  return only_zero(gid);
+}
+int setegid(gid_t gid) {
+  return only_zero(gid);
+}
 
 int setgroups(size_t size, const gid_t *list) {
   if (size > 1) {

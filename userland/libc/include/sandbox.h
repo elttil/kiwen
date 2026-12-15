@@ -79,8 +79,8 @@ int sandbox_keep_allocator(struct sandbox *sandbox);
 // `source` resolves in sandbox_enter() against the namespace the
 // caller still has then, so a bind must not be repeated verbatim after
 // one: bind("/var/www", "/") twice composes /var/www/var/www.
-int sandbox_bind(struct sandbox *sandbox, const char *source,
-                 const char *dest, int flags);
+int sandbox_bind(struct sandbox *sandbox, const char *source, const char *dest,
+                 int flags);
 
 // Matched canonically, so the spelling need not be identical. -1 if no
 // entry matched. Takes effect at the next sandbox_enter(), and only

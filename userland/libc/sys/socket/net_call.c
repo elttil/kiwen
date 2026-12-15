@@ -46,9 +46,9 @@ int __net_call(int fd, const struct net_ctl *ctl, const void *payload,
 
   size_t out_len = 0;
   int attached = -1;
-  err_t e = fs_control_parked(fd, request, sizeof(*ctl) + payload_len, out,
-                              out_max, &out_len, &attached,
-                              TIMEOUT_IPC_FOREVER);
+  err_t e =
+      fs_control_parked(fd, request, sizeof(*ctl) + payload_len, out, out_max,
+                        &out_len, &attached, TIMEOUT_IPC_FOREVER);
   if (ERROR_SUCCESS != e) {
     errno = __net_errno(e);
     return -1;

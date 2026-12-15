@@ -91,7 +91,6 @@ static __inline int feupdateenv(const fenv_t *env) {
   return 0;
 }
 
-
 static __inline int fegetexceptflag(fexcept_t *out, int mask) {
   *out = (fexcept_t)fetestexcept(mask);
   return 0;

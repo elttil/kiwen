@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
-#include <tb/sv.h>
 #include <sys/mman.h>
+#include <tb/sv.h>
 #include <unistd.h>
 
 #include "exec_image.h"

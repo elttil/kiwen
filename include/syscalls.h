@@ -79,7 +79,7 @@ enum alloc_tier {
 #define ALLOC_MAX_RESERVE_FRAMES ((u64)16384)
 
 // No limit. Only the root allocator, init's, carries it.
-#define ALLOC_NO_LIMIT ((u64)-1)
+#define ALLOC_NO_LIMIT ((u64) - 1)
 
 // The most address space one call may reserve, whatever its allocator allows.
 #define ALLOC_MAX_RESERVATION ((u64)256 << 20)
@@ -292,8 +292,8 @@ enum alloc_tier {
 
 // The same two cases as a u64: ms in libc's sa_ipc_send()/sa_ipc_recv(),
 // ns inside the kernel.
-#define TIMEOUT_IPC_FOREVER ((u64)-1)
-#define TIMEOUT_IPC_DEFAULT ((u64)-2)
+#define TIMEOUT_IPC_FOREVER ((u64) - 1)
+#define TIMEOUT_IPC_DEFAULT ((u64) - 2)
 
 #ifdef __cplusplus
 }

@@ -51,7 +51,7 @@ typedef unsigned long sigset_t;
 
 #define SIG_DFL ((sighandler_t)0)
 #define SIG_IGN ((sighandler_t)1)
-#define SIG_ERR ((sighandler_t)-1)
+#define SIG_ERR ((sighandler_t) - 1)
 
 union sigval {
   int sival_int;

@@ -4,7 +4,5 @@
 #include <sys/thread.h>
 
 err_t sa_thread_create(struct thread_start *start, int alloc_od,
-                                               int handle_alloc_od,
-                                               int* od,
-                                               u64* tid);
+                       int handle_alloc_od, int *od, u64 *tid);
 err_t sa_thread_self(int *od, u64 *tid);

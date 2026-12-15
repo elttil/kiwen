@@ -10,9 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/shm.h>
 #include <sys/fontproto.h>
 #include <sys/mman.h>
+#include <sys/shm.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -143,8 +143,7 @@ static size_t face_read_buf(struct face *f, size_t start, size_t length) {
     int request;
     size_t n = 0;
     if (ERROR_SUCCESS != pread_buf_async(f->fd, f->buffer, start + got,
-                                         length - got, start + got,
-                                         &request)) {
+                                         length - got, start + got, &request)) {
       break;
     }
     if (ERROR_SUCCESS != pread_buf_result(request, &n)) {
@@ -208,8 +207,7 @@ static bool face_fetch(struct face *f) {
     r->sent = false;
     if (f->attached) {
       if (ERROR_SUCCESS == pread_buf_async(f->fd, f->buffer, r->start,
-                                           r->length, r->start,
-                                           &r->request)) {
+                                           r->length, r->start, &r->request)) {
         r->sent = true;
       }
     }
@@ -724,8 +722,7 @@ static err_t fontd_getdent(struct fs_server_request *r) {
       break;
     }
     if ('.' != e.d_name[0]) {
-      if (!fs_dirents_put(&out, e.d_off, e.d_ino, e.d_name,
-                          e.d_namelength)) {
+      if (!fs_dirents_put(&out, e.d_off, e.d_ino, e.d_name, e.d_namelength)) {
         break;
       }
     }
@@ -785,5 +782,4 @@ int main(int argc, char **argv) {
     fs_server_wait(-1);
     fs_server_dispatch();
   }
-
 }

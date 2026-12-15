@@ -10,9 +10,8 @@ extern "C" {
 
 // Finds a named entry in repeated <name_len:u8><name><size:u64><data>, the
 // format meta/pack_initblob.c produces.
-bool embedded_blob_find(const void *blob, size_t blob_length,
-                        const char *name, const void **out_address,
-                        size_t *out_size);
+bool embedded_blob_find(const void *blob, size_t blob_length, const char *name,
+                        const void **out_address, size_t *out_size);
 
 #ifdef __cplusplus
 }

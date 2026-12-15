@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
-#include <sys/mman.h>
 #include <stdbool.h>
+#include <sys/mman.h>
 #include <syscall.h>
 #include <syscalls.h>
 #include <unistd.h>
-
 
 void __cloexec_forget(int od);
 

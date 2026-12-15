@@ -19,7 +19,8 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
       errno = EINVAL;
       return -1;
     }
-    timeout_ms = (int)(timeout->tv_sec * 1000 + (timeout->tv_usec + 999) / 1000);
+    timeout_ms =
+        (int)(timeout->tv_sec * 1000 + (timeout->tv_usec + 999) / 1000);
   }
 
   struct pollfd *fds = NULL;
@@ -77,7 +78,8 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
   for (int i = 0; i < count; i++) {
     int fd = fds[i].fd;
     short r = fds[i].revents;
-    if (readfds && (fds[i].events & POLLIN) && (r & (POLLIN | POLLHUP | POLLERR))) {
+    if (readfds && (fds[i].events & POLLIN) &&
+        (r & (POLLIN | POLLHUP | POLLERR))) {
       FD_SET(fd, readfds);
       ready++;
     }

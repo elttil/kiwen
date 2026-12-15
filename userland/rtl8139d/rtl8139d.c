@@ -71,13 +71,21 @@ static u16 rx_offset = 0;
 
 static u8 mac[6];
 
-static u8 reg_read8(u32 off) { return regs[off]; }
-static void reg_write8(u32 off, u8 v) { regs[off] = v; }
-static u16 reg_read16(u32 off) { return *(volatile u16 *)(regs + off); }
+static u8 reg_read8(u32 off) {
+  return regs[off];
+}
+static void reg_write8(u32 off, u8 v) {
+  regs[off] = v;
+}
+static u16 reg_read16(u32 off) {
+  return *(volatile u16 *)(regs + off);
+}
 static void reg_write16(u32 off, u16 v) {
   *(volatile u16 *)(regs + off) = v;
 }
-static u32 reg_read32(u32 off) { return *(volatile u32 *)(regs + off); }
+static u32 reg_read32(u32 off) {
+  return *(volatile u32 *)(regs + off);
+}
 static void reg_write32(u32 off, u32 v) {
   *(volatile u32 *)(regs + off) = v;
 }
@@ -126,8 +134,8 @@ static bool rtl8139_send(const u8 *data, u16 len) {
   while (!(reg_read32(REG_TSD0 + (u32)slot * 4) & TSD_OWN)) {
     if (uptime_ms() - wait_start_ms > 100) {
       LOG("rtl8139_send: slot %d still owned by NIC after 100ms (TSD=%08x) "
-         "- dropping this frame rather than corrupting it\n",
-         slot, reg_read32(REG_TSD0 + (u32)slot * 4));
+          "- dropping this frame rather than corrupting it\n",
+          slot, reg_read32(REG_TSD0 + (u32)slot * 4));
       return false;
     }
   }
@@ -178,8 +186,8 @@ static void rx_fill(struct fs_server_request *r, const u8 *frame, u16 len) {
 
 static void relay_frame_to_client(const u8 *frame, u16 len) {
 #if RTL8139D_HOP_LOGGING
-  LOG("HOP rtl8139d<-hw: t=%lu len=%u pending=%d\n",
-     (unsigned long)uptime_ms(), len, NULL != rx_pending);
+  LOG("HOP rtl8139d<-hw: t=%lu len=%u pending=%d\n", (unsigned long)uptime_ms(),
+      len, NULL != rx_pending);
 #endif
   if (rx_pending) {
     struct fs_server_request *r = rx_pending;
@@ -197,7 +205,7 @@ static void on_frame_received(const u8 *frame, u16 len) {
   frames_seen++;
   if (RTL8139D_HEARTBEAT_LOGGING && 0 == frames_seen % 50) {
     LOG("on_frame_received: heartbeat #%u queue_count=%d\n", frames_seen,
-       rx_queue_count);
+        rx_queue_count);
   }
   relay_frame_to_client(frame, len);
 }
@@ -208,8 +216,8 @@ static void rtl8139_handle_rx(void) {
     u16 status = *(volatile u16 *)((u8 *)rx_buf.virt + ring_offset);
     u16 rx_size = *(volatile u16 *)((u8 *)rx_buf.virt + ring_offset + 2);
 
-    bool error = (status & (RX_STATUS_FAE | RX_STATUS_CRC)) ||
-                !(status & RX_STATUS_ROK);
+    bool error =
+        (status & (RX_STATUS_FAE | RX_STATUS_CRC)) || !(status & RX_STATUS_ROK);
     if (error || rx_size < 4 || rx_size > RX_PACKET_MAX) {
       LOG("rx error (status=%04x size=%u) - resetting\n", status, rx_size);
       rtl8139_reset();
@@ -316,7 +324,7 @@ static err_t rtl8139d_read(struct fs_server_request *r) {
 static err_t rtl8139d_write(struct fs_server_request *r) {
 #if RTL8139D_HOP_LOGGING
   LOG("HOP rtl8139d dispatched netd write: t=%lu count=%lu\n",
-     (unsigned long)uptime_ms(), (unsigned long)r->count);
+      (unsigned long)uptime_ms(), (unsigned long)r->count);
 #endif
   if (r->count > 0xFFFF) {
     return ERROR_GENERIC_TODO;
@@ -329,11 +337,11 @@ static err_t rtl8139d_write(struct fs_server_request *r) {
 }
 
 static const struct fs_server_ops rtl8139d_ops = {
-  .open = NULL,
-  .read = rtl8139d_read,
-  .write = rtl8139d_write,
-  .ctl = rtl8139d_ctl,
-  .close = NULL,
+    .open = NULL,
+    .read = rtl8139d_read,
+    .write = rtl8139d_write,
+    .ctl = rtl8139d_ctl,
+    .close = NULL,
 };
 
 int main(int argc, char **argv) {
@@ -384,8 +392,8 @@ int main(int argc, char **argv) {
   rtl8139_reset();
 
   rtl8139_get_mac(mac);
-  LOG("MAC address: %02x:%02x:%02x:%02x:%02x:%02x\n", mac[0], mac[1],
-         mac[2], mac[3], mac[4], mac[5]);
+  LOG("MAC address: %02x:%02x:%02x:%02x:%02x:%02x\n", mac[0], mac[1], mac[2],
+      mac[3], mac[4], mac[5]);
 
   int nics;
   if (-1 == mount_table_resolve(argv[2], &nics, NULL)) {
@@ -412,5 +420,4 @@ int main(int argc, char **argv) {
   int server_channels[] = {serve_reader};
   fs_server_set_own_output(FS_OP_READ);
   fs_server_run(server_channels, 1, &rtl8139d_ops, NULL);
-
 }

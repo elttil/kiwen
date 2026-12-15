@@ -15,15 +15,24 @@ static void push(struct backend_gfx *c, struct ui_event e) {
 
 static int named_key(u8 key) {
   switch (key) {
-  case KEY_UP: return UI_KEY_UP;
-  case KEY_DOWN: return UI_KEY_DOWN;
-  case KEY_LEFT: return UI_KEY_LEFT;
-  case KEY_RIGHT: return UI_KEY_RIGHT;
-  case KEY_HOME: return UI_KEY_HOME;
-  case KEY_END: return UI_KEY_END;
-  case KEY_PAGE_UP: return UI_KEY_PAGE_UP;
-  case KEY_PAGE_DOWN: return UI_KEY_PAGE_DOWN;
-  default: return 0;
+  case KEY_UP:
+    return UI_KEY_UP;
+  case KEY_DOWN:
+    return UI_KEY_DOWN;
+  case KEY_LEFT:
+    return UI_KEY_LEFT;
+  case KEY_RIGHT:
+    return UI_KEY_RIGHT;
+  case KEY_HOME:
+    return UI_KEY_HOME;
+  case KEY_END:
+    return UI_KEY_END;
+  case KEY_PAGE_UP:
+    return UI_KEY_PAGE_UP;
+  case KEY_PAGE_DOWN:
+    return UI_KEY_PAGE_DOWN;
+  default:
+    return 0;
   }
 }
 
@@ -155,7 +164,9 @@ bool ui_window_set_title(struct ui_window *w, const char *title) {
   return ERROR_SUCCESS == gfx_set_title(&w->win, title);
 }
 
-struct ui_backend ui_window_backend(struct ui_window *w) { return w->backend; }
+struct ui_backend ui_window_backend(struct ui_window *w) {
+  return w->backend;
+}
 
 bool ui_window_closed(const struct ui_window *w) {
   return backend_gfx_closed(&w->state);

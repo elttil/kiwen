@@ -42,7 +42,7 @@ static void perf_record(struct perf_counter *c, u64 elapsed_cycles) {
     u64 mhz = tsc_mhz_cached();
     u64 avg_ns = mhz ? (avg_cycles * 1000) / mhz : 0;
     LOG("%s: last %d calls, avg %llu cycles/call (%llu ns/call)\n", c->label,
-       PERF_LOG_WINDOW, avg_cycles, avg_ns);
+        PERF_LOG_WINDOW, avg_cycles, avg_ns);
 #endif
     c->window_total_cycles = 0;
   }
@@ -89,8 +89,8 @@ void __async_fs_thread_exit(void) {
 #define g_req (buffers()->req)
 #define g_reply (buffers()->reply)
 
-static err_t recv_reply_within(int fd, struct fs_reply *reply,
-                               int *attached_fd, u64 timeout) {
+static err_t recv_reply_within(int fd, struct fs_reply *reply, int *attached_fd,
+                               u64 timeout) {
   u64 recv_len, recv_count = 0;
   int recv_fd;
   err_t err = sa_ipc_recv(fd, reply, sizeof(*reply), &recv_len, &recv_fd,
@@ -427,8 +427,7 @@ err_t fs_attach_result(int reply_od, u64 *out_buffer) {
   return ERROR_SUCCESS;
 }
 
-err_t fs_attach_once(int connection, int shm, size_t length,
-                     u64 *out_buffer) {
+err_t fs_attach_once(int connection, int shm, size_t length, u64 *out_buffer) {
   int reply_od;
   TRY(fs_attach_async(connection, shm, length, &reply_od));
   return fs_attach_result(reply_od, out_buffer);
@@ -722,9 +721,8 @@ static err_t control_call(int fd, const void *in, size_t in_len, void *out,
   return control_answer(err, attached, out, out_max, out_len, out_fd);
 }
 
-err_t fs_control_once_with_fd(int fd, const void *in, size_t in_len,
-                              void *out, size_t out_max, size_t *out_len,
-                              int *out_fd) {
+err_t fs_control_once_with_fd(int fd, const void *in, size_t in_len, void *out,
+                              size_t out_max, size_t *out_len, int *out_fd) {
   return control_call(fd, in, in_len, out, out_max, out_len, out_fd,
                       FS_REPLY_TIMEOUT_MS);
 }

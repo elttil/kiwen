@@ -114,9 +114,8 @@ err_t fs_control_once(int fd, const void *in, size_t in_len, void *out,
                       size_t out_max, size_t *out_len);
 // fs_control_once() for a request whose answer carries an fd. *out_fd is -1
 // if the reply had none.
-err_t fs_control_once_with_fd(int fd, const void *in, size_t in_len,
-                              void *out, size_t out_max, size_t *out_len,
-                              int *out_fd);
+err_t fs_control_once_with_fd(int fd, const void *in, size_t in_len, void *out,
+                              size_t out_max, size_t *out_len, int *out_fd);
 
 // fs_control_once_with_fd() for a request the server may park (accept on a
 // socket): waits `timeout` ms for the answer, or without limit for

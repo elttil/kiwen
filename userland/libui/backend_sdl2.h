@@ -5,7 +5,6 @@
 #include "ui.h"
 
 // Host-only.
-bool backend_sdl2_init(struct ui_backend *out, const char *title, int w,
-                       int h);
+bool backend_sdl2_init(struct ui_backend *out, const char *title, int w, int h);
 
 #endif // BACKEND_SDL2_H

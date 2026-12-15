@@ -38,8 +38,7 @@ static int match(const char *name, char **argv, int i, int argc,
   return 0;
 }
 
-bool ui_window_parse_args(struct ui_window_opts *opts, int *argc,
-                          char **argv) {
+bool ui_window_parse_args(struct ui_window_opts *opts, int *argc, char **argv) {
   int kept = 1;
   int i = 1;
   for (; i < *argc; i++) {

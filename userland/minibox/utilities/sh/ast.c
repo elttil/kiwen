@@ -93,8 +93,7 @@ typedef enum {
   PARSE_ERROR,
 } parse_result_t;
 
-static parse_result_t parse_command(struct TOKEN **token_ptr,
-                                    struct AST *cur) {
+static parse_result_t parse_command(struct TOKEN **token_ptr, struct AST *cur) {
   struct TOKEN *token = *token_ptr;
   if (!token || TOKEN_CHARS != token->type) {
     return PARSE_NO_MATCH;

@@ -14,17 +14,17 @@
 #define LOG(fmt, ...) logmsg("netd", fmt, ##__VA_ARGS__)
 
 struct ipv4_header {
-  u8 version_ihl; // version (4 bits) << 4 | IHL (4 bits) - always
-                  // 0x45 here (version 4, 5 32-bit words = no options)
-  u8 dscp_ecn;    // unused, always 0
-  u16 total_length;  // network order - header + payload
+  u8 version_ihl;     // version (4 bits) << 4 | IHL (4 bits) - always
+                      // 0x45 here (version 4, 5 32-bit words = no options)
+  u8 dscp_ecn;        // unused, always 0
+  u16 total_length;   // network order - header + payload
   u16 identification; // network order - 0, no fragmentation support
   u16 flags_fragment; // network order - 0, no fragmentation support
   u8 ttl;
   u8 protocol;
-  u16 checksum;   // network order, over this header only
-  u32 src_ip;     // already network-byte-order (see net.h's IPV4())
-  u32 dst_ip;     // already network-byte-order
+  u16 checksum; // network order, over this header only
+  u32 src_ip;   // already network-byte-order (see net.h's IPV4())
+  u32 dst_ip;   // already network-byte-order
 } __attribute__((packed));
 
 static u16 ipv4_checksum(const u16 *data, u16 byte_length) {
@@ -76,7 +76,7 @@ bool ipv4_send(u32 dst_ip, u8 protocol, const void *payload, u16 length) {
 void ipv4_handle(const u8 *payload, size_t len) {
   if (len < sizeof(struct ipv4_header)) {
     LOG("ipv4_handle: dropped - too short (%lu bytes, need %lu)\n",
-       (unsigned long)len, (unsigned long)sizeof(struct ipv4_header));
+        (unsigned long)len, (unsigned long)sizeof(struct ipv4_header));
     return;
   }
   const struct ipv4_header *hdr = (const struct ipv4_header *)payload;
@@ -85,8 +85,7 @@ void ipv4_handle(const u8 *payload, size_t len) {
   u8 ihl = hdr->version_ihl & 0xF;
   if (4 != version || 5 != ihl) {
     // Temporary diagnostic
-    LOG("ipv4_handle: dropped - version=%d ihl=%d (want 4/5)\n", version,
-       ihl);
+    LOG("ipv4_handle: dropped - version=%d ihl=%d (want 4/5)\n", version, ihl);
     return;
   }
 
@@ -96,7 +95,7 @@ void ipv4_handle(const u8 *payload, size_t len) {
   if (computed != hdr->checksum) {
     // Temporary diagnostic
     LOG("ipv4_handle: dropped - bad checksum (computed=%04x header=%04x)\n",
-       computed, hdr->checksum);
+        computed, hdr->checksum);
     return;
   }
 
@@ -104,7 +103,7 @@ void ipv4_handle(const u8 *payload, size_t len) {
   if (total_length < sizeof(struct ipv4_header) || total_length > len) {
     // Temporary diagnostic
     LOG("ipv4_handle: dropped - bad total_length=%u (have %lu bytes)\n",
-       total_length, (unsigned long)len);
+        total_length, (unsigned long)len);
     return;
   }
 

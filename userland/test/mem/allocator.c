@@ -43,13 +43,12 @@ TEST(alloc_mint_refusals) {
   int self = sa_default_allocator();
   int od = -1;
   CHECK_ERR(sa_alloc_mint(self, 2, MIB, 16, &od), ERROR_INVALID_ARGUMENT);
-  CHECK_ERR(sa_alloc_mint(self, (u64)-1, MIB, 16, &od),
-            ERROR_INVALID_ARGUMENT);
+  CHECK_ERR(sa_alloc_mint(self, (u64)-1, MIB, 16, &od), ERROR_INVALID_ARGUMENT);
   CHECK_ERR(sa_alloc_mint(self, RESERVED, MIB, NONE, &od),
             ERROR_INVALID_ARGUMENT);
-  CHECK_ERR(sa_alloc_mint(self, RESERVED, MIB, ALLOC_MAX_RESERVE_FRAMES + 1,
-                          &od),
-            ERROR_INVALID_ARGUMENT);
+  CHECK_ERR(
+      sa_alloc_mint(self, RESERVED, MIB, ALLOC_MAX_RESERVE_FRAMES + 1, &od),
+      ERROR_INVALID_ARGUMENT);
   int r, w;
   REQUIRE_OK(sa_channel(&r, &w));
   CHECK_ERR(sa_alloc_mint(r, BE, MIB, 16, &od), ERROR_INVALID_OD);
@@ -92,8 +91,8 @@ TEST(alloc_mint_and_close_round_trip) {
   uint64_t n = test_scale(2000);
   for (uint64_t i = 0; i < n; i++) {
     int c = -1;
-    err_t e = sa_alloc_mint(p, i % 2 ? RESERVED : BE, 8 * MIB, i % 2 ? 64 : 448,
-                            &c);
+    err_t e =
+        sa_alloc_mint(p, i % 2 ? RESERVED : BE, 8 * MIB, i % 2 ? 64 : 448, &c);
     if (ERROR_SUCCESS != e) {
       test_check_fail(__FILE__, __LINE__, "mint %llu: %s (%d)",
                       (unsigned long long)i, error_name(e), e);
@@ -390,8 +389,7 @@ static int fork_from_and_touch(int alloc, char *lazy, size_t length) {
   int child = -1;
   err_t e = sa_fork_handle_from(alloc, &pid, &child);
   if (ERROR_SUCCESS != e) {
-    test_check_fail(__FILE__, __LINE__, "fork_from: %s (%d)", error_name(e),
-                    e);
+    test_check_fail(__FILE__, __LINE__, "fork_from: %s (%d)", error_name(e), e);
     return -1;
   }
   if (0 == pid) {

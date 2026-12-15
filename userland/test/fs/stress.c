@@ -50,8 +50,7 @@ static bool write_pattern(const char *path, size_t size, uint64_t salt) {
   static uint8_t buf[32768];
   int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (-1 == fd) {
-    CHECK_MSG(false, "create %s: %s (errno %d)", path, strerror(errno),
-              errno);
+    CHECK_MSG(false, "create %s: %s (errno %d)", path, strerror(errno), errno);
     return false;
   }
   for (size_t off = 0; off < size; off += sizeof(buf)) {
@@ -376,15 +375,13 @@ static int open_storm(void *arg) {
     int fd = open(path, O_RDONLY);
     if (STORM_FILES == k) {
       if (-1 != fd || ENOENT != errno) {
-        CHECK_MSG(false, "open of a missing file: fd %d, errno %d", fd,
-                  errno);
+        CHECK_MSG(false, "open of a missing file: fd %d, errno %d", fd, errno);
         return 2;
       }
       continue;
     }
     if (-1 == fd) {
-      CHECK_MSG(false, "open %s: %s (errno %d)", path, strerror(errno),
-                errno);
+      CHECK_MSG(false, "open %s: %s (errno %d)", path, strerror(errno), errno);
       return 3;
     }
     char buf[8] = {0};

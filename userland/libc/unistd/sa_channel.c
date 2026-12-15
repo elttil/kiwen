@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
+#include <sys/mman.h>
 #include <syscall.h>
 #include <syscalls.h>
-#include <sys/mman.h>
 #include <unistd.h>
 
 err_t sa_channel(int *out_reader, int *out_writer) {

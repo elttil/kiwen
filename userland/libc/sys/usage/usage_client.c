@@ -21,8 +21,8 @@ bool usage_client_process(pid_t pid, struct usage_process *out, bool *found) {
   bool ok = true;
   while (!*found) {
     size_t len;
-    if (ERROR_SUCCESS != fs_control_once(fd, &req, sizeof(req), &reply,
-                                         sizeof(reply), &len)) {
+    if (ERROR_SUCCESS !=
+        fs_control_once(fd, &req, sizeof(req), &reply, sizeof(reply), &len)) {
       ok = false;
       break;
     }

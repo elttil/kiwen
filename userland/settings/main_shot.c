@@ -35,15 +35,24 @@ static void *read_file(const char *path, size_t *out_len) {
 }
 
 static const struct wm_theme defaults = {
-    .desktop = 0xFF1E1E1E,          .cursor = 0xFFFFFF00,
-    .border = 0xFF222121,           .title_bg = 0xFFA39D80,
-    .title_bg_unfocused = 0xFF6E6A5A, .title_text = 0xFFCECAB7,
-    .title_text_unfocused = 0xFF9A9684, .bevel_light = 0xFFD1CCB9,
-    .bevel_dark = 0xFF454030,       .bevel_light_unfocused = 0xFF8C8878,
-    .bevel_dark_unfocused = 0xFF3A382F, .button_glyph = 0xFFDCD8C6,
-    .button_hover_bg = 0xFFB9B396,  .resize_left = 0xFF3D3C3F,
-    .resize_right = 0xFFB2B2B6,     .resize_groove_dark = 0xFF2A2A2C,
-    .resize_groove_light = 0xFFD8D8DC, .resize_outline = 0xFFD1CCB9,
+    .desktop = 0xFF1E1E1E,
+    .cursor = 0xFFFFFF00,
+    .border = 0xFF222121,
+    .title_bg = 0xFFA39D80,
+    .title_bg_unfocused = 0xFF6E6A5A,
+    .title_text = 0xFFCECAB7,
+    .title_text_unfocused = 0xFF9A9684,
+    .bevel_light = 0xFFD1CCB9,
+    .bevel_dark = 0xFF454030,
+    .bevel_light_unfocused = 0xFF8C8878,
+    .bevel_dark_unfocused = 0xFF3A382F,
+    .button_glyph = 0xFFDCD8C6,
+    .button_hover_bg = 0xFFB9B396,
+    .resize_left = 0xFF3D3C3F,
+    .resize_right = 0xFFB2B2B6,
+    .resize_groove_dark = 0xFF2A2A2C,
+    .resize_groove_light = 0xFFD8D8DC,
+    .resize_outline = 0xFFD1CCB9,
 };
 
 int main(int argc, char **argv) {

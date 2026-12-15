@@ -6,9 +6,9 @@
 #include <typedefs.h>
 
 // IOAPIC interrupt lines, one per GSI, and MSI vectors as objects.
-// Readiness is the object's can_read, so kpoll() on it is the wait. Every subscriber on a line is
-// woken on each interrupt; telling whose device raised it is the driver's
-// job.
+// Readiness is the object's can_read, so kpoll() on it is the wait. Every
+// subscriber on a line is woken on each interrupt; telling whose device raised
+// it is the driver's job.
 WARN_UNUSED err_t irq_subscribe(u8 ioapic_id, u8 pin, bool active_low,
                                 bool level, struct object *alloc,
                                 struct object **out);

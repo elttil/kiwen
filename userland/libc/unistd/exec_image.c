@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
-#include <tb/sv.h>
 #include <signal.h>
 #include <stddef.h>
 #include <string.h>
@@ -8,6 +7,7 @@
 #include <sys/random.h>
 #include <syscall.h>
 #include <syscalls.h>
+#include <tb/sv.h>
 #include <unistd.h>
 
 #include "exec_image.h"
@@ -20,7 +20,9 @@
 #define DYN_BASE_FLOOR 0x20000ULL
 #define DYN_BASE_LIMIT 0x100000000ULL
 
-#define ELF_MAGIC "\x7F" "ELF"
+#define ELF_MAGIC                                                              \
+  "\x7F"                                                                       \
+  "ELF"
 #define ET_EXEC 2
 #define ET_DYN 3
 #define PT_LOAD 1
@@ -96,8 +98,7 @@ _Static_assert(sizeof(elf_rela) == 24, "ELF64 RELA entry layout");
 #define PLAN_COPIES 504
 
 _Static_assert(offsetof(struct exec_plan, keep) == PLAN_KEEP, "");
-_Static_assert(offsetof(struct exec_plan, keep_length) == PLAN_KEEP_LENGTH,
-               "");
+_Static_assert(offsetof(struct exec_plan, keep_length) == PLAN_KEEP_LENGTH, "");
 _Static_assert(offsetof(struct exec_plan, mmap_out) == PLAN_MMAP_OUT, "");
 _Static_assert(offsetof(struct exec_plan, allocator) == PLAN_ALLOCATOR, "");
 _Static_assert(offsetof(struct exec_plan, entry) == PLAN_ENTRY, "");
@@ -120,126 +121,142 @@ _Static_assert(1 == ERROR_SUCCESS, "the trampoline compares against 1");
 
 // Runs from a copy in its own page after every other mapping is gone: no
 // stack, no globals, nothing but %rdi's plan. Position-independent.
-__asm__(
-    ".pushsection .text\n"
-    ".globl __exec_trampoline\n"
-    ".globl __exec_trampoline_end\n"
-    "__exec_trampoline:\n"
-    "  mov %rdi, %r15\n"
-    "  mov $" XSTR(SYS_MUNMAP_ALL_EXCEPT) ", %edi\n"
-    "  lea " XSTR(PLAN_KEEP) "(%r15), %rsi\n"
-    "  mov $3, %edx\n"
-    "  syscall\n"
-    "  cmp $1, %rax\n"
-    "  jne 9f\n"
-    "  xor %r14d, %r14d\n"
-    "1:\n"
-    "  cmp " XSTR(PLAN_RUN_COUNT) "(%r15), %r14\n"
-    "  jae 2f\n"
-    "  imul $24, %r14, %rax\n"
-    "  lea " XSTR(PLAN_RUNS) "(%r15,%rax), %rax\n"
-    "  mov $" XSTR(SYS_MMAP) ", %edi\n"
-    "  mov 0(%rax), %rsi\n"
-    "  mov 8(%rax), %rdx\n"
-    "  mov $(" XSTR(PROT_READ | PROT_WRITE | PROT_EXEC) "), %ebx\n"
-    "  mov $(" XSTR(MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED) "), %r8d\n"
-    "  mov $-1, %r9\n"
-    "  xor %r10d, %r10d\n"
-    "  lea " XSTR(PLAN_MMAP_OUT) "(%r15), %r12\n"
-    "  mov " XSTR(PLAN_ALLOCATOR) "(%r15), %r13\n"
-    "  syscall\n"
-    "  cmp $1, %rax\n"
-    "  jne 9f\n"
-    "  inc %r14\n"
-    "  jmp 1b\n"
-    "2:\n"
-    "  xor %r14d, %r14d\n"
-    "3:\n"
-    "  cmp " XSTR(PLAN_COPY_COUNT) "(%r15), %r14\n"
-    "  jae 4f\n"
-    "  imul $24, %r14, %rax\n"
-    "  lea " XSTR(PLAN_COPIES) "(%r15,%rax), %rax\n"
-    "  mov 0(%rax), %rdi\n"
-    "  mov 8(%rax), %rsi\n"
-    "  mov 16(%rax), %rcx\n"
-    "  cld\n"
-    "  rep movsb\n"
-    "  inc %r14\n"
-    "  jmp 3b\n"
-    "4:\n"
-    "  xor %r14d, %r14d\n"
-    "5:\n"
-    "  cmp " XSTR(PLAN_RUN_COUNT) "(%r15), %r14\n"
-    "  jae 6f\n"
-    "  imul $24, %r14, %rax\n"
-    "  lea " XSTR(PLAN_RUNS) "(%r15,%rax), %rax\n"
-    "  mov $" XSTR(SYS_MPROTECT) ", %edi\n"
-    "  mov 0(%rax), %rsi\n"
-    "  mov 8(%rax), %rdx\n"
-    "  mov 16(%rax), %rbx\n"
-    "  syscall\n"
-    "  cmp $1, %rax\n"
-    "  jne 9f\n"
-    "  inc %r14\n"
-    "  jmp 5b\n"
-    "6:\n"
-    "  mov $" XSTR(SYS_MUNMAP) ", %edi\n"
-    "  mov " XSTR(PLAN_KEEP) "+16(%r15), %rsi\n"
-    "  mov " XSTR(PLAN_KEEP_LENGTH) "+16(%r15), %rdx\n"
-    "  syscall\n"
-    "  mov $" XSTR(SYS_MPROTECT) ", %edi\n"
-    "  mov " XSTR(PLAN_KEEP) "(%r15), %rsi\n"
-    "  mov " XSTR(PLAN_KEEP_LENGTH) "(%r15), %rdx\n"
-    "  mov $(" XSTR(PROT_READ | PROT_EXEC) "), %ebx\n"
-    "  syscall\n"
-    "  cmp $1, %rax\n"
-    "  jne 9f\n"
-    "  mov $" XSTR(SYS_SET_FSBASE) ", %edi\n"
-    "  xor %esi, %esi\n"
-    "  syscall\n"
-    "  fninit\n"
-    "  ldmxcsr " XSTR(PLAN_MXCSR) "(%r15)\n"
-    "  pxor %xmm0, %xmm0\n"
-    "  pxor %xmm1, %xmm1\n"
-    "  pxor %xmm2, %xmm2\n"
-    "  pxor %xmm3, %xmm3\n"
-    "  pxor %xmm4, %xmm4\n"
-    "  pxor %xmm5, %xmm5\n"
-    "  pxor %xmm6, %xmm6\n"
-    "  pxor %xmm7, %xmm7\n"
-    "  pxor %xmm8, %xmm8\n"
-    "  pxor %xmm9, %xmm9\n"
-    "  pxor %xmm10, %xmm10\n"
-    "  pxor %xmm11, %xmm11\n"
-    "  pxor %xmm12, %xmm12\n"
-    "  pxor %xmm13, %xmm13\n"
-    "  pxor %xmm14, %xmm14\n"
-    "  pxor %xmm15, %xmm15\n"
-    "  mov " XSTR(PLAN_STACK) "(%r15), %rsp\n"
-    "  mov " XSTR(PLAN_MOUNTS) "(%r15), %r12\n"
-    "  mov " XSTR(PLAN_MOUNTS_LENGTH) "(%r15), %r13\n"
-    "  pushq " XSTR(PLAN_ENTRY) "(%r15)\n"
-    "  xor %eax, %eax\n"
-    "  xor %ebx, %ebx\n"
-    "  xor %ecx, %ecx\n"
-    "  xor %edx, %edx\n"
-    "  xor %esi, %esi\n"
-    "  xor %edi, %edi\n"
-    "  xor %ebp, %ebp\n"
-    "  xor %r8d, %r8d\n"
-    "  xor %r9d, %r9d\n"
-    "  xor %r10d, %r10d\n"
-    "  xor %r11d, %r11d\n"
-    "  xor %r14d, %r14d\n"
-    "  xor %r15d, %r15d\n"
-    "  ret\n"
-    "9:\n"
-    "  mov $" XSTR(SYS_EXIT) ", %edi\n"
-    "  mov $" XSTR(EXEC_TRAMPOLINE_EXIT_CODE) ", %esi\n"
-    "  syscall\n"
-    "  ud2\n"
-    "__exec_trampoline_end:\n"
-    ".popsection\n");
+__asm__(".pushsection .text\n"
+        ".globl __exec_trampoline\n"
+        ".globl __exec_trampoline_end\n"
+        "__exec_trampoline:\n"
+        "  mov %rdi, %r15\n"
+        "  mov $" XSTR(
+            SYS_MUNMAP_ALL_EXCEPT) ", %edi\n"
+                                   "  lea " XSTR(
+                                       PLAN_KEEP) "(%r15), %rsi\n"
+                                                  "  mov $3, %edx\n"
+                                                  "  syscall\n"
+                                                  "  cmp $1, %rax\n"
+                                                  "  jne 9f\n"
+                                                  "  xor %r14d, %r14d\n"
+                                                  "1:\n"
+                                                  "  cmp " XSTR(PLAN_RUN_COUNT) "(%r15), %r14\n"
+                                                                                "  jae 2f\n"
+                                                                                "  imul $24, %r14, %rax\n"
+                                                                                "  lea " XSTR(
+                                                                                    PLAN_RUNS) "(%r15,%rax), %rax\n"
+                                                                                               "  mov $" XSTR(SYS_MMAP) ", %edi\n"
+                                                                                                                        "  mov 0(%rax), %rsi\n"
+                                                                                                                        "  mov 8(%rax), %rdx\n"
+                                                                                                                        "  mov $(" XSTR(
+                                                                                                                            PROT_READ | PROT_WRITE | PROT_EXEC) "), %ebx\n"
+                                                                                                                                                                "  mov $(" XSTR(MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED) "), %r8d\n"
+                                                                                                                                                                                                                         "  mov $-1, %r9\n"
+                                                                                                                                                                                                                         "  xor %r10d, %r10d\n"
+                                                                                                                                                                                                                         "  lea " XSTR(PLAN_MMAP_OUT) "(%r15), %r12\n"
+                                                                                                                                                                                                                                                      "  mov " XSTR(PLAN_ALLOCATOR) "(%r15), %r13\n"
+                                                                                                                                                                                                                                                                                    "  syscall\n"
+                                                                                                                                                                                                                                                                                    "  cmp $1, %rax\n"
+                                                                                                                                                                                                                                                                                    "  jne 9f\n"
+                                                                                                                                                                                                                                                                                    "  inc %r14\n"
+                                                                                                                                                                                                                                                                                    "  jmp 1b\n"
+                                                                                                                                                                                                                                                                                    "2:\n"
+                                                                                                                                                                                                                                                                                    "  xor %r14d, %r14d\n"
+                                                                                                                                                                                                                                                                                    "3:\n"
+                                                                                                                                                                                                                                                                                    "  cmp " XSTR(
+                                                                                                                                                                                                                                                                                        PLAN_COPY_COUNT) "(%r15), %r14\n"
+                                                                                                                                                                                                                                                                                                         "  jae 4f\n"
+                                                                                                                                                                                                                                                                                                         "  imul $24, %r14, %rax\n"
+                                                                                                                                                                                                                                                                                                         "  lea " XSTR(PLAN_COPIES) "(%r15,%rax), %rax\n"
+                                                                                                                                                                                                                                                                                                                                    "  mov 0(%rax), %rdi\n"
+                                                                                                                                                                                                                                                                                                                                    "  mov 8(%rax), %rsi\n"
+                                                                                                                                                                                                                                                                                                                                    "  mov 16(%rax), %rcx\n"
+                                                                                                                                                                                                                                                                                                                                    "  cld\n"
+                                                                                                                                                                                                                                                                                                                                    "  rep movsb\n"
+                                                                                                                                                                                                                                                                                                                                    "  inc %r14\n"
+                                                                                                                                                                                                                                                                                                                                    "  jmp 3b\n"
+                                                                                                                                                                                                                                                                                                                                    "4:\n"
+                                                                                                                                                                                                                                                                                                                                    "  xor %r14d, %r14d\n"
+                                                                                                                                                                                                                                                                                                                                    "5:\n"
+                                                                                                                                                                                                                                                                                                                                    "  cmp " XSTR(
+                                                                                                                                                                                                                                                                                                                                        PLAN_RUN_COUNT) "(%r15), %r14\n"
+                                                                                                                                                                                                                                                                                                                                                        "  jae 6f\n"
+                                                                                                                                                                                                                                                                                                                                                        "  imul $24, %r14, %rax\n"
+                                                                                                                                                                                                                                                                                                                                                        "  lea " XSTR(PLAN_RUNS) "(%r15,%rax), %rax\n"
+                                                                                                                                                                                                                                                                                                                                                                                 "  mov $" XSTR(SYS_MPROTECT) ", %edi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                              "  mov 0(%rax), %rsi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                              "  mov 8(%rax), %rdx\n"
+                                                                                                                                                                                                                                                                                                                                                                                                              "  mov 16(%rax), %rbx\n"
+                                                                                                                                                                                                                                                                                                                                                                                                              "  syscall\n"
+                                                                                                                                                                                                                                                                                                                                                                                                              "  cmp $1, %rax\n"
+                                                                                                                                                                                                                                                                                                                                                                                                              "  jne 9f\n"
+                                                                                                                                                                                                                                                                                                                                                                                                              "  inc %r14\n"
+                                                                                                                                                                                                                                                                                                                                                                                                              "  jmp 5b\n"
+                                                                                                                                                                                                                                                                                                                                                                                                              "6:\n"
+                                                                                                                                                                                                                                                                                                                                                                                                              "  mov $" XSTR(SYS_MUNMAP) ", %edi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                         "  mov " XSTR(
+                                                                                                                                                                                                                                                                                                                                                                                                                                             PLAN_KEEP) "+16(%r15), %rsi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  mov " XSTR(
+                                                                                                                                                                                                                                                                                                                                                                                                                                                            PLAN_KEEP_LENGTH) "+16(%r15), %rdx\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                              "  syscall\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                              "  mov $" XSTR(SYS_MPROTECT) ", %edi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           "  mov " XSTR(
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               PLAN_KEEP) "(%r15), %rsi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          "  mov " XSTR(PLAN_KEEP_LENGTH) "(%r15), %rdx\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          "  mov $(" XSTR(
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              PROT_READ |
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              PROT_EXEC) "), %ebx\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         "  syscall\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         "  cmp $1, %rax\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         "  jne 9f\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         "  mov $" XSTR(SYS_SET_FSBASE) ", %edi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  xor %esi, %esi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  syscall\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  fninit\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  ldmxcsr " XSTR(
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            PLAN_MXCSR) "(%r15)\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm0, %xmm0\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm1, %xmm1\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm2, %xmm2\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm3, %xmm3\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm4, %xmm4\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm5, %xmm5\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm6, %xmm6\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm7, %xmm7\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm8, %xmm8\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm9, %xmm9\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm10, %xmm10\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm11, %xmm11\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm12, %xmm12\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm13, %xmm13\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm14, %xmm14\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  pxor %xmm15, %xmm15\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  mov " XSTR(
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            PLAN_STACK) "(%r15), %rsp\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "  mov " XSTR(
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            PLAN_MOUNTS) "(%r15), %r12\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         "  mov " XSTR(
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             PLAN_MOUNTS_LENGTH) "(%r15), %r13\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 "  pushq " XSTR(PLAN_ENTRY) "(%r15)\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %eax, %eax\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %ebx, %ebx\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %ecx, %ecx\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %edx, %edx\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %esi, %esi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %edi, %edi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %ebp, %ebp\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %r8d, %r8d\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %r9d, %r9d\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %r10d, %r10d\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %r11d, %r11d\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %r14d, %r14d\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  xor %r15d, %r15d\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  ret\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "9:\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             "  mov $" XSTR(
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 SYS_EXIT) ", %edi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           "  mov $" XSTR(
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               EXEC_TRAMPOLINE_EXIT_CODE) ", %esi\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          "  syscall\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          "  ud2\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          "__exec_trampoline_end:\n"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ".popsection\n");
 
 extern const u8 __exec_trampoline[];
 extern const u8 __exec_trampoline_end[];
@@ -446,8 +463,8 @@ static err_t parse(const u8 *blob, size_t length, struct layout *out) {
 
   bool entry_mapped = false;
   for (u32 i = 0; i < out->run_count; i++) {
-    entry_mapped |= (out->runs[i].start <= h->e_entry &&
-                     h->e_entry < out->runs[i].end);
+    entry_mapped |=
+        (out->runs[i].start <= h->e_entry && h->e_entry < out->runs[i].end);
   }
   if (!entry_mapped) {
     return ERROR_INVALID_ELF_HEADER;
@@ -605,10 +622,9 @@ err_t __exec_prepare(int allocator, const void *addr, size_t length,
   void *page;
   // Written now, run from by the trampoline, which drops write before the
   // new image starts.
-  if (ERROR_SUCCESS !=
-      (e = map_clear_of(allocator, &l, base, PAGE_SIZE,
-                        PROT_READ | PROT_WRITE | PROT_EXEC,
-                        MAP_PRIVATE | MAP_ANONYMOUS, &page))) {
+  if (ERROR_SUCCESS != (e = map_clear_of(allocator, &l, base, PAGE_SIZE,
+                                         PROT_READ | PROT_WRITE | PROT_EXEC,
+                                         MAP_PRIVATE | MAP_ANONYMOUS, &page))) {
     return e;
   }
   struct exec_plan *plan = page;
@@ -626,9 +642,9 @@ err_t __exec_prepare(int allocator, const void *addr, size_t length,
   }
   plan->keep[1] = (u64)stack;
   plan->keep_length[1] = l.stack_size;
-  if (ERROR_SUCCESS != (e = map_clear_of(allocator, &l, base, length,
-                                         PROT_READ | PROT_WRITE,
-                                         MAP_PRIVATE | MAP_ANONYMOUS, &copy))) {
+  if (ERROR_SUCCESS !=
+      (e = map_clear_of(allocator, &l, base, length, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, &copy))) {
     __exec_abandon(plan);
     return e;
   }
@@ -673,8 +689,8 @@ err_t __exec_prepare(int allocator, const void *addr, size_t length,
   if (name_length > PROCESS_NAME_MAX) {
     name_length = PROCESS_NAME_MAX;
   }
-  if (ERROR_SUCCESS != (e = sa_process_set_name_from(
-                            allocator, sv_buffer(name), name_length))) {
+  if (ERROR_SUCCESS !=
+      (e = sa_process_set_name_from(allocator, sv_buffer(name), name_length))) {
     __exec_abandon(plan);
     return e;
   }

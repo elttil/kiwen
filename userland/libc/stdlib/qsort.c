@@ -21,9 +21,8 @@ static void merge_sort(unsigned char *base, unsigned char *tmp, size_t nel,
   }
   if (nel <= 8) {
     for (size_t i = 1; i < nel; i++) {
-      for (size_t j = i; j > 0 &&
-                         compar(base + (j - 1) * width, base + j * width) > 0;
-           j--) {
+      for (size_t j = i;
+           j > 0 && compar(base + (j - 1) * width, base + j * width) > 0; j--) {
         swap_bytes(base + (j - 1) * width, base + j * width, width);
       }
     }

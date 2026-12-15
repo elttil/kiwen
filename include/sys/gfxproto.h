@@ -81,8 +81,8 @@ static inline u32 *gfx_back_buffer(struct gfx_frame_header *h) {
 }
 
 // Both sides check this on map.
-static inline bool gfx_frame_valid(const struct gfx_frame_header *h,
-                                   u32 width, u32 height) {
+static inline bool gfx_frame_valid(const struct gfx_frame_header *h, u32 width,
+                                   u32 height) {
   return GFX_FRAME_MAGIC == h->magic && GFX_FRAME_VERSION == h->version &&
          width == h->width && height == h->height && 0 != width &&
          0 != height && h->pitch >= width * sizeof(u32) &&

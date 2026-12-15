@@ -46,8 +46,8 @@ err_t ui_font_open(struct ui_font *f, const char *face, int px) {
   snprintf(path, sizeof(path), "%s/%s", UI_FONT_DIR, face);
   FILE *fp = fopen(path, "rb");
   if (!fp) {
-    fprintf(stderr, "could not open %s: %s (errno %d)\n", path,
-            strerror(errno), errno);
+    fprintf(stderr, "could not open %s: %s (errno %d)\n", path, strerror(errno),
+            errno);
     return ERROR_NO_FILE;
   }
   err_t e = ERROR_SUCCESS;
@@ -61,8 +61,8 @@ err_t ui_font_open(struct ui_font *f, const char *face, int px) {
   } else if (!(ttf = malloc((size_t)len))) {
     e = ERROR_NO_MEMORY;
   } else if ((size_t)len != fread(ttf, 1, (size_t)len, fp)) {
-    fprintf(stderr, "could not read %s: %s (errno %d)\n", path,
-            strerror(errno), errno);
+    fprintf(stderr, "could not read %s: %s (errno %d)\n", path, strerror(errno),
+            errno);
     e = ERROR_INVALID_FORMAT;
   }
   fclose(fp);
@@ -89,8 +89,12 @@ void ui_font_close(struct ui_font *f) {
   f->owns_ttf = false;
 }
 
-int ui_font_advance(const struct ui_font *f) { return f->advance; }
-int ui_font_height(const struct ui_font *f) { return f->line_height; }
+int ui_font_advance(const struct ui_font *f) {
+  return f->advance;
+}
+int ui_font_height(const struct ui_font *f) {
+  return f->line_height;
+}
 
 static struct ui_glyph *glyph_for(struct ui_font *f, char c) {
   if (c < UI_GLYPH_FIRST || c > UI_GLYPH_LAST) {
@@ -100,8 +104,8 @@ static struct ui_glyph *glyph_for(struct ui_font *f, char c) {
   if (g->coverage) {
     return g;
   }
-  g->coverage = stbtt_GetCodepointBitmap(&f->info, 0, f->scale, c, &g->w,
-                                         &g->h, &g->xoff, &g->yoff);
+  g->coverage = stbtt_GetCodepointBitmap(&f->info, 0, f->scale, c, &g->w, &g->h,
+                                         &g->xoff, &g->yoff);
   return g->coverage ? g : NULL;
 }
 

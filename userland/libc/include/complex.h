@@ -16,13 +16,21 @@ extern "C" {
 #define CMPLXL(x, y) __builtin_complex((long double)(x), (long double)(y))
 
 // Only the parts of a complex value; no complex math functions exist.
-static __inline double creal(double _Complex z) { return __builtin_creal(z); }
-static __inline float crealf(float _Complex z) { return __builtin_crealf(z); }
+static __inline double creal(double _Complex z) {
+  return __builtin_creal(z);
+}
+static __inline float crealf(float _Complex z) {
+  return __builtin_crealf(z);
+}
 static __inline long double creall(long double _Complex z) {
   return __builtin_creall(z);
 }
-static __inline double cimag(double _Complex z) { return __builtin_cimag(z); }
-static __inline float cimagf(float _Complex z) { return __builtin_cimagf(z); }
+static __inline double cimag(double _Complex z) {
+  return __builtin_cimag(z);
+}
+static __inline float cimagf(float _Complex z) {
+  return __builtin_cimagf(z);
+}
 static __inline long double cimagl(long double _Complex z) {
   return __builtin_cimagl(z);
 }

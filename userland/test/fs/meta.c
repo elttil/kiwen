@@ -115,10 +115,10 @@ TEST_CASE(directory_spanning_indirect_blocks, 120000, 0) {
 
 TEST(odd_names_round_trip) {
   static const char *const names[] = {
-      "...",     "..a",       ".hidden", "a b",  " lead", "trail ", "-dash",
-      "~tilde",  "%s%n",      "a\\b",    "a\tb", "\xc3\xa4\xc3\xb6", "a.",
-      "CON",     "#hash",     "a\"b'c",  "*",    "?",     "[x]",    "a;b|c&d",
-      "\x01\x7f", "....",     "..  ",    "a\nb",
+      "...",   "..a",     ".hidden",  "a b",    " lead", "trail ",
+      "-dash", "~tilde",  "%s%n",     "a\\b",   "a\tb",  "\xc3\xa4\xc3\xb6",
+      "a.",    "CON",     "#hash",    "a\"b'c", "*",     "?",
+      "[x]",   "a;b|c&d", "\x01\x7f", "....",   "..  ",  "a\nb",
   };
   enum { N = sizeof(names) / sizeof(names[0]) };
   char dir[FS_PATH], path[FS_PATH];
@@ -126,8 +126,7 @@ TEST(odd_names_round_trip) {
   for (int i = 0; i < N; i++) {
     path_join(path, sizeof(path), dir, names[i]);
     CHECK_MSG(make_file(path, names[i], strlen(names[i])),
-              "create \"%s\": %s (errno %d)", names[i], strerror(errno),
-              errno);
+              "create \"%s\": %s (errno %d)", names[i], strerror(errno), errno);
   }
   size_t count = 0;
   int dots = 0;

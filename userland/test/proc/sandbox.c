@@ -22,8 +22,7 @@ static void sandbox_with_allocator(struct sandbox *sb) {
   sandbox_init(sb);
   int allocator;
   REQUIRE_OK(sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                           (u64)256 << 20, ((u64)64 << 20) / 4096,
-                           &allocator));
+                           (u64)256 << 20, ((u64)64 << 20) / 4096, &allocator));
   REQUIRE_POSIX(sandbox_add_mount(sb, "/mem/self", allocator, O_RDWR));
   REQUIRE_POSIX(sandbox_keep_od(sb, 1));
 }
@@ -43,8 +42,7 @@ static void exec_confined_cat(void *arg) {
   test_note("execv_sandboxed: %s (errno %d)", strerror(errno), errno);
 }
 
-static int confined_cat(const char *root, const char *file,
-                        struct capture *c) {
+static int confined_cat(const char *root, const char *file, struct capture *c) {
   struct confined_cat k = {root, file};
   REQUIRE(capture_run(exec_confined_cat, &k, c));
   return c->code;
@@ -288,8 +286,8 @@ TEST(directory_connection_contains_its_paths) {
   int scope = REQUIRE_POSIX(open(t.inner, O_RDONLY));
   CHECK(allowed(open_beneath(scope, "in", O_RDONLY)));
 
-  const char *escapes[] = {"../out", "../../../../out", "./../out",
-                           "..//out", ".//..//out", t.out};
+  const char *escapes[] = {"../out",  "../../../../out", "./../out",
+                           "..//out", ".//..//out",      t.out};
   for (size_t i = 0; i < sizeof(escapes) / sizeof(escapes[0]); i++) {
     CHECK_MSG(refused(open_beneath(scope, escapes[i], O_RDONLY)),
               "\"%s\" beneath the scope reached outside it", escapes[i]);

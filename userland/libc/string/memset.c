@@ -10,7 +10,13 @@ void *memset(void *s, int c, size_t n) {
   uint64_t pattern = (uint64_t)(unsigned char)c * 0x0101010101010101ULL;
   size_t words = n / 8;
   size_t bytes = n % 8;
-  __asm__ volatile("rep stosq" : "+D"(p), "+c"(words) : "a"(pattern) : "memory");
-  __asm__ volatile("rep stosb" : "+D"(p), "+c"(bytes) : "a"(pattern) : "memory");
+  __asm__ volatile("rep stosq"
+                   : "+D"(p), "+c"(words)
+                   : "a"(pattern)
+                   : "memory");
+  __asm__ volatile("rep stosb"
+                   : "+D"(p), "+c"(bytes)
+                   : "a"(pattern)
+                   : "memory");
   return s;
 }

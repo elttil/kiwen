@@ -7,9 +7,9 @@ extern "C" {
 #endif
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <typedefs.h>
-#include <stddef.h>
 
 void randomfill(void *buffer, uint32_t size);
 #ifdef __cplusplus

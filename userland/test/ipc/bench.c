@@ -139,8 +139,8 @@ TEST_CASE(bench_oneway_latency, 60000, TEST_NO_STRESS) {
                            TIMEOUT_IPC_FOREVER));
     u64 sent = test_now_ns();
     struct verdict v;
-    REQUIRE_OK(sa_ipc_recv(l.to_parent_r, &v, sizeof(v), NULL, NULL, 0, NULL,
-                           5000));
+    REQUIRE_OK(
+        sa_ipc_recv(l.to_parent_r, &v, sizeof(v), NULL, NULL, 0, NULL, 5000));
     u64 back = test_now_ns();
     REQUIRE_EQ(v.seq, i);
     if (i < WARMUP) {
@@ -196,8 +196,8 @@ static int64_t roundtrip_median(struct link *l, u64 size) {
     REQUIRE_OK(sa_ipc_send(l->to_child_w, out, size, NULL, 0, NULL,
                            TIMEOUT_IPC_FOREVER));
     u64 got;
-    REQUIRE_OK(sa_ipc_recv(l->to_parent_r, in, sizeof(in), &got, NULL, 0, NULL,
-                           5000));
+    REQUIRE_OK(
+        sa_ipc_recv(l->to_parent_r, in, sizeof(in), &got, NULL, 0, NULL, 5000));
     REQUIRE_EQ(got, size);
     if (i >= WARMUP) {
       ns[i - WARMUP] = (int64_t)(test_now_ns() - start);

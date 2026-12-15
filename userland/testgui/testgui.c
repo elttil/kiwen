@@ -46,12 +46,12 @@ static void fill_rect(u32 *px, u32 fb_w, u32 fb_h, int x, int y, int w, int h,
 static void draw_frame(u32 *px, u32 width, u32 height, int bx, int by,
                        int box) {
   fill_rect(px, width, height, 0, 0, (int)width, (int)height, 0xFF202830);
-  fill_rect(px, width, height, (int)width / 8, (int)height / 8,
-           (int)width / 4, (int)height / 4, 0xFFE06C75);
-  fill_rect(px, width, height, (int)width / 2, (int)height / 8,
-           (int)width / 4, (int)height / 4, 0xFF61AFEF);
-  fill_rect(px, width, height, (int)width / 4, (int)height / 2,
-           (int)width / 2, (int)height / 4, 0xFF98C379);
+  fill_rect(px, width, height, (int)width / 8, (int)height / 8, (int)width / 4,
+            (int)height / 4, 0xFFE06C75);
+  fill_rect(px, width, height, (int)width / 2, (int)height / 8, (int)width / 4,
+            (int)height / 4, 0xFF61AFEF);
+  fill_rect(px, width, height, (int)width / 4, (int)height / 2, (int)width / 2,
+            (int)height / 4, 0xFF98C379);
   fill_rect(px, width, height, bx, by, box, box, 0xFFD19A66);
 }
 

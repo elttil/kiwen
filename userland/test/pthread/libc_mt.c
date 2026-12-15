@@ -311,15 +311,15 @@ TEST(fork_while_threads_allocate) {
   churn_stop = 0;
   pthread_t t[THREADS];
   for (int i = 0; i < THREADS; i++) {
-    REQUIRE_EQ(pthread_create(&t[i], NULL, churn_until_stopped, (void *)(uptr)i),
-               0);
+    REQUIRE_EQ(
+        pthread_create(&t[i], NULL, churn_until_stopped, (void *)(uptr)i), 0);
   }
   u64 rounds = test_scale(30);
   for (u64 i = 0; i < rounds; i++) {
     int p = test_spawn(child_uses_libc, NULL);
     int code = test_wait(p, 3000);
-    CHECK_MSG(0 == code, "fork %llu: child exited %d",
-              (unsigned long long)i, code);
+    CHECK_MSG(0 == code, "fork %llu: child exited %d", (unsigned long long)i,
+              code);
     if (0 != code) {
       break;
     }

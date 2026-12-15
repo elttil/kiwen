@@ -189,13 +189,19 @@ struct partition {
 #define NUM_NODES 5
 static struct partition nodes[NUM_NODES];
 
-static u32 rd(u32 off) { return *(volatile u32 *)(op + off); }
-static void wr(u32 off, u32 v) { *(volatile u32 *)(op + off) = v; }
+static u32 rd(u32 off) {
+  return *(volatile u32 *)(op + off);
+}
+static void wr(u32 off, u32 v) {
+  *(volatile u32 *)(op + off) = v;
+}
 
 static u64 phys_of(const volatile void *p) {
   return pool.device_addr + (u64)((const volatile u8 *)p - (u8 *)pool.virt);
 }
-static u32 lo(const volatile void *p) { return (u32)phys_of(p); }
+static u32 lo(const volatile void *p) {
+  return (u32)phys_of(p);
+}
 
 static bool wait_reg(u32 off, u32 mask, u32 want, u32 timeout_ms) {
   u64 start = uptime_ms();
@@ -303,7 +309,8 @@ static bool ehci_init(void) {
   }
   dma = pool.virt;
   dma_segment = (u32)(pool.device_addr >> 32);
-  if (dma_segment != (u32)((pool.device_addr + sizeof(struct dma_area) - 1) >> 32)) {
+  if (dma_segment !=
+      (u32)((pool.device_addr + sizeof(struct dma_area) - 1) >> 32)) {
     LOG("DMA pool straddles a 4GiB boundary\n");
     return false;
   }
@@ -347,8 +354,8 @@ static bool ehci_init(void) {
 
 // --- Transfers ---
 
-static void qtd_fill(struct qtd *t, u32 pid, const volatile void *buf,
-                     u32 len, bool toggle) {
+static void qtd_fill(struct qtd *t, u32 pid, const volatile void *buf, u32 len,
+                     bool toggle) {
   u64 p = buf ? phys_of(buf) : 0;
   t->next = PTR_T;
   t->alt_next = PTR_T;
@@ -358,8 +365,8 @@ static void qtd_fill(struct qtd *t, u32 pid, const volatile void *buf,
     t->buf[i] = (u32)((p & ~0xFFFull) + (u64)i * 0x1000);
     t->buf_hi[i] = dma_segment;
   }
-  t->token = TOK_ACTIVE | pid | TOK_CERR3 | TOK_BYTES(len) |
-             (toggle ? TOK_DT : 0);
+  t->token =
+      TOK_ACTIVE | pid | TOK_CERR3 | TOK_BYTES(len) | (toggle ? TOK_DT : 0);
 }
 
 // What qh_run() returns when a qTD halted: a STALL or a bus error.
@@ -467,18 +474,22 @@ static err_t bulk(struct qh *q, bool in, volatile void *buf, u32 len,
 
 static void enumerate_hub(struct usb_dev *hub, int depth);
 
-static u16 le16(const u8 *p) { return (u16)(p[0] | p[1] << 8); }
+static u16 le16(const u8 *p) {
+  return (u16)(p[0] | p[1] << 8);
+}
 static u32 le32(const u8 *p) {
   return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
 }
-static u64 le64(const u8 *p) { return le32(p) | (u64)le32(p + 4) << 32; }
+static u64 le64(const u8 *p) {
+  return le32(p) | (u64)le32(p + 4) << 32;
+}
 static u32 be32(const u8 *p) {
   return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | (u32)p[3];
 }
 
 static struct qh *ep0_qh(u8 addr) {
-  return qh_alloc(QH_ADDR(addr) | QH_EP(0) | QH_EPS_HIGH | QH_DTC |
-                  QH_MPS(64) | QH_RL(4));
+  return qh_alloc(QH_ADDR(addr) | QH_EP(0) | QH_EPS_HIGH | QH_DTC | QH_MPS(64) |
+                  QH_RL(4));
 }
 
 // A high-speed device has just come out of reset and answers at address 0.
@@ -576,9 +587,8 @@ static void attach_device(int depth) {
     }
   }
 
-  LOG("addr %d: %04x:%04x class %02x%s%s\n", addr, le16(dd + 8),
-      le16(dd + 10), dd[4], is_hub ? " hub" : "",
-      is_storage ? " mass-storage" : "");
+  LOG("addr %d: %04x:%04x class %02x%s%s\n", addr, le16(dd + 8), le16(dd + 10),
+      dd[4], is_hub ? " hub" : "", is_storage ? " mass-storage" : "");
   if (!is_hub && !(is_storage && !disk.found)) {
     return;
   }
@@ -906,8 +916,8 @@ static void read_gpt(void) {
   }
   for (u32 i = 0; i < num_entries && i < NUM_NODES - 1; i++) {
     u8 e[512];
-    if (!disk_io(false, entries_lba * disk.block_size + (u64)i * entry_size,
-                 e, entry_size)) {
+    if (!disk_io(false, entries_lba * disk.block_size + (u64)i * entry_size, e,
+                 entry_size)) {
       return;
     }
     static const u8 unused[16];

@@ -179,8 +179,8 @@ static bool discover(void) {
   return true;
 }
 
-__attribute__((noreturn)) static void exec_binary(struct binary *b,
-                                                  int writer, int allocator) {
+__attribute__((noreturn)) static void exec_binary(struct binary *b, int writer,
+                                                  int allocator) {
   if (TEST_REPORT_OD != writer) {
     if (-1 == dup2(writer, TEST_REPORT_OD)) {
       out("NOTE    run %s: dup2 failed: %s (errno %d)\n", b->name,
@@ -243,8 +243,8 @@ static bool start(struct binary *b) {
       (e = sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
                          BINARY_VIRTUAL_LIMIT, BINARY_RESIDENT_FRAMES,
                          &allocator))) {
-    out("CRASH   %s.- allocator mint failed: %s (%d)\n", b->name,
-        error_name(e), e);
+    out("CRASH   %s.- allocator mint failed: %s (%d)\n", b->name, error_name(e),
+        e);
     return false;
   }
   int reader, writer;
@@ -289,8 +289,7 @@ static void in_flight_remove(struct binary *b, const char *test) {
     if (0 == strcmp(b->in_flight[i], test)) {
       b->in_flight[i][0] = '\0';
       memmove(b->in_flight[i], b->in_flight[i + 1],
-              sizeof(b->in_flight[0]) *
-                  (size_t)(b->in_flight_count - i - 1));
+              sizeof(b->in_flight[0]) * (size_t)(b->in_flight_count - i - 1));
       b->in_flight_count--;
       return;
     }

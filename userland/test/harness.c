@@ -337,8 +337,9 @@ int test_spawn(int (*fn)(void *), void *arg) {
   int od = pid;
 #endif
   if (-1 == pid) {
-    test_check_fail(__FILE__, __LINE__, "test_spawn: fork failed: %s (errno %d)",
-                    strerror(errno), errno);
+    test_check_fail(__FILE__, __LINE__,
+                    "test_spawn: fork failed: %s (errno %d)", strerror(errno),
+                    errno);
     test_abort();
   }
   if (0 == pid) {
@@ -732,9 +733,8 @@ int main(int argc, char **argv) {
   report_init(&r, TEST_REPORT_END);
   snprintf(r.test, sizeof(r.test), "%s", suite);
   snprintf(r.text, sizeof(r.text),
-           "pass=%u fail=%u crash=%u timeout=%u skip=%u leak=%u",
-           totals.pass, totals.fail, totals.crash, totals.timeout,
-           totals.skip, totals.leak);
+           "pass=%u fail=%u crash=%u timeout=%u skip=%u leak=%u", totals.pass,
+           totals.fail, totals.crash, totals.timeout, totals.skip, totals.leak);
   emit(&r);
   free(cases);
   return (totals.fail || totals.crash || totals.timeout) ? 1 : 0;

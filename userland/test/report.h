@@ -52,8 +52,7 @@ struct test_counts {
 const char *test_status_word(uint32_t status);
 
 // One line, newline included, of the protocol test.sh parses.
-size_t test_report_format(const struct test_report *r, char *buf,
-                          size_t size);
+size_t test_report_format(const struct test_report *r, char *buf, size_t size);
 
 void test_counts_add(struct test_counts *counts, const struct test_report *r);
 

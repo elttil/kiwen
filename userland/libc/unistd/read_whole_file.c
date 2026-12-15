@@ -85,13 +85,13 @@ int read_whole_file(const char *path, void **out_addr, size_t *out_size,
   if (-1 == fd) {
 #if FETCH_VERBOSE_LOGGING
     logmsg("fetch", "%s: open() failed after %lums\n", path,
-         (unsigned long)(t_open_end - t_open_start));
+           (unsigned long)(t_open_end - t_open_start));
 #endif
     return -1;
   }
 #if FETCH_VERBOSE_LOGGING
   logmsg("fetch", "%s: open() took %lums\n", path,
-       (unsigned long)(t_open_end - t_open_start));
+         (unsigned long)(t_open_end - t_open_start));
 #endif
 
   if (0 == try_read_whole_file_shm(fd, out_size, out_shm)) {
@@ -101,11 +101,11 @@ int read_whole_file(const char *path, void **out_addr, size_t *out_size,
 #endif
 #if FETCH_SUMMARY_LOGGING
     logmsg("fetch",
-         "%s: done (shm) - %lu bytes, open=%lums, 1 read() call, "
-         "total=%lums\n",
-         path, (unsigned long)*out_size,
-         (unsigned long)(t_open_end - t_open_start),
-         (unsigned long)(t_end - t_open_start));
+           "%s: done (shm) - %lu bytes, open=%lums, 1 read() call, "
+           "total=%lums\n",
+           path, (unsigned long)*out_size,
+           (unsigned long)(t_open_end - t_open_start),
+           (unsigned long)(t_end - t_open_start));
 #endif
     return 0;
   }
@@ -146,10 +146,10 @@ int read_whole_file(const char *path, void **out_addr, size_t *out_size,
 #if FETCH_VERBOSE_LOGGING
     u64 t_read_end = uptime_ms();
     logmsg("fetch",
-         "%s: read #%d requested=%lu got=%ld (~%lu round trips) took=%lums\n",
-         path, num_reads, (unsigned long)requested, (long)n,
-         (unsigned long)((requested + FS_DATA_MAX - 1) / FS_DATA_MAX),
-         (unsigned long)(t_read_end - t_read_start));
+           "%s: read #%d requested=%lu got=%ld (~%lu round trips) took=%lums\n",
+           path, num_reads, (unsigned long)requested, (long)n,
+           (unsigned long)((requested + FS_DATA_MAX - 1) / FS_DATA_MAX),
+           (unsigned long)(t_read_end - t_read_start));
 #endif
     if (n < 0) {
       free(buf);
@@ -165,9 +165,9 @@ int read_whole_file(const char *path, void **out_addr, size_t *out_size,
 #if FETCH_SUMMARY_LOGGING
   u64 t_end = uptime_ms();
   logmsg("fetch",
-       "%s: done - %lu bytes, open=%lums, %d read() call(s), total=%lums\n",
-       path, (unsigned long)len, (unsigned long)(t_open_end - t_open_start),
-       num_reads, (unsigned long)(t_end - t_open_start));
+         "%s: done - %lu bytes, open=%lums, %d read() call(s), total=%lums\n",
+         path, (unsigned long)len, (unsigned long)(t_open_end - t_open_start),
+         num_reads, (unsigned long)(t_end - t_open_start));
 #endif
 
   *out_addr = buf;

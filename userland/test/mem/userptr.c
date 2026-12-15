@@ -26,8 +26,8 @@ enum kind {
 };
 
 static const char *const kind_names[K_COUNT] = {
-    "NULL",     "0xffff800000000000", "0xffffffff80000000",
-    "0x800000000000", "unmapped", "straddling", "read-only",
+    "NULL",     "0xffff800000000000", "0xffffffff80000000", "0x800000000000",
+    "unmapped", "straddling",         "read-only",
 };
 
 // What the kernel does with the pointer.
@@ -191,8 +191,8 @@ static void queue_message(struct uctx *x) {
 static err_t recv(struct uctx *x, u64 buf, u64 len, u64 ods, u64 count,
                   u64 timeout) {
   queue_message(x);
-  return syscall_long(SYS_IPC_RECV, (u64)x->reader, buf, 64, len, ods, 1,
-                      count, timeout, (u64)sa_default_allocator(), 0);
+  return syscall_long(SYS_IPC_RECV, (u64)x->reader, buf, 64, len, ods, 1, count,
+                      timeout, (u64)sa_default_allocator(), 0);
 }
 
 static err_t c_recv_buf(struct uctx *x, u64 p) {
@@ -212,8 +212,8 @@ static err_t c_recv_timeout(struct uctx *x, u64 p) {
 }
 
 static err_t c_alloc_mint(struct uctx *x, u64 p) {
-  return syscall(SYS_ALLOC_MINT, (u64)x->alloc, ALLOC_TIER_BEST_EFFORT, MIB,
-                 16, p);
+  return syscall(SYS_ALLOC_MINT, (u64)x->alloc, ALLOC_TIER_BEST_EFFORT, MIB, 16,
+                 p);
 }
 
 static err_t c_shm_create(struct uctx *x, u64 p) {
@@ -251,12 +251,12 @@ static err_t c_thread_start(struct uctx *x, u64 p) {
                  G(0x180));
 }
 static err_t c_thread_od(struct uctx *x, u64 p) {
-  return syscall(SYS_THREAD_CREATE, thread_start_at(x, G(0x200)),
-                 (u64)x->alloc, (u64)x->alloc, p, G(0x180));
+  return syscall(SYS_THREAD_CREATE, thread_start_at(x, G(0x200)), (u64)x->alloc,
+                 (u64)x->alloc, p, G(0x180));
 }
 static err_t c_thread_tid(struct uctx *x, u64 p) {
-  return syscall(SYS_THREAD_CREATE, thread_start_at(x, G(0x200)),
-                 (u64)x->alloc, (u64)x->alloc, G(0x100), p);
+  return syscall(SYS_THREAD_CREATE, thread_start_at(x, G(0x200)), (u64)x->alloc,
+                 (u64)x->alloc, G(0x100), p);
 }
 
 static void after_thread(struct uctx *x) {
@@ -379,8 +379,8 @@ static err_t c_pci_list_total(struct uctx *x, u64 p) {
   return syscall(SYS_PCI_LIST, (u64)-1, G(0x400), 1, p, 0);
 }
 static err_t c_pci_open(struct uctx *x, u64 p) {
-  return syscall_long(SYS_PCI_OPEN, (u64)-1, 0, 0, 0, p, (u64)x->alloc, 0, 0,
-                      0, 0);
+  return syscall_long(SYS_PCI_OPEN, (u64)-1, 0, 0, 0, p, (u64)x->alloc, 0, 0, 0,
+                      0);
 }
 static err_t c_pci_describe(struct uctx *x, u64 p) {
   (void)x;
@@ -412,8 +412,8 @@ static err_t c_pci_dma_cpu(struct uctx *x, u64 p) {
                       G(0x180), (u64)x->alloc, 0, 0, 0);
 }
 static err_t c_pci_dma_device(struct uctx *x, u64 p) {
-  return syscall_long(SYS_PCI_DMA_ALLOC, (u64)-1, PAGE, (u64)-1, G(0),
-                      G(0x100), p, (u64)x->alloc, 0, 0, 0);
+  return syscall_long(SYS_PCI_DMA_ALLOC, (u64)-1, PAGE, (u64)-1, G(0), G(0x100),
+                      p, (u64)x->alloc, 0, 0, 0);
 }
 
 static const struct ucase cases[] = {
@@ -505,8 +505,7 @@ static bool applies(const struct ucase *c, enum kind k, struct uctx *x) {
   if ((c->flags & U_RANGE_ONLY) && k >= K_UNMAPPED) {
     return false;
   }
-  if ((c->flags & U_NOT_DEREFERENCED) &&
-      (K_NULL == k || k >= K_UNMAPPED)) {
+  if ((c->flags & U_NOT_DEREFERENCED) && (K_NULL == k || k >= K_UNMAPPED)) {
     return false;
   }
   if (K_STRADDLE == k && c->size < 2) {
@@ -515,9 +514,9 @@ static bool applies(const struct ucase *c, enum kind k, struct uctx *x) {
   if (K_READONLY == k && !(c->flags & U_OUT)) {
     return false;
   }
-  if (x->info < 0 && (c->call == c_system_usage ||
-                      c->call == c_system_log_buf ||
-                      c->call == c_system_log_span)) {
+  if (x->info < 0 &&
+      (c->call == c_system_usage || c->call == c_system_log_buf ||
+       c->call == c_system_log_span)) {
     return false;
   }
   return true;
@@ -576,8 +575,8 @@ static int run_case(void *arg) {
     mem_raw_exit(0);
   }
   if (c->flags & U_EXITS_138) {
-    test_check_fail(__FILE__, __LINE__, "%s with %s returned %s (%d)",
-                    c->name, kind_names[r->k], error_name(e), e);
+    test_check_fail(__FILE__, __LINE__, "%s with %s returned %s (%d)", c->name,
+                    kind_names[r->k], error_name(e), e);
     return 0;
   }
   err_t want = c->want ? c->want : ERROR_INVALID_USER_MEMORY;
@@ -585,9 +584,9 @@ static int run_case(void *arg) {
     test_check_fail(__FILE__, __LINE__, "%s accepted a %s pointer (0x%llx)",
                     c->name, kind_names[r->k], (unsigned long long)p);
   } else if (want != e && !(c->flags & U_ANY_ERROR)) {
-    test_check_fail(__FILE__, __LINE__, "%s with a %s pointer: %s (%d), want %s",
-                    c->name, kind_names[r->k], error_name(e), e,
-                    error_name(want));
+    test_check_fail(__FILE__, __LINE__,
+                    "%s with a %s pointer: %s (%d), want %s", c->name,
+                    kind_names[r->k], error_name(e), e, error_name(want));
   }
   int lowest_after = mem_lowest_free_od();
   CHECK_MSG(lowest == lowest_after,
@@ -726,8 +725,8 @@ TEST(userptr_lengths_that_overflow) {
   CHECK_ERR(syscall_long(SYS_IPC_SEND, (u64)w, (u64)buf, 8, (u64)ods,
                          (u64)1 << 62, (u64)&out, (u64)&timeout, 0, 0, 0),
             ERROR_IPC_MESSAGE_TOO_LARGE);
-  CHECK_ERR(syscall_long(SYS_IPC_RECV, (u64)r, (u64)buf, (u64)-1, (u64)&len,
-                         0, 0, (u64)&count, (u64)&timeout, 0, 0),
+  CHECK_ERR(syscall_long(SYS_IPC_RECV, (u64)r, (u64)buf, (u64)-1, (u64)&len, 0,
+                         0, (u64)&count, (u64)&timeout, 0, 0),
             ERROR_INVALID_USER_MEMORY);
   CHECK_ERR(syscall(SYS_RANDOMFILL, 0x00007ffffffffff0ull, 0x20, 0, 0, 0),
             ERROR_INVALID_USER_MEMORY);
@@ -753,9 +752,9 @@ TEST(userptr_lengths_that_overflow) {
                     USAGE_SNAPSHOT_MAX + 1, (u64)&count,
                     (u64)sa_default_allocator()),
             ERROR_INVALID_ARGUMENT);
-  CHECK_ERR(syscall(SYS_PCI_LIST, (u64)-1, (u64)buf, (u64)1 << 60,
-                    (u64)&count, 0),
-            ERROR_INVALID_USER_MEMORY);
+  CHECK_ERR(
+      syscall(SYS_PCI_LIST, (u64)-1, (u64)buf, (u64)1 << 60, (u64)&count, 0),
+      ERROR_INVALID_USER_MEMORY);
   if (test_system_info_od() >= 0) {
     struct usage_log_span span;
     CHECK_ERR(syscall(SYS_SYSTEM_LOG, (u64)test_system_info_od(), 0, (u64)buf,

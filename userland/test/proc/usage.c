@@ -152,9 +152,8 @@ TEST(usage_snapshot_argument_checks) {
   CHECK_GE(total, 1);
   CHECK_ERR(sa_process_snapshot(self, records, USAGE_SNAPSHOT_MAX + 1, &total),
             ERROR_INVALID_ARGUMENT);
-  CHECK_ERR(sa_process_snapshot(self,
-                                (struct usage_process *)0xffffff8000000000ull,
-                                1, &total),
+  CHECK_ERR(sa_process_snapshot(
+                self, (struct usage_process *)0xffffff8000000000ull, 1, &total),
             ERROR_INVALID_USER_MEMORY);
   CHECK_ERR(sa_process_snapshot(self, records, 1, (u64 *)0xffffff8000000000ull),
             ERROR_INVALID_USER_MEMORY);

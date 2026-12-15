@@ -5,8 +5,8 @@
 #include <string.h>
 #include <sys/imageproto.h>
 #include <sys/mman.h>
-#include <syscalls.h>
 #include <sys/wait.h>
+#include <syscalls.h>
 #include <unistd.h>
 
 #define STBI_NO_STDIO
@@ -25,8 +25,7 @@
 
 #define IMAGEDEC_MAX_FILE ((u64)128 << 20)
 
-static void fit(u32 sw, u32 sh, u32 max_w, u32 max_h, u32 *out_w,
-                u32 *out_h) {
+static void fit(u32 sw, u32 sh, u32 max_w, u32 max_h, u32 *out_w, u32 *out_h) {
   u64 w = sw;
   u64 h = sh;
   if (0 != max_w && w > max_w) {
@@ -134,12 +133,12 @@ static void answer(const struct image_request *req, u64 len, const int *ods,
   } else if (ERROR_SUCCESS != forced) {
     reply.status = forced;
   } else {
-    reply.status = decode(req, ods[IMAGE_REQUEST_FILE], ods[IMAGE_REQUEST_OUT],
-                          &reply);
+    reply.status =
+        decode(req, ods[IMAGE_REQUEST_FILE], ods[IMAGE_REQUEST_OUT], &reply);
   }
   if (IMAGE_REQUEST_ODS == count) {
-    UNUSED(sa_ipc_send(ods[IMAGE_REQUEST_REPLY], &reply, sizeof(reply), NULL,
-                       0, NULL, 0));
+    UNUSED(sa_ipc_send(ods[IMAGE_REQUEST_REPLY], &reply, sizeof(reply), NULL, 0,
+                       NULL, 0));
   }
 }
 
@@ -154,8 +153,7 @@ int main(int argc, char **argv) {
   size_t children = 0;
 
   for (;;) {
-    while (children > 0 &&
-           ERROR_SUCCESS == waitod_nohang(-1, NULL, NULL)) {
+    while (children > 0 && ERROR_SUCCESS == waitod_nohang(-1, NULL, NULL)) {
       children--;
     }
     struct image_request req;

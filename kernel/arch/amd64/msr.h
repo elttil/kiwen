@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
-// CPUID_FEAT_* copied from the OSDev wiki (public domain): https://wiki.osdev.org/CPUID
+// CPUID_FEAT_* copied from the OSDev wiki (public domain):
+// https://wiki.osdev.org/CPUID
 #include <typedefs.h>
 
 struct cpuid_values {

@@ -335,7 +335,8 @@ static err_t pipe_create(int allocator, int ends[2]) {
       ERROR_SUCCESS != (e = make_nonblocking(p->writer))) {
     goto fail;
   }
-  reader_served = fs_server_add_client_ctx(p->reader, O_RDONLY, p, PIPE_END_READ);
+  reader_served =
+      fs_server_add_client_ctx(p->reader, O_RDONLY, p, PIPE_END_READ);
   writer_served =
       fs_server_add_client_ctx(p->writer, O_WRONLY, p, PIPE_END_WRITE);
   if (!reader_served || !writer_served) {
@@ -368,7 +369,6 @@ fail:
   free(p);
   return e;
 }
-
 
 static void handle_request(const void *buf, u64 length, const int *ods,
                            u64 count) {
@@ -417,8 +417,8 @@ static void on_endpoint(int endpoint) {
     u64 length = 0;
     u64 count = 0;
     int ods[2] = {-1, -1};
-    err_t e = sa_ipc_recv(endpoint, buf, sizeof(buf), &length, ods, 2, &count,
-                          0);
+    err_t e =
+        sa_ipc_recv(endpoint, buf, sizeof(buf), &length, ods, 2, &count, 0);
     if (ERROR_READ_WOULD_BLOCK == e) {
       break;
     }

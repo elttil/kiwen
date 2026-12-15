@@ -4,9 +4,8 @@
 #include <string.h>
 #include <typedefs.h>
 
-bool embedded_blob_find(const void *blob, size_t blob_length,
-                        const char *name, const void **out_address,
-                        size_t *out_size) {
+bool embedded_blob_find(const void *blob, size_t blob_length, const char *name,
+                        const void **out_address, size_t *out_size) {
   const u8 *p = (const u8 *)blob;
   const u8 *end = p + blob_length;
   size_t name_len_search = strlen(name);

@@ -32,8 +32,7 @@ extern void (*__preinit_array_end[])(int, char **, char **)
     __attribute__((weak));
 extern void (*__init_array_start[])(int, char **, char **)
     __attribute__((weak));
-extern void (*__init_array_end[])(int, char **, char **)
-    __attribute__((weak));
+extern void (*__init_array_end[])(int, char **, char **) __attribute__((weak));
 extern void (*__fini_array_start[])(void) __attribute__((weak));
 extern void (*__fini_array_end[])(void) __attribute__((weak));
 extern void _init(void) __attribute__((weak));
@@ -82,7 +81,8 @@ void _libc_setup(int argc, char **argv, char **envp, void *mounts,
   __stdin_FILE = fdopen_assume_stat(0, "r");
   __stdout_FILE = fdopen_assume_stat(1, "w");
   // Line buffered without asking isatty(), a round trip to the server:
-  // stdout is usually a terminal, where a withheld partial line reads as a hang.
+  // stdout is usually a terminal, where a withheld partial line reads as a
+  // hang.
   if (__stdout_FILE) {
     __stdout_FILE->buffer_mode = _IOLBF;
   }

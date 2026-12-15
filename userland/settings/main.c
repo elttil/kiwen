@@ -6,8 +6,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <stdio.h>
 #include <log.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -33,8 +33,8 @@ int main(void) {
   struct ui_font font;
   if (ERROR_SUCCESS !=
       (e = ui_font_open_fontd(&font, SETTINGS_FACE, SETTINGS_FONT_PX))) {
-    LOG("could not open %s at %dpx: %s (%d)\n", SETTINGS_FACE,
-        SETTINGS_FONT_PX, error_name(e), e);
+    LOG("could not open %s at %dpx: %s (%d)\n", SETTINGS_FACE, SETTINGS_FONT_PX,
+        error_name(e), e);
     gfx_window_close(&win);
     return 1;
   }

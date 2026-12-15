@@ -198,5 +198,3 @@ TEST(main_pthread_exit_keeps_process) {
   int p = test_spawn(main_exits_first, NULL);
   CHECK_EQ(test_wait(p, 5000), 33);
 }
-
-

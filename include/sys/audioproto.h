@@ -116,9 +116,9 @@ static inline bool audio_clock_read(const struct audio_region *r,
 
 // Both sides check this on map.
 static inline bool audio_region_valid(const struct audio_region *r) {
-  return AUDIO_REGION_MAGIC == r->magic &&
-         AUDIO_REGION_VERSION == r->version && AUDIO_FMT_S16LE == r->format &&
-         0 != r->ring_frames && 0 != r->period_frames && 0 != r->channels &&
+  return AUDIO_REGION_MAGIC == r->magic && AUDIO_REGION_VERSION == r->version &&
+         AUDIO_FMT_S16LE == r->format && 0 != r->ring_frames &&
+         0 != r->period_frames && 0 != r->channels &&
          0 == (r->ring_frames % r->period_frames);
 }
 

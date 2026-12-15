@@ -3,7 +3,6 @@
 #include <errno.h>
 #include <unistd.h>
 
-
 // default is for an error.h addition that has no case here yet.
 int error_to_errno(err_t error) {
   switch (error) {

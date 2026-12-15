@@ -52,8 +52,8 @@ struct ui_event {
   int type;
   int x, y;   // MOUSE_*
   int button; // MOUSE_DOWN/UP, UI_BUTTON_*
-  char ch;  // TEXT
-  int key;  // KEY
+  char ch;    // TEXT
+  int key;    // KEY
 };
 
 // --- backend ---
@@ -160,7 +160,7 @@ struct ui_ctx {
   bool right_pressed;
   char text[UI_TEXT_MAX];
   int text_len;
-  int key; // last UI_KEY_* this frame, 0 if none
+  int key;        // last UI_KEY_* this frame, 0 if none
   bool had_input; // any input event arrived for this frame
 
   // TEXT and KEY events that arrived while no widget had keyboard focus,
@@ -274,8 +274,7 @@ bool ui_canvas_lock(struct ui_canvas *c, struct ui_pixels *out);
 void ui_canvas_unlock(struct ui_canvas *c);
 // Copies it into this frame at (x, y), 1:1 and clipped. Between ui_begin()
 // and ui_end().
-void ui_canvas_draw(struct ui_ctx *ui, const struct ui_canvas *c, int x,
-                    int y);
+void ui_canvas_draw(struct ui_ctx *ui, const struct ui_canvas *c, int x, int y);
 
 // --- widgets ---
 

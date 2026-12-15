@@ -5,7 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-void sysmon_model_init(struct sysmon_model *m) { memset(m, 0, sizeof(*m)); }
+void sysmon_model_init(struct sysmon_model *m) {
+  memset(m, 0, sizeof(*m));
+}
 
 static u32 permille(u64 part, u64 whole) {
   if (0 == whole) {
@@ -68,8 +70,8 @@ void sysmon_model_sample(struct sysmon_model *m, const struct usage_system *sys,
     o->cpu_us = p->cpu_us;
     o->private_kb = p->private_frames * 4;
     o->shared_kb = p->shared_frames * 4;
-    size_t len = p->name_length < USAGE_NAME_MAX ? p->name_length
-                                                 : USAGE_NAME_MAX;
+    size_t len =
+        p->name_length < USAGE_NAME_MAX ? p->name_length : USAGE_NAME_MAX;
     memcpy(o->name, p->name, len);
     o->name[len] = '\0';
     const struct sysmon_proc *before = find_prev(prev, prev_n, p->pid);

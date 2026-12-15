@@ -149,9 +149,13 @@ static void layout_newline(struct ui_ctx *ui) {
   ui->cursor_x = ui->origin_x + UI_PAD_X;
 }
 
-void ui_same_line(struct ui_ctx *ui) { ui->same_line = true; }
+void ui_same_line(struct ui_ctx *ui) {
+  ui->same_line = true;
+}
 
-void ui_spacer(struct ui_ctx *ui, int h) { ui->cursor_y += h; }
+void ui_spacer(struct ui_ctx *ui, int h) {
+  ui->cursor_y += h;
+}
 
 // --- frame ---
 
@@ -184,8 +188,7 @@ bool ui_begin(struct ui_ctx *ui) {
   struct ui_event ev;
   while (ui->backend.next_event(ui->backend.ctx, &ev)) {
     ui->had_input = true;
-    if (!focused &&
-        (UI_EVENT_TEXT == ev.type || UI_EVENT_KEY == ev.type)) {
+    if (!focused && (UI_EVENT_TEXT == ev.type || UI_EVENT_KEY == ev.type)) {
       if (ui->keys_len < UI_KEYS_MAX) {
         ui->keys[ui->keys_len++] = ev;
       }
@@ -297,7 +300,9 @@ void ui_label_inline(struct ui_ctx *ui, const char *text) {
   ui_text(ui, r.x, r.y + 4, text, ui_style.text);
 }
 
-void ui_row_end(struct ui_ctx *ui) { layout_newline(ui); }
+void ui_row_end(struct ui_ctx *ui) {
+  layout_newline(ui);
+}
 
 bool ui_button(struct ui_ctx *ui, uint64_t id, const char *label) {
   int w = ui_text_width(ui, label) + 2 * UI_PAD_X;
@@ -419,8 +424,8 @@ bool ui_hex_field(struct ui_ctx *ui, uint64_t id, const char *label,
     }
   }
 
-  ui_bevel(ui, r.x, r.y, r.w, r.h, ui_style.control_active,
-           ui_style.bevel_dark, ui_style.bevel_light);
+  ui_bevel(ui, r.x, r.y, r.w, r.h, ui_style.control_active, ui_style.bevel_dark,
+           ui_style.bevel_light);
   if (focused) {
     ui_frame(ui, r.x, r.y, r.w, r.h, ui_style.focus);
   }
@@ -525,8 +530,8 @@ void ui_scroll_end(struct ui_ctx *ui) {
     if (*offset > max_off) {
       *offset = max_off;
     }
-    int thumb_y = bar.y + (view_h - thumb_h) * *offset /
-                              (max_off > 0 ? max_off : 1);
+    int thumb_y =
+        bar.y + (view_h - thumb_h) * *offset / (max_off > 0 ? max_off : 1);
     ui_bevel(ui, bar.x, thumb_y, bar.w, thumb_h,
              held ? ui_style.control_hot : ui_style.control_bg,
              ui_style.bevel_light, ui_style.bevel_dark);
@@ -644,7 +649,9 @@ bool ui_canvas_lock(struct ui_canvas *c, struct ui_pixels *out) {
   return true;
 }
 
-void ui_canvas_unlock(struct ui_canvas *c) { (void)c; }
+void ui_canvas_unlock(struct ui_canvas *c) {
+  (void)c;
+}
 
 void ui_canvas_draw(struct ui_ctx *ui, const struct ui_canvas *c, int x,
                     int y) {

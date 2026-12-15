@@ -116,10 +116,10 @@ static int syscalls_under_storm(void *arg) {
     }
     last_ms = ms;
     u64 sent = i * 0x9e3779b97f4a7c15ull, got = 0, len = 0;
-    if (ERROR_SUCCESS != sa_ipc_send(w, &sent, sizeof(sent), NULL, 0, NULL,
-                                     1000) ||
-        ERROR_SUCCESS != sa_ipc_recv(r, &got, sizeof(got), &len, NULL, 0, NULL,
-                                     1000) ||
+    if (ERROR_SUCCESS !=
+            sa_ipc_send(w, &sent, sizeof(sent), NULL, 0, NULL, 1000) ||
+        ERROR_SUCCESS !=
+            sa_ipc_recv(r, &got, sizeof(got), &len, NULL, 0, NULL, 1000) ||
         sizeof(got) != len || got != sent) {
       test_check_fail(__FILE__, __LINE__, "round %llu: channel echo broke",
                       (unsigned long long)i);

@@ -28,7 +28,8 @@ TEST_CASE(wait_timeout_is_honoured, 0, TEST_NO_STRESS) {
   u64 ms = (test_now_ns() - start) / 1000000;
   CHECK_GE(ms, 45);
   CHECK_LE(ms, 1000);
-  test_metric("timeout_50ms_actual_us", (int64_t)((test_now_ns() - start) / 1000));
+  test_metric("timeout_50ms_actual_us",
+              (int64_t)((test_now_ns() - start) / 1000));
 }
 
 TEST(wait_writes_back_what_is_left) {
@@ -109,7 +110,8 @@ TEST(bad_addresses_refused) {
   u64 hole = (u64)unmapped_page();
   CHECK_ERR(futex_wait((u32 *)misaligned, 0, FUTEX_MS(0)),
             ERROR_INVALID_ARGUMENT);
-  CHECK_ERR(futex_wake((u32 *)misaligned, 1, &(u64){0}), ERROR_INVALID_ARGUMENT);
+  CHECK_ERR(futex_wake((u32 *)misaligned, 1, &(u64){0}),
+            ERROR_INVALID_ARGUMENT);
   CHECK_ERR(futex_wait(NULL, 0, FUTEX_MS(0)), ERROR_INVALID_USER_MEMORY);
   CHECK_ERR(futex_wait((u32 *)hole, 0, FUTEX_MS(0)), ERROR_INVALID_USER_MEMORY);
   const u64 outside[] = {KERNEL_HALF, NON_CANONICAL, 0xfffffffffffffffcULL};
@@ -285,9 +287,9 @@ static int fork_waiter_child(void *arg) {
 
 TEST(waiters_are_private_to_their_process) {
   struct shared_futex *s;
-  bool shared = ERROR_SUCCESS ==
-                sa_mmap(NULL, 0x1000, PROT_READ | PROT_WRITE,
-                        MAP_SHARED | MAP_ANONYMOUS, 0, 0, (void **)&s);
+  bool shared =
+      ERROR_SUCCESS == sa_mmap(NULL, 0x1000, PROT_READ | PROT_WRITE,
+                               MAP_SHARED | MAP_ANONYMOUS, 0, 0, (void **)&s);
   if (!shared) {
     test_skip("no shared anonymous mapping");
   }
@@ -304,8 +306,7 @@ TEST(waiters_are_private_to_their_process) {
   close(child);
   CHECK_OK(e);
   CHECK_EQ(woken, 0);
-  CHECK_MSG(0 == code, "the child's wait ended with code %d (1 = woken)",
-            code);
+  CHECK_MSG(0 == code, "the child's wait ended with code %d (1 = woken)", code);
   UNUSED(sa_munmap(s, 0x1000));
 }
 
@@ -321,8 +322,8 @@ static int killed_waiters_child(void *arg) {
   int ready = (int)(u64)arg;
   static struct thread t[16];
   for (u64 i = 0; i < 16; i++) {
-    if (ERROR_SUCCESS != thread_create(&t[i], spread_waiter_fn,
-                                       (void *)(i * 13 % SPREAD))) {
+    if (ERROR_SUCCESS !=
+        thread_create(&t[i], spread_waiter_fn, (void *)(i * 13 % SPREAD))) {
       return 3;
     }
   }

@@ -522,8 +522,7 @@ TEST_CASE(large_file_pattern_verified, 120000, 0) {
     size_t n = 1 + test_rand(&rng) % 70000;
     size_t want = n < BIG_FILE - at ? n : BIG_FILE - at;
     ssize_t r = pread_full(fd, buf, n, at);
-    CHECK_MSG(r == (ssize_t)want, "pread %zu at %zu gave %ld", n, at,
-              (long)r);
+    CHECK_MSG(r == (ssize_t)want, "pread %zu at %zu gave %ld", n, at, (long)r);
     if (r > 0 && -1 != pattern_find_mismatch(buf, (size_t)r, salt, at)) {
       CHECK_MSG(false, "pread %zu at %zu returned wrong bytes", n, at);
     }
@@ -574,7 +573,8 @@ TEST_CASE(random_io_matches_shadow, 60000, 0) {
     case 2: {
       ssize_t r = pread(fd, buf, len, (off_t)at);
       size_t want = at >= size ? 0 : (size - at < len ? size - at : len);
-      CHECK_MSG(r == (ssize_t)want, "op %llu: pread %zu at %zu gave %ld, want %zu",
+      CHECK_MSG(r == (ssize_t)want,
+                "op %llu: pread %zu at %zu gave %ld, want %zu",
                 (unsigned long long)op, len, at, (long)r, want);
       if (r > 0 && 0 != memcmp(buf, shadow + at, (size_t)r)) {
         CHECK_MSG(false, "op %llu: pread %zu at %zu differs from shadow",

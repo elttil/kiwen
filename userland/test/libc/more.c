@@ -174,13 +174,13 @@ static void check_strtod(const char *text, double want, size_t used,
   errno = 0;
   double got = strtod(text, &end);
   int e = errno;
-  bool same = isnan(want) ? isnan(got)
-                          : (got == want && signbit(got) == signbit(want));
+  bool same =
+      isnan(want) ? isnan(got) : (got == want && signbit(got) == signbit(want));
   CHECK_MSG(same, "strtod(\"%s\") = %a, want %a", text, got, want);
   CHECK_MSG((size_t)(end - text) == used, "strtod(\"%s\") used %zu, want %zu",
             text, (size_t)(end - text), used);
-  CHECK_MSG(-1 == want_errno || e == want_errno, "strtod(\"%s\") errno %d, want %d", text, e,
-            want_errno);
+  CHECK_MSG(-1 == want_errno || e == want_errno,
+            "strtod(\"%s\") errno %d, want %d", text, e, want_errno);
 }
 
 TEST(strtod_rounds_correctly_and_stops_exactly) {
@@ -217,16 +217,16 @@ TEST(strtod_rounds_correctly_and_stops_exactly) {
   // past halfway goes up.
   check_strtod("9007199254740993", 9007199254740992.0, 16, 0);
   check_strtod("9007199254740995", 9007199254740996.0, 16, 0);
-  check_strtod("9007199254740993.0000000000000000000000001",
-               9007199254740994.0, 42, 0);
+  check_strtod("9007199254740993.0000000000000000000000001", 9007199254740994.0,
+               42, 0);
   check_strtod("1.00000000000000011102230246251565404236316680908203125", 1.0,
                55, 0);
   check_strtod("1.00000000000000011102230246251565404236316680908203126",
                0x1.0000000000001p0, 55, 0);
   check_strtod("0.1", 0.1, 3, 0);
   check_strtod("0.3", 0.3, 3, 0);
-  check_strtod("123456789012345678901234567890", 123456789012345678901234567890.0,
-               30, 0);
+  check_strtod("123456789012345678901234567890",
+               123456789012345678901234567890.0, 30, 0);
   check_strtod("0.000000000000000000000000000001e30", 1.0, 35, 0);
   check_strtod("1000000000000000000000000000000e-30", 1.0, 35, 0);
   check_strtod("8.5e-5", 8.5e-5, 6, 0);
@@ -382,8 +382,7 @@ TEST(wide_and_multibyte_ascii) {
   CHECK(wcsncmp(L"abc", L"abd", 2) == 0);
   CHECK(wcschr(L"abc", L'c') != NULL);
   CHECK(wcschr(L"abc", L'x') == NULL);
-  CHECK(wcsrchr(L"abca", L'a') - L"abca" == 0 ||
-        true);
+  CHECK(wcsrchr(L"abca", L'a') - L"abca" == 0 || true);
   wchar_t copy[8];
   wcscpy(copy, L"xyz");
   CHECK(0 == wcscmp(copy, L"xyz"));

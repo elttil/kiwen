@@ -43,8 +43,8 @@ static int churn_worker_fn(void *arg) {
   for (u64 r = 0; r < rounds; r++) {
     struct thread t[4];
     for (u64 i = 0; i < 4; i++) {
-      if (ERROR_SUCCESS != thread_create(&t[i], middle_fn,
-                                         (void *)((me * 16 + i) & 0x7f))) {
+      if (ERROR_SUCCESS !=
+          thread_create(&t[i], middle_fn, (void *)((me * 16 + i) & 0x7f))) {
         note_bad();
         t[i].od = -1;
       }
@@ -120,8 +120,8 @@ static int ping_fn(void *arg) {
   struct pair *p = arg;
   for (u64 i = 0; i < rounds * 20; i++) {
     u64 got = 0;
-    if (ERROR_SUCCESS != sa_ipc_send(p->ping_w, &i, sizeof(i), NULL, 0, NULL,
-                                     10000) ||
+    if (ERROR_SUCCESS !=
+            sa_ipc_send(p->ping_w, &i, sizeof(i), NULL, 0, NULL, 10000) ||
         ERROR_SUCCESS != sa_ipc_recv(p->pong_r, &got, sizeof(got), NULL, NULL,
                                      0, NULL, 10000) ||
         got != i + 1) {
@@ -143,8 +143,8 @@ static int pong_fn(void *arg) {
       return 1;
     }
     got++;
-    if (ERROR_SUCCESS != sa_ipc_send(p->pong_w, &got, sizeof(got), NULL, 0,
-                                     NULL, 10000)) {
+    if (ERROR_SUCCESS !=
+        sa_ipc_send(p->pong_w, &got, sizeof(got), NULL, 0, NULL, 10000)) {
       note_bad();
       return 1;
     }
@@ -246,8 +246,8 @@ STRESS_TEST(remap_under_readers_never_reads_stale) {
     UNUSED(sa_munmap(a, 0x1000));
     void *b = NULL;
     if (ERROR_SUCCESS != sa_mmap(a, 0x1000, PROT_READ | PROT_WRITE,
-                                 MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE, 0,
-                                 0, &b) ||
+                                 MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE, 0, 0,
+                                 &b) ||
         a != b) {
       CHECK_MSG(false, "remap %u did not land at %p", g, a);
       break;

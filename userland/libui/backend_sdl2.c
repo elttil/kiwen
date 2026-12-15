@@ -172,8 +172,7 @@ static struct sdl_ctx *sdl_create(const char *title, int w, int h) {
   c->w = w;
   c->h = h;
   c->win = SDL_CreateWindow(title ? title : "", SDL_WINDOWPOS_CENTERED,
-                            SDL_WINDOWPOS_CENTERED, w, h,
-                            SDL_WINDOW_RESIZABLE);
+                            SDL_WINDOWPOS_CENTERED, w, h, SDL_WINDOW_RESIZABLE);
   if (c->win) {
     c->ren = SDL_CreateRenderer(c->win, -1, SDL_RENDERER_ACCELERATED);
   }
@@ -237,6 +236,10 @@ bool ui_window_set_title(struct ui_window *w, const char *title) {
   return true;
 }
 
-struct ui_backend ui_window_backend(struct ui_window *w) { return w->backend; }
+struct ui_backend ui_window_backend(struct ui_window *w) {
+  return w->backend;
+}
 
-bool ui_window_closed(const struct ui_window *w) { return w->c->quit; }
+bool ui_window_closed(const struct ui_window *w) {
+  return w->c->quit;
+}

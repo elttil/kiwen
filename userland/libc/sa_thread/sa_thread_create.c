@@ -5,8 +5,7 @@
 #include <syscalls.h>
 
 err_t sa_thread_create(struct thread_start *start, int alloc_od,
-                                               int handle_alloc_od,
-                                               int* od,
-                                               u64* tid) {
-	return syscall(SYS_THREAD_CREATE, (vaddr_t)start, alloc_od, handle_alloc_od, (vaddr_t)od, (vaddr_t)tid);
+                       int handle_alloc_od, int *od, u64 *tid) {
+  return syscall(SYS_THREAD_CREATE, (vaddr_t)start, alloc_od, handle_alloc_od,
+                 (vaddr_t)od, (vaddr_t)tid);
 }

@@ -10,8 +10,8 @@
 // The exact expansion of the smallest long double has 11514 digits.
 #define LIMBS 1300
 
-static const uint32_t pow10_9[10] = {1,      10,      100,      1000,      10000,
-                                     100000, 1000000, 10000000, 100000000, 1000000000};
+static const uint32_t pow10_9[10] = {
+    1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000};
 
 struct out {
   FILE *f;
@@ -144,8 +144,8 @@ static void decimal_round(struct decimal *d, long j) {
     return;
   }
   int r = digit_at(d, j - 1);
-  bool up = r > 5 ||
-            (5 == r && (nonzero_below(d, j - 1) || (digit_at(d, j) & 1)));
+  bool up =
+      r > 5 || (5 == r && (nonzero_below(d, j - 1) || (digit_at(d, j) & 1)));
   long q = j / 9;
   if (q >= d->n) {
     memset(d->limb, 0, (size_t)(q + 1) * sizeof(uint32_t));
@@ -352,8 +352,8 @@ void __fmt_fp(FILE *f, long double y, int w, int p, int fl, int t, int *rc) {
   }
 
   if (0x7FFF == exponent) {
-    const char *word = (m << 1) ? (upper ? "NAN" : "nan")
-                                : (upper ? "INF" : "inf");
+    const char *word =
+        (m << 1) ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
     field(&o, &l, "", 3, false);
     out_string(&o, word);
     field_end(&o, &l, "", 3);

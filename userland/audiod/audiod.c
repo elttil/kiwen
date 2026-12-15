@@ -11,8 +11,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/audioproto.h>
-#include <sys/shm.h>
 #include <sys/mman.h>
+#include <sys/shm.h>
 #include <sys/uptime.h>
 #include <typedefs.h>
 #include <unistd.h>
@@ -88,7 +88,8 @@ static bool stream_alloc_region(struct stream *s) {
   int od;
   err_t e;
   if (ERROR_SUCCESS != (e = sa_shm_create(bytes, &od))) {
-    LOG("sa_shm_create for a stream region failed: %s (%d)\n", error_name(e), e);
+    LOG("sa_shm_create for a stream region failed: %s (%d)\n", error_name(e),
+        e);
     return false;
   }
   void *virt = NULL;
@@ -191,14 +192,12 @@ static void audiod_mix(void) {
     }
 
     // Above the floor, a stream short of a whole period is not late yet.
-    bool urgent =
-        queued < (u64)QUEUE_FLOOR_PERIODS * AUDIO_PERIOD_FRAMES;
+    bool urgent = queued < (u64)QUEUE_FLOOR_PERIODS * AUDIO_PERIOD_FRAMES;
     if (!urgent) {
       bool all_ready = true;
       for (int i = 0; i < MAX_STREAMS; i++) {
         struct audio_region *r = streams[i].region;
-        if (!streams[i].in_use || !r ||
-            AUDIO_STATE_RUNNING != r->state) {
+        if (!streams[i].in_use || !r || AUDIO_STATE_RUNNING != r->state) {
           continue;
         }
         if (audio_readable(r) < AUDIO_PERIOD_FRAMES) {
@@ -285,11 +284,9 @@ static void audiod_mix(void) {
       struct audio_region *r0 = streams[0].region;
       LOG("diag dev wp=%llu rp=%llu played=%llu queued=%llu under=%u | "
           "s0 wp=%llu rp=%llu played=%llu under=%u state=%u off=%lld\n",
-          (unsigned long long)dst->write_pos,
-          (unsigned long long)dst->read_pos,
+          (unsigned long long)dst->write_pos, (unsigned long long)dst->read_pos,
           (unsigned long long)dst->frames_played,
-          (unsigned long long)(dst->write_pos - dst->read_pos),
-          dst->underruns,
+          (unsigned long long)(dst->write_pos - dst->read_pos), dst->underruns,
           r0 ? (unsigned long long)r0->write_pos : 0,
           r0 ? (unsigned long long)r0->read_pos : 0,
           r0 ? (unsigned long long)r0->frames_played : 0,
@@ -411,5 +408,4 @@ int main(int argc, char **argv) {
     fs_server_dispatch();
     audiod_mix();
   }
-
 }

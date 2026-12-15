@@ -98,9 +98,9 @@ static void nic_buffer_get(void) {
     return;
   }
   void *base;
-  if (ERROR_SUCCESS != (e = sa_mmap(NULL, NIC_BUFFER_BYTES,
-                                    PROT_READ | PROT_WRITE, MAP_SHARED, memory,
-                                    0, &base))) {
+  if (ERROR_SUCCESS !=
+      (e = sa_mmap(NULL, NIC_BUFFER_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED,
+                   memory, 0, &base))) {
     LOG("mapping the NIC buffer failed: %s (%d)\n", error_name(e), e);
     close(memory);
     return;
@@ -158,9 +158,9 @@ static void nic_on_frame_ready(int od) {
     size_t su, sc, lm, lu;
     malloc_debug_stats(&su, &sc, &lm, &lu);
     LOG("malloc stats: slab_used=%lu slab_capacity=%lu "
-       "large_total_mapped=%lu large_total_unmapped=%lu\n",
-       (unsigned long)su, (unsigned long)sc, (unsigned long)lm,
-       (unsigned long)lu);
+        "large_total_mapped=%lu large_total_unmapped=%lu\n",
+        (unsigned long)su, (unsigned long)sc, (unsigned long)lm,
+        (unsigned long)lu);
 #endif // NETD_MALLOC_STATS_LOGGING
   }
   if (nic_buffer_base) {
@@ -176,7 +176,7 @@ static void nic_on_frame_ready(int od) {
     if (n > 0) {
 #if NETD_HOP_LOGGING
       LOG("HOP netd<-rtl8139d: t=%lu len=%ld\n", (unsigned long)uptime_ms(),
-         (long)n);
+          (long)n);
 #endif
       ethernet_handle_frame(frame, (size_t)n);
     }
@@ -189,7 +189,9 @@ static void nic_on_frame_ready(int od) {
 static bool nic_pump_started = false;
 
 // A second read on nic starves while the pump runs: it claims every frame.
-bool nic_pump_is_active(void) { return nic_pump_started; }
+bool nic_pump_is_active(void) {
+  return nic_pump_started;
+}
 
 static void netd_poll(void) {
   if (!nic_pump_started) {
@@ -317,12 +319,12 @@ static void netd_close(int connection) {
 }
 
 static const struct fs_server_ops netd_ops = {
-  .open = netd_open,
-  .read = netd_read,
-  .write = netd_write,
-  .ctl = netd_ctl,
-  .stat = netd_stat,
-  .close = netd_close,
+    .open = netd_open,
+    .read = netd_read,
+    .write = netd_write,
+    .ctl = netd_ctl,
+    .stat = netd_stat,
+    .close = netd_close,
 };
 
 int main(int argc, char **argv) {
@@ -364,7 +366,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   LOG("NIC MAC address: %02x:%02x:%02x:%02x:%02x:%02x\n", nic_mac[0],
-         nic_mac[1], nic_mac[2], nic_mac[3], nic_mac[4], nic_mac[5]);
+      nic_mac[1], nic_mac[2], nic_mac[3], nic_mac[4], nic_mac[5]);
   if (!nic_mtu_get()) {
     return 1;
   }
@@ -389,5 +391,4 @@ int main(int argc, char **argv) {
   fs_server_set_own_output(FS_OP_CTL);
   fs_server_set_offsets(FS_SERVER_OFFSETS_STREAM);
   fs_server_run(server_channels, 1, &netd_ops, netd_poll);
-
 }

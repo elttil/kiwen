@@ -334,9 +334,9 @@ TEST_CASE(ipc_control_timeout_ms, 0, TEST_NO_STRESS) {
                          &(struct timespec){.tv_nsec = 100000000}),
              0);
   start = now_ms();
-  CHECK_ERR(sa_ipc_send(w, big, sizeof(big), NULL, 0, NULL,
-                        TIMEOUT_IPC_DEFAULT),
-            ERROR_TIMEOUT);
+  CHECK_ERR(
+      sa_ipc_send(w, big, sizeof(big), NULL, 0, NULL, TIMEOUT_IPC_DEFAULT),
+      ERROR_TIMEOUT);
   ms = now_ms() - start;
   CHECK_GE(ms, 95);
   CHECK_LE(ms, 2000);
@@ -377,9 +377,9 @@ TEST(send_rejects_bad_user_memory) {
   }
   CHECK(probe_recv(r, ERROR_READ_WOULD_BLOCK));
 
-  CHECK_ERR(sa_ipc_send(w, "x", 1, (const int *)0xffff800000000000ull, 1, NULL,
-                        0),
-            ERROR_INVALID_USER_MEMORY);
+  CHECK_ERR(
+      sa_ipc_send(w, "x", 1, (const int *)0xffff800000000000ull, 1, NULL, 0),
+      ERROR_INVALID_USER_MEMORY);
   CHECK_ERR(sa_ipc_send(w, "x", 1, (const int *)(mapped + PAGE), 1, NULL, 0),
             ERROR_INVALID_USER_MEMORY);
   CHECK_ERR(raw_ipc_send_ts(w, "x", 1, NULL, 0,
@@ -417,8 +417,8 @@ TEST(recv_rejects_bad_user_memory) {
               ERROR_INVALID_USER_MEMORY);
   }
   u8 in[64];
-  CHECK_ERR(sa_ipc_recv(r, in, sizeof(in), NULL,
-                        (int *)0xffff800000000000ull, 1, NULL, 0),
+  CHECK_ERR(sa_ipc_recv(r, in, sizeof(in), NULL, (int *)0xffff800000000000ull,
+                        1, NULL, 0),
             ERROR_INVALID_USER_MEMORY);
   CHECK_ERR(raw_ipc_recv_ts(r, in, sizeof(in), NULL,
                             (struct timespec *)0xffff800000000000ull),
@@ -439,8 +439,8 @@ TEST(recv_into_read_only_mapping_fails) {
   int r, w;
   REQUIRE_OK(sa_channel(&r, &w));
   void *ro;
-  REQUIRE_OK(sa_mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0,
-                     &ro));
+  REQUIRE_OK(
+      sa_mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0, &ro));
   u8 out[64];
   fill_pattern(out, sizeof(out), 4);
   CHECK_OK(sa_ipc_send(w, out, sizeof(out), NULL, 0, NULL, 0));
@@ -468,9 +468,8 @@ static int reader_waits_for_eof(void *arg) {
   close(p->w);
   UNUSED(sa_ipc_send(p->sync_w, "r", 1, NULL, 0, NULL, 0));
   char buf[8];
-  err_t e =
-      sa_ipc_recv(p->r, buf, sizeof(buf), NULL, NULL, 0, NULL,
-                  TIMEOUT_IPC_FOREVER);
+  err_t e = sa_ipc_recv(p->r, buf, sizeof(buf), NULL, NULL, 0, NULL,
+                        TIMEOUT_IPC_FOREVER);
   return ERROR_IPC_CHANNEL_CLOSED == e ? 0 : 1;
 }
 
@@ -603,8 +602,8 @@ TEST(cross_process_ping_pong) {
     REQUIRE_OK(sa_ipc_send(d.to_child_w, out, len, NULL, 0, NULL,
                            TIMEOUT_IPC_FOREVER));
     u64 got = 0;
-    REQUIRE_OK(sa_ipc_recv(d.to_parent_r, in, sizeof(in), &got, NULL, 0, NULL,
-                           5000));
+    REQUIRE_OK(
+        sa_ipc_recv(d.to_parent_r, in, sizeof(in), &got, NULL, 0, NULL, 5000));
     REQUIRE_EQ(got, len);
     if (!check_pattern(in, got, i)) {
       CHECK_MSG(false, "round %llu corrupted", (unsigned long long)i);
@@ -655,8 +654,8 @@ static int reply_client(void *arg) {
   close(c->r);
   for (u64 i = 0; i < c->calls; i++) {
     int reply;
-    err_t e = sa_ipc_call(c->w, &i, sizeof(i), NULL, 0, &reply,
-                          TIMEOUT_IPC_FOREVER);
+    err_t e =
+        sa_ipc_call(c->w, &i, sizeof(i), NULL, 0, &reply, TIMEOUT_IPC_FOREVER);
     if (ERROR_SUCCESS != e) {
       test_note("call %llu: %s (%d)", (unsigned long long)i, error_name(e), e);
       return 1;
@@ -773,9 +772,9 @@ TEST_CASE(forked_writers_keep_integrity_and_order, 60000, 0) {
     CHECK_EQ(t.seq, next[t.writer]);
     next[t.writer] = t.seq + 1;
     CHECK_EQ(len, sizeof(t) + t.length);
-    CHECK_MSG(check_pattern(buf + sizeof(t), t.length,
-                            ((u64)t.writer << 32) | t.seq),
-              "writer %u message %u corrupted", t.writer, t.seq);
+    CHECK_MSG(
+        check_pattern(buf + sizeof(t), t.length, ((u64)t.writer << 32) | t.seq),
+        "writer %u message %u corrupted", t.writer, t.seq);
     total++;
     if (test_failures() > 5) {
       break;
@@ -811,8 +810,8 @@ static int counting_reader(void *arg) {
     result[0]++;
     result[1] += v;
   }
-  return ERROR_SUCCESS == sa_ipc_send(s->result_w, result, sizeof(result),
-                                      NULL, 0, NULL, TIMEOUT_IPC_FOREVER)
+  return ERROR_SUCCESS == sa_ipc_send(s->result_w, result, sizeof(result), NULL,
+                                      0, NULL, TIMEOUT_IPC_FOREVER)
              ? 0
              : 1;
 }
@@ -862,8 +861,8 @@ static int hold_writer_until_go(void *arg) {
   close(h->r);
   close(h->go_w);
   char c;
-  return ERROR_SUCCESS == sa_ipc_recv(h->go_r, &c, 1, NULL, NULL, 0, NULL,
-                                      10000)
+  return ERROR_SUCCESS ==
+                 sa_ipc_recv(h->go_r, &c, 1, NULL, NULL, 0, NULL, 10000)
              ? 0
              : 1;
 }
@@ -938,8 +937,7 @@ TEST(channel_creation_runs_out_cleanly) {
             (unsigned long long)n, error_name(ERROR_SUCCESS == e ? sent : e),
             ERROR_SUCCESS == e ? sent : e);
   if (ERROR_SUCCESS == sent) {
-    test_note("recovered after %llums",
-              (unsigned long long)(now_ms() - start));
+    test_note("recovered after %llums", (unsigned long long)(now_ms() - start));
   }
   close(tiny);
 }

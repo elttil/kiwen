@@ -15,8 +15,8 @@ err_t sa_recvfrom(int od, void *buf, size_t length, struct sockaddr *addr,
   u8 answer[sizeof(struct net_addr) + NET_PAYLOAD_MAX];
   size_t n = 0;
   int attached = -1;
-  err_t e = fs_control_parked(od, &ctl, sizeof(ctl), answer, sizeof(answer),
-                              &n, &attached, timeout);
+  err_t e = fs_control_parked(od, &ctl, sizeof(ctl), answer, sizeof(answer), &n,
+                              &attached, timeout);
   if (ERROR_SUCCESS != e) {
     return e;
   }
@@ -46,8 +46,8 @@ ssize_t recvfrom(int fd, void *buf, size_t length, int flags,
     return -1;
   }
   size_t got;
-  err_t e = sa_recvfrom(fd, buf, length, addr, addrlen, TIMEOUT_IPC_FOREVER,
-                        &got);
+  err_t e =
+      sa_recvfrom(fd, buf, length, addr, addrlen, TIMEOUT_IPC_FOREVER, &got);
   // A stream socket has one peer and no datagram to name the sender of.
   if (ERROR_ALREADY_CONNECTED == e) {
     if (addrlen) {

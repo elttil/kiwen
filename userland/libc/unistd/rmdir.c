@@ -2,10 +2,10 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include <async_fs.h>
 #include <errno.h>
-#include <stdbool.h>
 #include <limits.h>
 #include <mount_table.h>
 #include <path_resolve.h>
+#include <stdbool.h>
 #include <string.h>
 #include <unistd.h>
 

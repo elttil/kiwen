@@ -23,9 +23,9 @@ static int pair_echo(void *arg) {
     if (ERROR_IPC_CHANNEL_CLOSED == e) {
       return 0;
     }
-    if (ERROR_SUCCESS != e || ERROR_SUCCESS != sa_ipc_send(p->ba_w, buf, len,
-                                                           NULL, 0, NULL,
-                                                           TIMEOUT_IPC_FOREVER)) {
+    if (ERROR_SUCCESS != e ||
+        ERROR_SUCCESS != sa_ipc_send(p->ba_w, buf, len, NULL, 0, NULL,
+                                     TIMEOUT_IPC_FOREVER)) {
       return 1;
     }
   }
@@ -40,8 +40,8 @@ static int pair_ping(void *arg) {
   for (u64 i = 0; i < p->rounds; i++) {
     u64 len = test_rand(&state) % sizeof(out);
     fill_pattern(out, len, i ^ p->seed);
-    if (ERROR_SUCCESS != sa_ipc_send(p->ab_w, out, len, NULL, 0, NULL,
-                                     TIMEOUT_IPC_FOREVER)) {
+    if (ERROR_SUCCESS !=
+        sa_ipc_send(p->ab_w, out, len, NULL, 0, NULL, TIMEOUT_IPC_FOREVER)) {
       return 1;
     }
     u64 got = 0;
@@ -97,8 +97,8 @@ static int churn_channels_and_kpolls(void *arg) {
     if (test_rand(&state) & 1) {
       flags |= KEVENT_EDGE_TRIGGERED;
     }
-    kpoll_add(kp, r, (test_rand(&state) & 1) ? KEVENT_ADD_OD
-                                              : KEVENT_ADD_ONESHOT_OD,
+    kpoll_add(kp, r,
+              (test_rand(&state) & 1) ? KEVENT_ADD_OD : KEVENT_ADD_ONESHOT_OD,
               flags, id);
     if (test_rand(&state) & 1) {
       kpoll_add(kp, w, KEVENT_ADD_OD, KEVENT_CAN_WRITE, id + 1);
@@ -185,9 +185,8 @@ static int receive_and_use_ods(void *arg) {
       UNUSED(sa_ipc_send(got[i], "u", 1, NULL, 0, NULL, 0));
       close(got[i]);
     }
-    if (ERROR_SUCCESS != sa_ipc_send(c->report_w, &installed,
-                                     sizeof(installed), NULL, 0, NULL,
-                                     TIMEOUT_IPC_FOREVER)) {
+    if (ERROR_SUCCESS != sa_ipc_send(c->report_w, &installed, sizeof(installed),
+                                     NULL, 0, NULL, TIMEOUT_IPC_FOREVER)) {
       return 2;
     }
   }
@@ -207,8 +206,8 @@ STRESS_TEST(stress_od_passing_churn) {
     REQUIRE_OK(sa_channel(&r, &w));
     int attach[3] = {w, w, w};
     u64 n = 1 + test_rand(&state) % 3;
-    REQUIRE_OK(sa_ipc_send(c.ctl_w, "p", 1, attach, n, NULL,
-                           TIMEOUT_IPC_FOREVER));
+    REQUIRE_OK(
+        sa_ipc_send(c.ctl_w, "p", 1, attach, n, NULL, TIMEOUT_IPC_FOREVER));
     close(w);
     u64 installed = 0;
     REQUIRE_OK(sa_ipc_recv(c.report_r, &installed, sizeof(installed), NULL,
@@ -216,8 +215,8 @@ STRESS_TEST(stress_od_passing_churn) {
     u64 used = 0;
     err_t e;
     char byte;
-    while (ERROR_SUCCESS == (e = sa_ipc_recv(r, &byte, 1, NULL, NULL, 0, NULL,
-                                             5000))) {
+    while (ERROR_SUCCESS ==
+           (e = sa_ipc_recv(r, &byte, 1, NULL, NULL, 0, NULL, 5000))) {
       used++;
     }
     CHECK_ERR(e, ERROR_IPC_CHANNEL_CLOSED);
@@ -266,8 +265,8 @@ STRESS_TEST(stress_queue_full_drain) {
   static u8 buf[IPC_MAX_MSG_SIZE];
   u64 state = test_seed() ^ 0x5555, next = 0;
   for (;;) {
-    u64 cap = (test_rand(&state) & 1) ? 64 + test_rand(&state) % 2048
-                                      : sizeof(buf);
+    u64 cap =
+        (test_rand(&state) & 1) ? 64 + test_rand(&state) % 2048 : sizeof(buf);
     u64 len = 0;
     err_t e = sa_ipc_recv(p.r, buf, cap, &len, NULL, 0, NULL, 20000);
     if (ERROR_BUFFER_TOO_SMALL == e) {

@@ -83,9 +83,9 @@ enum park_kind {
   PARK_KINDS,
 };
 
-static const char *const park_names[] = {"futex_wait", "ipc_recv", "msleep",
-                                         "waitod on a thread", "kpoll",
-                                         "a spin"};
+static const char *const park_names[] = {"futex_wait", "ipc_recv",
+                                         "msleep",     "waitod on a thread",
+                                         "kpoll",      "a spin"};
 
 #define PARK_ALL ((1u << PARK_KINDS) - 1)
 
@@ -102,8 +102,8 @@ static void tell_ready(int writer) {
 
 static bool await_ready(int reader, u64 timeout_ms) {
   u64 v;
-  return ERROR_SUCCESS == sa_ipc_recv(reader, &v, sizeof(v), NULL, NULL, 0,
-                                      NULL, timeout_ms);
+  return ERROR_SUCCESS ==
+         sa_ipc_recv(reader, &v, sizeof(v), NULL, NULL, 0, NULL, timeout_ms);
 }
 
 static int siblings_child(void *arg) {
@@ -113,10 +113,11 @@ static int siblings_child(void *arg) {
   if (ERROR_SUCCESS != sa_channel(&r, &w)) {
     return 3;
   }
-  static const thread_fn fns[] = {park_futex_fn, park_recv_fn, park_sleep_fn,
-                                  park_join_fn,  park_kpoll_fn, spin_forever_fn};
-  void *args[] = {NULL, (void *)(u64)r, NULL, &t[PARK_KINDS], (void *)(u64)r,
-                  NULL};
+  static const thread_fn fns[] = {park_futex_fn, park_recv_fn,
+                                  park_sleep_fn, park_join_fn,
+                                  park_kpoll_fn, spin_forever_fn};
+  void *args[] = {NULL,           (void *)(u64)r, NULL,
+                  &t[PARK_KINDS], (void *)(u64)r, NULL};
   if ((a->kinds & (1u << PARK_JOIN)) &&
       ERROR_SUCCESS != thread_create(&t[PARK_KINDS], park_futex_fn, NULL)) {
     return 4;
@@ -189,7 +190,8 @@ TEST_CASE(kill_ends_parked_threads, 90000, 0) {
     char what[32];
     park_kind_name(kinds, what, sizeof(what));
     CHECK_MSG(137 == code, "kill with a sibling in %s: code %d after %llums",
-              what, code, (unsigned long long)((test_now_ns() - start) / 1000000));
+              what, code,
+              (unsigned long long)((test_now_ns() - start) / 1000000));
   }
   close(r);
   close(w);
@@ -208,8 +210,8 @@ static int waits_on_child(void *arg) {
   pid_t pid = fork_handle(&grandchild);
   if (0 == pid) {
     u64 v;
-    UNUSED(sa_ipc_recv(a->hold_reader, &v, sizeof(v), NULL, NULL, 0, NULL,
-                       20000));
+    UNUSED(
+        sa_ipc_recv(a->hold_reader, &v, sizeof(v), NULL, NULL, 0, NULL, 20000));
     _exit(0);
   }
   if (-1 == pid) {
@@ -289,10 +291,10 @@ static int bad_start_child(void *arg) {
   u64 page = (u64)unmapped_page();
   int od = -1;
   u64 tid = 0;
-  err_t e = bad_stack ? raw_create((u64)stack_user, page + 0xff8,
-                                   (u64)tls_self(), &od, &tid)
-                      : raw_create(page, page + 0xff8, (u64)tls_self(), &od,
-                                   &tid);
+  err_t e = bad_stack
+                ? raw_create((u64)stack_user, page + 0xff8, (u64)tls_self(),
+                             &od, &tid)
+                : raw_create(page, page + 0xff8, (u64)tls_self(), &od, &tid);
   if (ERROR_SUCCESS != e) {
     return 3;
   }
@@ -438,8 +440,8 @@ struct first_exits {
 static int outliving_fn(void *arg) {
   struct first_exits *f = arg;
   u64 v;
-  if (ERROR_SUCCESS != sa_ipc_recv(f->from_parent, &v, sizeof(v), NULL, NULL,
-                                   0, NULL, 10000)) {
+  if (ERROR_SUCCESS !=
+      sa_ipc_recv(f->from_parent, &v, sizeof(v), NULL, NULL, 0, NULL, 10000)) {
     return 3;
   }
   v = 2;
@@ -672,13 +674,14 @@ TEST_CASE(bounded_churn_does_not_leak, 60000, 0) {
   err_t e = ERROR_SUCCESS;
   for (; done < rounds; done++) {
     struct thread t;
-    if (ERROR_SUCCESS != (e = thread_create_from(&t, nop_fn, NULL, bounded,
-                                                 alloc, 0))) {
+    if (ERROR_SUCCESS !=
+        (e = thread_create_from(&t, nop_fn, NULL, bounded, alloc, 0))) {
       break;
     }
     UNUSED(thread_join(&t, NULL));
   }
-  CHECK_MSG(done == rounds, "stopped after %llu threads from 512 frames: %s (%d)",
+  CHECK_MSG(done == rounds,
+            "stopped after %llu threads from 512 frames: %s (%d)",
             (unsigned long long)done, error_name(e), e);
   close(bounded);
 }

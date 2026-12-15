@@ -23,9 +23,9 @@ struct pci_device {
   int od;
   bool described;
   struct pci_description description;
-  void *bar[6];     // NULL until pci_map_bar()
-  int ioport[6];    // 0 until pci_open_ioport()
-  int irq;          // -1 until pci_open_interrupt()
+  void *bar[6];  // NULL until pci_map_bar()
+  int ioport[6]; // 0 until pci_open_ioport()
+  int irq;       // -1 until pci_open_interrupt()
 };
 
 // `path` names the function object in this process's mount table.

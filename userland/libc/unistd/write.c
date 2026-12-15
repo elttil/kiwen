@@ -14,8 +14,7 @@ ssize_t write(int fd, const void *buf, size_t count) {
       chunk = FS_DATA_MAX;
     }
     size_t written = 0;
-    err_t err =
-        fs_write_once(fd, p + total, chunk, FS_OFFSET_CURSOR, &written);
+    err_t err = fs_write_once(fd, p + total, chunk, FS_OFFSET_CURSOR, &written);
 
     if (ERROR_SUCCESS != err) {
       if (0 == total) {

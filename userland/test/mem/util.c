@@ -19,8 +19,7 @@ void mem_raw_exit(u64 code) {
 void *mem_map_flags(size_t length, int flags) {
   void *p = NULL;
   err_t e;
-  if (ERROR_SUCCESS !=
-      (e = sa_mmap(NULL, length, MEM_RW, flags, -1, 0, &p))) {
+  if (ERROR_SUCCESS != (e = sa_mmap(NULL, length, MEM_RW, flags, -1, 0, &p))) {
     test_check_fail(__FILE__, __LINE__, "mmap(%zu, 0x%x): %s (%d)", length,
                     flags, error_name(e), e);
     test_abort();
@@ -36,8 +35,8 @@ void *mem_free_range(size_t length) {
   void *p = mem_map(length);
   err_t e;
   if (ERROR_SUCCESS != (e = sa_munmap(p, length))) {
-    test_check_fail(__FILE__, __LINE__, "probe munmap: %s (%d)",
-                    error_name(e), e);
+    test_check_fail(__FILE__, __LINE__, "probe munmap: %s (%d)", error_name(e),
+                    e);
     test_abort();
   }
   return p;
@@ -189,9 +188,9 @@ int mem_lowest_free_od(void) {
 int mem_mint(u64 tier, u64 virtual_limit, u64 resident_frames) {
   int od = -1;
   err_t e;
-  if (ERROR_SUCCESS != (e = sa_alloc_mint(sa_default_allocator(), tier,
-                                          virtual_limit, resident_frames,
-                                          &od))) {
+  if (ERROR_SUCCESS !=
+      (e = sa_alloc_mint(sa_default_allocator(), tier, virtual_limit,
+                         resident_frames, &od))) {
     test_check_fail(__FILE__, __LINE__, "alloc_mint(%llu, %llu): %s (%d)",
                     (unsigned long long)virtual_limit,
                     (unsigned long long)resident_frames, error_name(e), e);
@@ -210,12 +209,11 @@ static void parked(void *arg) {
   syscall(SYS_THREAD_EXIT, 0, 0, 0, 0, 0);
 }
 
-bool mem_thread_start_fn(struct mem_thread *t, void (*fn)(void *),
-                         void *arg) {
+bool mem_thread_start_fn(struct mem_thread *t, void (*fn)(void *), void *arg) {
   t->stop = 0;
   t->od = -1;
-  if (ERROR_SUCCESS != sa_mmap(NULL, THREAD_STACK, MEM_RW, MEM_ANON, -1, 0,
-                               &t->stack)) {
+  if (ERROR_SUCCESS !=
+      sa_mmap(NULL, THREAD_STACK, MEM_RW, MEM_ANON, -1, 0, &t->stack)) {
     return false;
   }
   u64 *top = (u64 *)((u8 *)t->stack + THREAD_STACK);

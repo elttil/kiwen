@@ -45,8 +45,8 @@ static int find_usaged(void) {
 static void system_sample(int od, struct usage_system *out) {
   struct usage_request req = {.op = USAGE_OP_SYSTEM};
   size_t length = 0;
-  REQUIRE_OK(fs_control_once(od, &req, sizeof(req), out, sizeof(*out),
-                             &length));
+  REQUIRE_OK(
+      fs_control_once(od, &req, sizeof(req), out, sizeof(*out), &length));
   REQUIRE_EQ(length, sizeof(*out));
 }
 
@@ -111,8 +111,7 @@ static u64 time_snapshot(int self) {
   u64 total = 0;
   u64 start = test_now_ns();
   for (int i = 0; i < SNAPSHOT_CALLS; i++) {
-    REQUIRE_OK(
-        sa_process_snapshot(self, records, USAGE_SNAPSHOT_MAX, &total));
+    REQUIRE_OK(sa_process_snapshot(self, records, USAGE_SNAPSHOT_MAX, &total));
   }
   return (test_now_ns() - start) / SNAPSHOT_CALLS;
 }
@@ -150,9 +149,9 @@ TEST_CASE(metric_usage_snapshot_cost, 60000, TEST_NO_STRESS) {
   int od = find_usaged();
   static struct usage_system system;
   static struct usage_processes_reply processes;
-  test_metric("usaged_system_ns",
-              (int64_t)time_usaged(od, USAGE_OP_SYSTEM, &system,
-                                   sizeof(system)));
+  test_metric(
+      "usaged_system_ns",
+      (int64_t)time_usaged(od, USAGE_OP_SYSTEM, &system, sizeof(system)));
   test_metric("usaged_processes_ns",
               (int64_t)time_usaged(od, USAGE_OP_PROCESSES, &processes,
                                    sizeof(processes)));

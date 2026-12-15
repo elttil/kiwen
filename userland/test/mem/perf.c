@@ -97,8 +97,7 @@ static u64 time_pairs(int pairs) {
   u64 start = test_now_ns();
   for (int i = 0; i < pairs; i++) {
     void *p = NULL;
-    if (ERROR_SUCCESS !=
-        sa_mmap(NULL, PAGE, MEM_RW, MEM_ANON, -1, 0, &p)) {
+    if (ERROR_SUCCESS != sa_mmap(NULL, PAGE, MEM_RW, MEM_ANON, -1, 0, &p)) {
       return 0;
     }
     UNUSED(sa_munmap(p, PAGE));

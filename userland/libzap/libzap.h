@@ -88,25 +88,25 @@ err_t zap_init(size_t max_events, struct zap_ctx **out_ctx);
 err_t zap_run(struct zap_ctx *ctx, i32 timeout);
 
 err_t zap_open(struct zap_ctx *ctx, const char *path, int flags,
-              void (*callback)(err_t status, struct zap_request *request),
-              void *user_ctx);
+               void (*callback)(err_t status, struct zap_request *request),
+               void *user_ctx);
 
 // Use and advance fd's implicit stream position.
 err_t zap_read(struct zap_ctx *ctx, int fd, size_t count,
-              void (*callback)(err_t status, struct zap_request *request),
-              void *user_ctx);
-err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
                void (*callback)(err_t status, struct zap_request *request),
                void *user_ctx);
+err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
+                void (*callback)(err_t status, struct zap_request *request),
+                void *user_ctx);
 
 // Explicit offset; never touch fd's implicit stream position.
 err_t zap_pread(struct zap_ctx *ctx, int fd, size_t count, size_t offset,
-               void (*callback)(err_t status, struct zap_request *request),
-               void *user_ctx);
-err_t zap_pwrite(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
-                size_t offset,
                 void (*callback)(err_t status, struct zap_request *request),
                 void *user_ctx);
+err_t zap_pwrite(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
+                 size_t offset,
+                 void (*callback)(err_t status, struct zap_request *request),
+                 void *user_ctx);
 
 // Memory shared with the server behind `fd`, `size` bytes paid for by
 // `allocator`. Usable on `fd` and on any fd the server has it inherit the
@@ -160,8 +160,8 @@ void zap_unwatch_fd(struct zap_ctx *ctx, int fd);
 // `listen_fd` must not be O_NONBLOCK. Logs and stops on any failure that is
 // not one connection's own.
 err_t zap_accept(struct zap_ctx *ctx, int listen_fd,
-                void (*callback)(int fd, struct sockaddr_in *addr,
-                                 void *user_ctx),
-                void *user_ctx);
+                 void (*callback)(int fd, struct sockaddr_in *addr,
+                                  void *user_ctx),
+                 void *user_ctx);
 
 #endif // ZAP_H

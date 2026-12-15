@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include "../libimage/image_decoder.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,10 +120,9 @@ static bool decode(const char *path, int *out_shm, struct image_info *info) {
     fprintf(stderr, "wallpaper: no shm for the pixels: %s (%d)\n",
             error_name(e), e);
   } else if (ERROR_SUCCESS !=
-             (e = image_decoder_decode(&decoder, file_shm, file_length,
-                                       WM_WALLPAPER_MAX_SIDE,
-                                       WM_WALLPAPER_MAX_SIDE, *out_shm,
-                                       out_length, info))) {
+             (e = image_decoder_decode(
+                  &decoder, file_shm, file_length, WM_WALLPAPER_MAX_SIDE,
+                  WM_WALLPAPER_MAX_SIDE, *out_shm, out_length, info))) {
     fprintf(stderr, "wallpaper: %s: could not decode: %s (%d)\n", path,
             error_name(e), e);
     close(*out_shm);
@@ -161,9 +160,12 @@ int main(int argc, char **argv) {
     const char *flag;
     u32 mode;
   } modes[] = {
-      {"--center", WM_WALLPAPER_CENTER},   {"--maximize", WM_WALLPAPER_MAXIMIZE},
-      {"--stretch", WM_WALLPAPER_STRETCH}, {"--tile", WM_WALLPAPER_TILE},
-      {"--zoom", WM_WALLPAPER_ZOOM},       {"--clear", WM_WALLPAPER_NONE},
+      {"--center", WM_WALLPAPER_CENTER},
+      {"--maximize", WM_WALLPAPER_MAXIMIZE},
+      {"--stretch", WM_WALLPAPER_STRETCH},
+      {"--tile", WM_WALLPAPER_TILE},
+      {"--zoom", WM_WALLPAPER_ZOOM},
+      {"--clear", WM_WALLPAPER_NONE},
   };
   u32 mode = WM_WALLPAPER_ZOOM;
   const char *path = NULL;

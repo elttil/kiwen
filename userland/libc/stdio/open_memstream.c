@@ -63,9 +63,9 @@ size_t memstream_write(FILE *fp, const unsigned char *buf, size_t n) {
 size_t memstream_read(FILE *fp, unsigned char *buf, size_t n) {
   struct Memstream *c = fp->cookie;
   size_t pos = (size_t)fp->offset_in_file;
-  size_t length_left =
-      (fp->offset_in_file < 0 || pos >= c->buffer_usage) ? 0
-                                                         : c->buffer_usage - pos;
+  size_t length_left = (fp->offset_in_file < 0 || pos >= c->buffer_usage)
+                           ? 0
+                           : c->buffer_usage - pos;
   n = min(length_left, n);
   memcpy(buf, c->buffer + pos, n);
   fp->offset_in_file += n;

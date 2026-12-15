@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include <errno.h>
 #include <limits.h>
-#include <stdbool.h>
 #include <mount_table.h>
 #include <path_resolve.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -9,8 +9,8 @@
 
 // Either side of every slab class and of the page-rounded large tier.
 static const size_t boundaries[] = {
-    1,    15,   16,   17,   31,   32,   33,   63,   64,   65,    127,
-    128,  129,  159,  160,  161,  255,  256,  257,  1023, 1024,  1025,
+    1,    15,   16,   17,   31,   32,   33,   63,    64,      65,   127,
+    128,  129,  159,  160,  161,  255,  256,  257,   1023,    1024, 1025,
     4079, 4080, 4081, 4095, 4096, 4097, 8192, 65536, 1048577,
 };
 #define BOUNDARY_COUNT (sizeof(boundaries) / sizeof(boundaries[0]))
@@ -318,8 +318,8 @@ static void random_workload(uint64_t ops) {
   for (uint64_t op = 0; op < ops; op++) {
     uint64_t r = test_rand(&state);
     size_t i = r % SLOTS;
-    size_t want = (r >> 20) % 16 == 0 ? 1 + (r >> 32) % 70000
-                                       : 1 + (r >> 32) % 1100;
+    size_t want =
+        (r >> 20) % 16 == 0 ? 1 + (r >> 32) % 70000 : 1 + (r >> 32) % 1100;
     if (ptr[i]) {
       size_t at = verify(ptr[i], size[i], tag[i]);
       if (at != size[i]) {
@@ -369,7 +369,9 @@ static void random_workload(uint64_t ops) {
   }
 }
 
-TEST(malloc_random_workload_with_shadow) { random_workload(20000); }
+TEST(malloc_random_workload_with_shadow) {
+  random_workload(20000);
+}
 
 STRESS_TEST(malloc_random_workload_stress) {
   random_workload(test_scale(20000));

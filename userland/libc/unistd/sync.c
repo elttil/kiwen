@@ -16,7 +16,9 @@ static int sync_one(int fd) {
   return -1;
 }
 
-int fsync(int fd) { return sync_one(fd); }
+int fsync(int fd) {
+  return sync_one(fd);
+}
 
 // No single kernel cache exists, so every connection in the mount table.
 void sync(void) {

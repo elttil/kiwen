@@ -174,8 +174,7 @@ void i915d_present(u32 index, const struct gfx_damage *damage, u32 seq) {
 }
 
 void i915d_poll(void) {
-  if (present_pending &&
-      (rd(PRI_SURFLIVE_A) & 0xFFFFF000) == present_address) {
+  if (present_pending && (rd(PRI_SURFLIVE_A) & 0xFFFFF000) == present_address) {
     present_pending = false;
     gfx_screen_presented(present_seq);
   }

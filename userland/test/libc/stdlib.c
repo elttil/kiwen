@@ -49,7 +49,9 @@ TEST(strtol_bases_prefixes_and_endptr) {
       {"-", 0, 0, 0, 0},
       {"x", 10, 0, 0, 0},
       {"- 5", 10, 0, 0, 0},
-      {"\xa0" "5", 10, 0, 0, 0},
+      {"\xa0"
+       "5",
+       10, 0, 0, 0},
       {"9223372036854775807", 10, LLONG_MAX, 19, 0},
       {"9223372036854775808", 10, LLONG_MAX, 19, ERANGE},
       {"-9223372036854775808", 10, LLONG_MIN, 20, 0},
@@ -179,11 +181,10 @@ TEST(strtod_forms_endptr_and_range) {
     char *end;
     errno = 0;
     double got = strtod(cases[i].s, &end);
-    CHECK_MSG(same_double(got, cases[i].want) && end - cases[i].s == cases[i].end &&
-                  0 == errno,
-              "strtod(\"%s\"): %a end %td errno %d, want %a end %d",
-              cases[i].s, got, end - cases[i].s, errno, cases[i].want,
-              cases[i].end);
+    CHECK_MSG(same_double(got, cases[i].want) &&
+                  end - cases[i].s == cases[i].end && 0 == errno,
+              "strtod(\"%s\"): %a end %td errno %d, want %a end %d", cases[i].s,
+              got, end - cases[i].s, errno, cases[i].want, cases[i].end);
   }
 
   char *end;
@@ -290,20 +291,39 @@ static void ref_sort(unsigned char *base, unsigned char *tmp, size_t n,
   }
 }
 
-enum shape { SHAPE_RANDOM, SHAPE_SORTED, SHAPE_REVERSE, SHAPE_EQUAL,
-             SHAPE_FEW, SHAPE_ORGAN, SHAPE_COUNT };
+enum shape {
+  SHAPE_RANDOM,
+  SHAPE_SORTED,
+  SHAPE_REVERSE,
+  SHAPE_EQUAL,
+  SHAPE_FEW,
+  SHAPE_ORGAN,
+  SHAPE_COUNT
+};
 
 static void fill_shape(unsigned char *base, size_t n, size_t w, enum shape s,
                        uint64_t *state) {
   for (size_t i = 0; i < n; i++) {
     uint64_t key;
     switch (s) {
-    case SHAPE_RANDOM: key = test_rand(state); break;
-    case SHAPE_SORTED: key = i; break;
-    case SHAPE_REVERSE: key = n - i; break;
-    case SHAPE_EQUAL: key = 7; break;
-    case SHAPE_FEW: key = test_rand(state) % 3; break;
-    default: key = i < n / 2 ? i : n - i; break;
+    case SHAPE_RANDOM:
+      key = test_rand(state);
+      break;
+    case SHAPE_SORTED:
+      key = i;
+      break;
+    case SHAPE_REVERSE:
+      key = n - i;
+      break;
+    case SHAPE_EQUAL:
+      key = 7;
+      break;
+    case SHAPE_FEW:
+      key = test_rand(state) % 3;
+      break;
+    default:
+      key = i < n / 2 ? i : n - i;
+      break;
     }
     unsigned char *e = base + i * w;
     for (size_t b = 0; b < w; b++) {
@@ -343,8 +363,8 @@ TEST(qsort_sizes_shapes_and_widths) {
   static const struct {
     size_t w;
     int (*cmp)(const void *, const void *);
-  } kinds[] = {{1, cmp_uchar}, {4, cmp_int}, {8, cmp_u64}, {13, cmp_bytes},
-               {3, cmp_bytes}, {64, cmp_bytes}};
+  } kinds[] = {{1, cmp_uchar},  {4, cmp_int},   {8, cmp_u64},
+               {13, cmp_bytes}, {3, cmp_bytes}, {64, cmp_bytes}};
   uint64_t state = test_seed();
   for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
@@ -489,9 +509,15 @@ TEST(setenv_getenv_unsetenv_putenv) {
 
 static int exit_order;
 
-static void exit_last(void) { _exit(exit_order); }
-static void exit_one(void) { exit_order = exit_order * 10 + 1; }
-static void exit_two(void) { exit_order = exit_order * 10 + 2; }
+static void exit_last(void) {
+  _exit(exit_order);
+}
+static void exit_one(void) {
+  exit_order = exit_order * 10 + 1;
+}
+static void exit_two(void) {
+  exit_order = exit_order * 10 + 2;
+}
 
 static int register_and_exit(void *arg) {
   CHECK_EQ(atexit(exit_last), 0);

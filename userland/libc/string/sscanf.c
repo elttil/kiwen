@@ -23,7 +23,8 @@ static int src_get(struct scan_source *src) {
   if (src->stream) {
     c = fgetc(src->stream);
   } else {
-    c = ('\0' == src->s[src->consumed]) ? EOF : (unsigned char)src->s[src->consumed];
+    c = ('\0' == src->s[src->consumed]) ? EOF
+                                        : (unsigned char)src->s[src->consumed];
   }
   if (EOF != c) {
     src->consumed++;
@@ -61,7 +62,17 @@ static int digit_value(int c) {
   return 99;
 }
 
-enum length { LEN_HH, LEN_H, LEN_NONE, LEN_L, LEN_LL, LEN_J, LEN_Z, LEN_T, LEN_BIG_L };
+enum length {
+  LEN_HH,
+  LEN_H,
+  LEN_NONE,
+  LEN_L,
+  LEN_LL,
+  LEN_J,
+  LEN_Z,
+  LEN_T,
+  LEN_BIG_L
+};
 
 static void store_integer(void *p, enum length length, unsigned long long v) {
   switch (length) {

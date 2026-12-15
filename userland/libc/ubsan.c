@@ -75,4 +75,3 @@ void __ubsan_handle_type_mismatch_v1(struct OutOfBoundsData *data,
   (void)index;
   ubsan_log("__ubsan_handle_type_mismatch_v1", data->location);
 }
-

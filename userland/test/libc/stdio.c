@@ -310,9 +310,9 @@ static bool roundtrips(double d, char *buf, size_t n) {
 
 TEST(printf_g17_roundtrips_through_strtod) {
   char buf[64];
-  static const double fixed[] = {DBL_MAX, DBL_MIN, 4.9406564584124654e-324,
-                                 1.0, 0.1, 1e23, 5e-324, 123456789.987654321,
-                                 -2.5e-300};
+  static const double fixed[] = {
+      DBL_MAX, DBL_MIN, 4.9406564584124654e-324, 1.0,      0.1,
+      1e23,    5e-324,  123456789.987654321,     -2.5e-300};
   for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
     uint64_t bits;
     memcpy(&bits, &fixed[i], sizeof(bits));
@@ -420,9 +420,9 @@ TEST(sscanf_conversions_and_return_values) {
 
   long long ll = 0;
   unsigned long ul = 0;
-  CHECK_EQ(sscanf("9223372036854775807 18446744073709551615", "%lld %lu",
-                  &ll, &ul),
-           2);
+  CHECK_EQ(
+      sscanf("9223372036854775807 18446744073709551615", "%lld %lu", &ll, &ul),
+      2);
   CHECK_EQ(ll, LLONG_MAX);
   CHECK(ul == ULONG_MAX);
 

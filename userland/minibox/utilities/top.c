@@ -95,8 +95,7 @@ static void print(const struct sample *a, const struct sample *b) {
            (unsigned long)(p->cpu_us / 1000),
            (unsigned long)(p->private_frames * 4),
            (unsigned long)(p->shared_frames * 4),
-           (unsigned long)(p->virtual_pages * 4), (int)p->name_length,
-           p->name);
+           (unsigned long)(p->virtual_pages * 4), (int)p->name_length, p->name);
   }
 }
 

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 // Not built with arena.h: matches_add() reallocs.
-#include <tb/sv.h>
 #include "complete.h"
 #include "lexer.h"
 #include <dirent.h>
@@ -13,6 +12,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <tb/sv.h>
 #include <unistd.h>
 
 struct matches {

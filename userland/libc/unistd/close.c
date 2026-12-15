@@ -5,7 +5,6 @@
 #include <syscalls.h>
 #include <unistd.h>
 
-
 void __cloexec_forget(int od);
 
 err_t sa_close(int od) {

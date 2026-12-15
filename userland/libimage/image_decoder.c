@@ -131,7 +131,8 @@ void image_decoder_cancel(struct image_job *job) {
 
 err_t image_decoder_decode(struct image_decoder *decoder, int file_shm,
                            u64 file_length, u32 max_width, u32 max_height,
-                           int out_shm, u64 out_length, struct image_info *out) {
+                           int out_shm, u64 out_length,
+                           struct image_info *out) {
   struct image_job job;
   err_t e;
   if (ERROR_SUCCESS !=

@@ -7,7 +7,6 @@
 #include <syscall.h>
 #include <syscalls.h>
 
-
 err_t sa_mmap_from(int allocator, void *addr, size_t length, int prot,
                    int flags, int od, size_t offset, void **out) {
   return syscall_long(SYS_MMAP, (u64)addr, length, prot, flags, od, offset,

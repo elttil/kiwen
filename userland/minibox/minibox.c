@@ -20,11 +20,11 @@ typedef struct Command {
 #define COMMAND(NAME) {STR(NAME), NAME##_main}
 
 Command utilities[] = {
-    COMMAND(minibox), COMMAND(ascii), COMMAND(echo),  COMMAND(cat),
-    COMMAND(yes),     COMMAND(wc),    COMMAND(sh),    COMMAND(sha1sum),
-    COMMAND(true),    COMMAND(false), COMMAND(ls),    COMMAND(head),
-    COMMAND(clear),   COMMAND(pwd),   COMMAND(sync),  COMMAND(top),    COMMAND(ps),
-    COMMAND(dmesg),
+    COMMAND(minibox), COMMAND(ascii), COMMAND(echo), COMMAND(cat),
+    COMMAND(yes),     COMMAND(wc),    COMMAND(sh),   COMMAND(sha1sum),
+    COMMAND(true),    COMMAND(false), COMMAND(ls),   COMMAND(head),
+    COMMAND(clear),   COMMAND(pwd),   COMMAND(sync), COMMAND(top),
+    COMMAND(ps),      COMMAND(dmesg),
 };
 
 char *parse_filename(char *str) {

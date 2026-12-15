@@ -181,9 +181,9 @@ static void racer_fn(void *arg) {
     err_t e = syscall(SYS_UPTIME, (u64)r->page + 64, 0, 0, 0, 0);
     u64 len = 0, count = 0;
     struct timespec timeout = {.tv_nsec = 2000000};
-    err_t f = syscall_long(SYS_IPC_RECV, (u64)r->reader, (u64)r->page + 128,
-                           256, (u64)&len, 0, 0, (u64)&count, (u64)&timeout, 0,
-                           0);
+    err_t f =
+        syscall_long(SYS_IPC_RECV, (u64)r->reader, (u64)r->page + 128, 256,
+                     (u64)&len, 0, 0, (u64)&count, (u64)&timeout, 0, 0);
     r->calls += 2;
     if (ERROR_INVALID_USER_MEMORY == e) {
       r->refused++;
@@ -270,7 +270,8 @@ STRESS_TEST(stress_shm_map_unmap_across_processes) {
   REQUIRE_OK(sa_shm_create(SHM_PAGES * PAGE, &od));
   // Backs the whole object first, so no worker's map grows its frame table.
   void *whole = NULL;
-  REQUIRE_OK(sa_mmap(NULL, SHM_PAGES * PAGE, MEM_RW, MAP_SHARED, od, 0, &whole));
+  REQUIRE_OK(
+      sa_mmap(NULL, SHM_PAGES * PAGE, MEM_RW, MAP_SHARED, od, 0, &whole));
   enum { N = 4 };
   struct shm_worker workers[N];
   int children[N];
@@ -288,8 +289,8 @@ STRESS_TEST(stress_shm_map_unmap_across_processes) {
 static int exhaust_child(void *arg) {
   int a = *(int *)arg;
   void *v = NULL;
-  if (ERROR_SUCCESS != sa_mmap_from(a, NULL, 8 * MIB, MEM_RW, MEM_ANON, -1, 0,
-                                    &v)) {
+  if (ERROR_SUCCESS !=
+      sa_mmap_from(a, NULL, 8 * MIB, MEM_RW, MEM_ANON, -1, 0, &v)) {
     return 70;
   }
   return mem_touch_here(v, 8 * MIB);
@@ -342,7 +343,8 @@ static void map_spinner(void *arg) {
   struct forker *f = arg;
   while (0 == __atomic_load_n(&f->stop, __ATOMIC_ACQUIRE)) {
     void *p = NULL;
-    if (ERROR_SUCCESS != sa_mmap(NULL, 16 * PAGE, MEM_RW, MEM_ANON, -1, 0, &p)) {
+    if (ERROR_SUCCESS !=
+        sa_mmap(NULL, 16 * PAGE, MEM_RW, MEM_ANON, -1, 0, &p)) {
       f->bad++;
       continue;
     }

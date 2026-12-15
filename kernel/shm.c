@@ -8,7 +8,7 @@
 #include <sys/mman.h>
 
 WARN_UNUSED err_t shm_object_create(u64 length, struct object *alloc,
-                             struct object **out) {
+                                    struct object **out) {
   if (0 == length) {
     return ERROR_INVALID_ARGUMENT;
   }

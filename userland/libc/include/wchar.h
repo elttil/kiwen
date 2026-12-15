@@ -15,7 +15,7 @@ typedef struct {
   unsigned int __unused;
 } mbstate_t;
 
-#define WEOF ((wint_t)-1)
+#define WEOF ((wint_t) - 1)
 #ifndef WCHAR_MIN
 #define WCHAR_MIN (-2147483647 - 1)
 #define WCHAR_MAX 2147483647

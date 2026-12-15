@@ -160,7 +160,6 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-
   fs_server_set_offsets(FS_SERVER_OFFSETS_SEEKABLE);
   fs_server_set_default_ready(FS_POLL_IN | FS_POLL_OUT);
   int channels[] = {reader};

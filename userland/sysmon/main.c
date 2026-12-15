@@ -7,8 +7,8 @@
 #include <async_fs.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <mount_table.h>
 #include <log.h>
+#include <mount_table.h>
 #include <string.h>
 #include <sys/uptime.h>
 #include <sys/usageproto.h>

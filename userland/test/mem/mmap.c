@@ -70,8 +70,7 @@ TEST(mmap_zero_length_refused_fixed_and_shared) {
   void *p = NULL;
   void *at = mem_free_range(PAGE);
   CHECK_ERR(mem_map_fixed(at, 0, MEM_ANON, &p), ERROR_INVALID_ARGUMENT);
-  CHECK_NE(sa_mmap(NULL, 0, MEM_RW, MEM_SHARED_ANON, -1, 0, &p),
-           ERROR_SUCCESS);
+  CHECK_NE(sa_mmap(NULL, 0, MEM_RW, MEM_SHARED_ANON, -1, 0, &p), ERROR_SUCCESS);
 }
 
 TEST(mmap_huge_length_refused) {
@@ -97,11 +96,10 @@ TEST(mmap_huge_length_refused) {
 
 TEST_CASE(mmap_max_reservation_boundary, 60000, 0) {
   void *p = NULL;
-  CHECK_ERR(sa_mmap(NULL, ALLOC_MAX_RESERVATION + PAGE, MEM_RW, MEM_ANON, -1,
-                    0, &p),
-            ERROR_NO_MEMORY);
-  REQUIRE_OK(
-      sa_mmap(NULL, ALLOC_MAX_RESERVATION, MEM_RW, MEM_ANON, -1, 0, &p));
+  CHECK_ERR(
+      sa_mmap(NULL, ALLOC_MAX_RESERVATION + PAGE, MEM_RW, MEM_ANON, -1, 0, &p),
+      ERROR_NO_MEMORY);
+  REQUIRE_OK(sa_mmap(NULL, ALLOC_MAX_RESERVATION, MEM_RW, MEM_ANON, -1, 0, &p));
   char *c = p;
   c[0] = 1;
   c[ALLOC_MAX_RESERVATION - 1] = 2;
@@ -121,9 +119,8 @@ TEST(mmap_fixed_never_replaces) {
     long first;
     long pages;
   } overlaps[] = {
-      {"same range", 2, 4},      {"head overlap", 0, 3},
-      {"tail overlap", 5, 2},    {"enclosing", 1, 6},
-      {"interior page", 3, 1},   {"last page", 5, 1},
+      {"same range", 2, 4}, {"head overlap", 0, 3},  {"tail overlap", 5, 2},
+      {"enclosing", 1, 6},  {"interior page", 3, 1}, {"last page", 5, 1},
   };
   for (size_t i = 0; i < sizeof(overlaps) / sizeof(overlaps[0]); i++) {
     for (int shared = 0; shared < 2; shared++) {
@@ -547,8 +544,8 @@ static int sweep_child(void *arg) {
   if (ERROR_SUCCESS != e) {
     mem_raw_exit(61);
   }
-  if (0x77 != s->kept[0] || 0x77 != s->kept[2 * PAGE - 1] ||
-      1 != data_word || 'k' != rodata_word[0]) {
+  if (0x77 != s->kept[0] || 0x77 != s->kept[2 * PAGE - 1] || 1 != data_word ||
+      'k' != rodata_word[0]) {
     mem_raw_exit(62);
   }
   if (!s->dropped) {
@@ -682,8 +679,8 @@ TEST(mmap_remap_visible_to_sibling_thread) {
            test_now_ns() < deadline) {
     }
     REQUIRE_EQ(r.seen_gen, g);
-    CHECK_MSG(r.seen == want, "round %u: sibling read %d, want %d", g,
-              r.seen, want);
+    CHECK_MSG(r.seen == want, "round %u: sibling read %d, want %d", g, r.seen,
+              want);
     if (test_failures()) {
       break;
     }
@@ -795,7 +792,6 @@ TEST_CASE(munmap_burst_reuses_page_tables, 120000,
   check_bursts(false);
 }
 
-TEST_CASE(exit_burst_reuses_page_tables, 120000,
-          TEST_NO_STRESS | TEST_SERIAL) {
+TEST_CASE(exit_burst_reuses_page_tables, 120000, TEST_NO_STRESS | TEST_SERIAL) {
   check_bursts(true);
 }

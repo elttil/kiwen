@@ -106,8 +106,8 @@ static bool send_file_chunk(int out_fd, int in_fd, size_t count,
   u64 diag_rt1 = uptime_ms();
   if (diag_rt1 - diag_rt0 > 3) {
     DIAG_LOG("TIMING sendfile read(in_fd=%d, count=%lu) took %lums -> n=%d\n",
-             in_fd, (unsigned long)count,
-             (unsigned long)(diag_rt1 - diag_rt0), n);
+             in_fd, (unsigned long)count, (unsigned long)(diag_rt1 - diag_rt0),
+             n);
   }
   if (-1 == n) {
     printf("read(%d) failed: %s (errno %d)\n", in_fd, strerror(errno), errno);
@@ -409,8 +409,7 @@ The server administrator was too lazy to create a custom error page for this.</h
       if (diag_fstat_t1 - diag_fstat_t0 > 3) {
         DIAG_LOG("TIMING fstat#2(fd=%d) took %lums -> rc=%d\n",
                  request->file_fd,
-                 (unsigned long)(diag_fstat_t1 - diag_fstat_t0),
-                 diag_fstat_rc);
+                 (unsigned long)(diag_fstat_t1 - diag_fstat_t0), diag_fstat_rc);
       }
       if (-1 == diag_fstat_rc) { // TODO: Use the old fstat call
         printf("fstat(%d) failed: %s (errno %d)\n", request->file_fd,
@@ -514,8 +513,8 @@ The server administrator was too lazy to create a custom error page for this.</h
         close(request->file_fd);
         u64 diag_ct1 = uptime_ms();
         if (diag_ct1 - diag_ct0 > 3) {
-          DIAG_LOG("TIMING close(file_fd=%d) took %lums\n",
-                   request->file_fd, (unsigned long)(diag_ct1 - diag_ct0));
+          DIAG_LOG("TIMING close(file_fd=%d) took %lums\n", request->file_fd,
+                   (unsigned long)(diag_ct1 - diag_ct0));
         }
       }
       request->file_fd = -1;
@@ -592,8 +591,8 @@ void httpd_loop(int listener) {
     if (0 == nevents) {
       diag_timeouts++;
     } else if (HTTPD_DIAG_LOGGING) {
-      DIAG_LOG("t=%lu kpoll returned %lu event(s): ", (unsigned long)uptime_ms(),
-               (unsigned long)nevents);
+      DIAG_LOG("t=%lu kpoll returned %lu event(s): ",
+               (unsigned long)uptime_ms(), (unsigned long)nevents);
       for (size_t d = 0; d < nevents; d++) {
         printf("[od=%d type=%d flags=%d mod=%d] ", events[d].od,
                events[d].object_type, events[d].flags, events[d].mod);

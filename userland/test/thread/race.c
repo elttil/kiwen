@@ -79,7 +79,8 @@ TEST_CASE(tlb_sibling_sees_remap_and_fill, 30000, 0) {
   CHECK_OK(thread_join(&t, NULL));
   CHECK_MSG(0x3333 == tlb.seen, "sibling never saw the first-touch fill");
   if (tlb.seen_at > written_at) {
-    test_metric("fill_seen_after_us", (int64_t)((tlb.seen_at - written_at) / 1000));
+    test_metric("fill_seen_after_us",
+                (int64_t)((tlb.seen_at - written_at) / 1000));
   }
   UNUSED(sa_munmap(b, 0x1000));
   UNUSED(sa_munmap(c, 0x1000));
@@ -171,8 +172,9 @@ static int send_from_fn(void *arg) {
 static int fill_channel(int w) {
   static u8 filler[0x1000];
   int queued = 0;
-  while (queued < 100000 && ERROR_SUCCESS == sa_ipc_send(w, filler, sizeof(filler),
-                                                         NULL, 0, NULL, 0)) {
+  while (queued < 100000 &&
+         ERROR_SUCCESS ==
+             sa_ipc_send(w, filler, sizeof(filler), NULL, 0, NULL, 0)) {
     queued++;
   }
   return queued;
@@ -213,9 +215,9 @@ enum sweep_case {
   SWEEP_CASES,
 };
 
-static const char *const sweep_names[] = {"ipc_recv outputs", "ipc_send outputs",
-                                          "kpoll events", "waitod outputs",
-                                          "msleep in-out"};
+static const char *const sweep_names[] = {"ipc_recv outputs",
+                                          "ipc_send outputs", "kpoll events",
+                                          "waitod outputs", "msleep in-out"};
 
 struct sweep {
   enum sweep_case which;
@@ -236,19 +238,19 @@ static int sweep_fn(void *arg) {
     static u8 buffer[64];
     *(struct timespec *)&s64[3] =
         (struct timespec){.tv_sec = TIMEOUT_FOREVER_SEC};
-    sw.result = syscall_long(SYS_IPC_RECV, (u64)sw.r, (u64)buffer,
-                             sizeof(buffer), (u64)&s64[0], (u64)&s64[1], 1,
-                             (u64)&s64[2], (u64)&s64[3],
-                             (u64)sa_default_allocator(), 0);
+    sw.result =
+        syscall_long(SYS_IPC_RECV, (u64)sw.r, (u64)buffer, sizeof(buffer),
+                     (u64)&s64[0], (u64)&s64[1], 1, (u64)&s64[2], (u64)&s64[3],
+                     (u64)sa_default_allocator(), 0);
     break;
   }
   case SWEEP_SEND: {
     static u8 buffer[0x1000];
     *(struct timespec *)&s64[1] =
         (struct timespec){.tv_sec = TIMEOUT_FOREVER_SEC};
-    sw.result = syscall_long(SYS_IPC_SEND, (u64)sw.w, (u64)buffer,
-                             sizeof(buffer), 0, 0, (u64)&s64[0], (u64)&s64[1],
-                             0, 0, 0);
+    sw.result =
+        syscall_long(SYS_IPC_SEND, (u64)sw.w, (u64)buffer, sizeof(buffer), 0, 0,
+                     (u64)&s64[0], (u64)&s64[1], 0, 0, 0);
     break;
   }
   case SWEEP_KPOLL: {
@@ -426,11 +428,10 @@ static int od_churn_fn(void *arg) {
     }
     u64 v = (me << 32) | round;
     u64 got = 0;
-    if (ERROR_SUCCESS !=
-            sa_ipc_send(copy >= 0 ? copy : w, &v, sizeof(v), NULL, 0, NULL,
-                        1000) ||
-        ERROR_SUCCESS != sa_ipc_recv(r, &got, sizeof(got), NULL, NULL, 0, NULL,
-                                     1000) ||
+    if (ERROR_SUCCESS != sa_ipc_send(copy >= 0 ? copy : w, &v, sizeof(v), NULL,
+                                     0, NULL, 1000) ||
+        ERROR_SUCCESS !=
+            sa_ipc_recv(r, &got, sizeof(got), NULL, NULL, 0, NULL, 1000) ||
         got != v) {
       __atomic_fetch_add(&churn_bad, 1, __ATOMIC_RELAXED);
     }

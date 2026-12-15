@@ -61,8 +61,9 @@ static void big_mul_add(struct big *b, uint32_t m, uint32_t add) {
 }
 
 static void big_mul_pow10(struct big *b, long k) {
-  static const uint32_t pow10[10] = {1,      10,      100,      1000,      10000,
-                                     100000, 1000000, 10000000, 100000000, 1000000000};
+  static const uint32_t pow10[10] = {1,         10,        100,     1000,
+                                     10000,     100000,    1000000, 10000000,
+                                     100000000, 1000000000};
   for (; k >= 9; k -= 9) {
     big_mul_add(b, pow10[9], 0);
   }
@@ -340,8 +341,8 @@ static long double parse_hex(const char *s, const char **end, bool negative,
   return finish(round_ratio(&a, &b, &num, &den, exp2, f), f, negative);
 }
 
-static long double parse_decimal(const char *s, const char **end,
-                                 bool negative, const struct format *f) {
+static long double parse_decimal(const char *s, const char **end, bool negative,
+                                 const struct format *f) {
   const char *start = s;
   long exp10 = 0;
   long kept = 0;
@@ -467,7 +468,8 @@ static long double convert(const char *nptr, char **endptr,
     end = s + 3;
     if ('(' == *end) {
       const char *p = end + 1;
-      while (is_digit(*p) || '_' == *p || (to_lower(*p) >= 'a' && to_lower(*p) <= 'z')) {
+      while (is_digit(*p) || '_' == *p ||
+             (to_lower(*p) >= 'a' && to_lower(*p) <= 'z')) {
         p++;
       }
       if (')' == *p) {

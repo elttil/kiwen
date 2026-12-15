@@ -241,11 +241,20 @@ enum corruption {
 };
 
 static const char *const corruption_names[] = {
-    "bad magic",          "shorter than header", "header only",
-    "cut inside a segment",      "ET_REL",              "wrong e_phentsize",
-    "e_phoff overflow",   "e_phnum past end",    "p_filesz > p_memsz",
-    "p_offset past end",  "vaddr in kernel",     "vaddr wraps",
-    "entry unmapped",     "no PT_LOAD",
+    "bad magic",
+    "shorter than header",
+    "header only",
+    "cut inside a segment",
+    "ET_REL",
+    "wrong e_phentsize",
+    "e_phoff overflow",
+    "e_phnum past end",
+    "p_filesz > p_memsz",
+    "p_offset past end",
+    "vaddr in kernel",
+    "vaddr wraps",
+    "entry unmapped",
+    "no PT_LOAD",
 };
 
 static size_t corrupt(char *image, size_t length, enum corruption which) {

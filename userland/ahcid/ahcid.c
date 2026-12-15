@@ -35,7 +35,7 @@ _Static_assert(READ_SLOT_SECTORS * 512 <= (4u << 20) &&
 #define ATA_DEV_BUSY 0x80
 #define ATA_DEV_DRQ 0x08
 
-#define HBA_PxIS_SDBS (1 << 3)  // Set Device Bits FIS - real NCQ completion
+#define HBA_PxIS_SDBS (1 << 3) // Set Device Bits FIS - real NCQ completion
 #define HBA_PxIS_TFES (1 << 30)
 
 #define ATA_CMD_READ_DMA_EX 0x25
@@ -91,16 +91,16 @@ struct FIS_NCQ_H2D {
   u8 rsv0 : 3;
   u8 c : 1;
   u8 command;
-  u8 sector_count_low;   // FIS_REG_H2D's featurel
+  u8 sector_count_low; // FIS_REG_H2D's featurel
   u8 lba0;
   u8 lba1;
   u8 lba2;
-  u8 fua;                // FIS_REG_H2D's device; bit 7 = Force Unit Access
+  u8 fua; // FIS_REG_H2D's device; bit 7 = Force Unit Access
   u8 lba3;
   u8 lba4;
   u8 lba5;
-  u8 sector_count_high;  // FIS_REG_H2D's featureh
-  u8 tag;                // bits 7:3 = NCQ tag, bit 0 = RARC (unused)
+  u8 sector_count_high; // FIS_REG_H2D's featureh
+  u8 tag;               // bits 7:3 = NCQ tag, bit 0 = RARC (unused)
   u8 prio;
   u8 icc;
   u8 control;
@@ -308,9 +308,9 @@ static bool ahci_fill_and_issue_sync(u32 startl, u32 starth, u32 count,
   }
   active_port->is = (u32)-1;
 
-  struct HBA_CMD_TBL *cmdtbl = ahci_fill_slot_prdt(
-      AHCID_SYNC_SLOT, count, phys_buffer, is_write,
-      sizeof(struct FIS_REG_H2D) / sizeof(u32));
+  struct HBA_CMD_TBL *cmdtbl =
+      ahci_fill_slot_prdt(AHCID_SYNC_SLOT, count, phys_buffer, is_write,
+                          sizeof(struct FIS_REG_H2D) / sizeof(u32));
 
   struct FIS_REG_H2D *cmdfis = (struct FIS_REG_H2D *)(&cmdtbl->cfis);
   cmdfis->fis_type = FIS_TYPE_REG_H2D;
@@ -343,8 +343,7 @@ static bool ahci_fill_and_issue_sync(u32 startl, u32 starth, u32 count,
 
 static bool ahci_perform_command(u32 startl, u32 starth, u32 count,
                                  u64 phys_buffer, u8 is_write) {
-  if (!ahci_fill_and_issue_sync(startl, starth, count, phys_buffer,
-                                is_write)) {
+  if (!ahci_fill_and_issue_sync(startl, starth, count, phys_buffer, is_write)) {
     return false;
   }
 
@@ -381,7 +380,7 @@ static bool ahci_issue_ncq_read(u8 tag, u32 lba, u32 sector_count) {
 
   struct HBA_CMD_TBL *cmdtbl =
       ahci_fill_slot_prdt(tag, sector_count, ncq_buf[tag].device_addr, 0,
-                         sizeof(struct FIS_NCQ_H2D) / sizeof(u32));
+                          sizeof(struct FIS_NCQ_H2D) / sizeof(u32));
 
   struct FIS_NCQ_H2D *cmdfis = (struct FIS_NCQ_H2D *)(&cmdtbl->cfis);
   cmdfis->fis_type = FIS_TYPE_REG_H2D;
@@ -449,7 +448,7 @@ static void ahcid_pump_read_queue(void) {
 
     struct pending_read next = read_queue[0];
     memmove(&read_queue[0], &read_queue[1],
-           (--read_queue_count) * sizeof(read_queue[0]));
+            (--read_queue_count) * sizeof(read_queue[0]));
 
     if (!ahci_issue_ncq_read(tag, next.lba, next.sector_count)) {
       LOG("ahci_issue_ncq_read failed for reply_od=%d\n",
@@ -481,10 +480,10 @@ static u32 ahcid_complete_done_tags(const char *via) {
     struct ncq_slot done = ncq_slots[tag];
     ncq_slots[tag].in_use = false;
     u8 *src = (u8 *)ncq_buf[tag].virt + done.sector_offset;
-    #if AHCID_DIAG_LOGGING
+#if AHCID_DIAG_LOGGING
     LOG("DIAG ahcid completion tag=%u reply_od=%d via=%s\n", tag,
         done.request->reply_od, via);
-    #endif
+#endif
     // An attached buffer gets the bytes; a plain read is answered from the
     // slot, which stays untouched until the completion returns.
     if (done.request->buf) {
@@ -590,10 +589,10 @@ static err_t ahcid_read(struct fs_server_request *r) {
       busy++;
     }
   }
-  #if AHCID_DIAG_LOGGING
+#if AHCID_DIAG_LOGGING
   LOG("DIAG ahcid_read reply_od=%d read_queue_count=%d busy_slots=%d\n",
       r->reply_od, read_queue_count, busy);
-  #endif
+#endif
 
   u32 lba = (u32)(offset / SECTOR_SIZE);
   size_t sector_offset = offset % SECTOR_SIZE;
@@ -660,8 +659,7 @@ static bool ahci_find_and_setup_port(void) {
     u32 type = check_type(&hba->ports[i]);
     if (AHCI_DEV_SATA != type) {
       if (AHCI_DEV_NULL != type) {
-        LOG("non-SATA device at port %d (type=%u), skipping\n", i,
-               type);
+        LOG("non-SATA device at port %d (type=%u), skipping\n", i, type);
       }
       continue;
     }
@@ -669,8 +667,8 @@ static bool ahci_find_and_setup_port(void) {
     // CAP.NCS is zero-based.
     u8 real_slots = (u8)(((hba->cap >> 8) & 0x1F) + 1);
     if (real_slots < AHCID_NCQ_SLOTS + 1) {
-      LOG("controller reports only %u command slots, need %u\n",
-         real_slots, AHCID_NCQ_SLOTS + 1);
+      LOG("controller reports only %u command slots, need %u\n", real_slots,
+          AHCID_NCQ_SLOTS + 1);
       return false;
     }
 
@@ -708,10 +706,10 @@ static bool ahci_find_and_setup_port(void) {
 }
 
 static const struct fs_server_ops ahcid_ops = {
-  .open = NULL,
-  .read = ahcid_read,
-  .write = ahcid_write,
-  .close = NULL,
+    .open = NULL,
+    .read = ahcid_read,
+    .write = ahcid_write,
+    .close = NULL,
 };
 
 int main(int argc, char **argv) {
@@ -760,5 +758,4 @@ int main(int argc, char **argv) {
   fs_server_set_transfer_max(READ_SLOT_SECTORS * SECTOR_SIZE);
   fs_server_set_own_output(FS_OP_READ);
   fs_server_run(server_channels, 1, &ahcid_ops, ahcid_poll);
-
 }

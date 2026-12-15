@@ -122,7 +122,9 @@ void __mount_table_replace_od(int old_od, int new_od) {
   __unlock(&table_lock);
 }
 
-size_t mount_table_count(void) { return table_count; }
+size_t mount_table_count(void) {
+  return table_count;
+}
 
 const struct mount_entry *mount_table_entry_at(size_t index) {
   if (index >= table_count) {
@@ -178,8 +180,8 @@ int mount_table_resolve(const char *path, int *out_fd,
   return 0;
 }
 
-const struct mount_entry *mount_table_resolve_entry(
-    const char *path, const char **out_remainder) {
+const struct mount_entry *
+mount_table_resolve_entry(const char *path, const char **out_remainder) {
   size_t matched;
   __lock(&table_lock);
   i32 best = longest_prefix(path, &matched);
@@ -199,8 +201,8 @@ size_t mount_table_serialize(const struct mount_entry *entries, size_t count,
   size_t remaining = buf_size;
 
   for (size_t i = 0; i < count; i++) {
-    int n = snprintf(p, remaining, "%s=%d=%d", entries[i].prefix,
-                     entries[i].fd, entries[i].flags);
+    int n = snprintf(p, remaining, "%s=%d=%d", entries[i].prefix, entries[i].fd,
+                     entries[i].flags);
     if (n < 0 || (size_t)n >= remaining) {
       return (size_t)-1;
     }

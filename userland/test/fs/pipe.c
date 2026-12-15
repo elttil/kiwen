@@ -15,8 +15,8 @@
 
 static void pipe_ok(int fd[2]) {
   if (0 != pipe(fd)) {
-    test_check_fail(__FILE__, __LINE__, "pipe: %s (errno %d)",
-                    strerror(errno), errno);
+    test_check_fail(__FILE__, __LINE__, "pipe: %s (errno %d)", strerror(errno),
+                    errno);
     test_abort();
   }
 }
@@ -25,8 +25,8 @@ static short poll_one(int fd, short events, int timeout) {
   struct pollfd p = {.fd = fd, .events = events, .revents = 0};
   int r = poll(&p, 1, timeout);
   if (r < 0) {
-    test_check_fail(__FILE__, __LINE__, "poll: %s (errno %d)",
-                    strerror(errno), errno);
+    test_check_fail(__FILE__, __LINE__, "poll: %s (errno %d)", strerror(errno),
+                    errno);
     return 0;
   }
   return p.revents;
@@ -351,8 +351,7 @@ TEST(poll_reports_pipe_readiness) {
   CHECK_EQ(poll_one(fd[0], POLLIN, 0), 0);
   close(fd[1]);
   short re = poll_one(fd[0], POLLIN, 2000);
-  CHECK_MSG(re & POLLHUP, "read end after the writer closed: revents 0x%x",
-            re);
+  CHECK_MSG(re & POLLHUP, "read end after the writer closed: revents 0x%x", re);
   close(fd[0]);
 
   int g[2];
@@ -435,16 +434,17 @@ TEST(poll_on_several_fds_reports_only_the_ready_ones) {
   CHECK_EQ(write(p[1][1], "x", 1), 1);
 
   struct pollfd fds[] = {
-      {p[0][0], POLLIN, 0}, {p[1][0], POLLIN, 0}, {p[2][0], POLLIN, 0},
-      {-1, POLLIN, 0},      {file, POLLIN | POLLOUT, 0},
-      {p[2][1], POLLOUT, 0}, {dead, POLLIN, 0},
+      {p[0][0], POLLIN, 0}, {p[1][0], POLLIN, 0},        {p[2][0], POLLIN, 0},
+      {-1, POLLIN, 0},      {file, POLLIN | POLLOUT, 0}, {p[2][1], POLLOUT, 0},
+      {dead, POLLIN, 0},
   };
   const short want[] = {0, POLLIN, 0, 0, POLLIN | POLLOUT, POLLOUT, POLLNVAL};
   const nfds_t nfds = sizeof(fds) / sizeof(fds[0]);
   CHECK_EQ(poll(fds, nfds, 0), 4);
   for (nfds_t i = 0; i < nfds; i++) {
-    CHECK_MSG(fds[i].revents == want[i], "timeout 0: fd %d revents 0x%x, want 0x%x",
-              fds[i].fd, fds[i].revents, want[i]);
+    CHECK_MSG(fds[i].revents == want[i],
+              "timeout 0: fd %d revents 0x%x, want 0x%x", fds[i].fd,
+              fds[i].revents, want[i]);
   }
   int n = poll(fds, nfds, 2000);
   CHECK_MSG(n >= 1 && n <= 4, "timeout 2000: %d ready", n);

@@ -11,9 +11,9 @@ int system(const char *command) {
   if (!command) {
     return -1;
   }
-   int sfd = open("/dev/serial", O_WRITE);
-   dprintf(sfd, "command: %s\n", command);
-   close(sfd);
+  int sfd = open("/dev/serial", O_WRITE);
+  dprintf(sfd, "command: %s\n", command);
+  close(sfd);
   pid_t pid = fork();
   if (-1 == pid) {
     return -1;

@@ -82,8 +82,8 @@ static void cold_setup(struct cold *c, const char *tag) {
   REQUIRE_POSIX(fsync(fd));
   close(fd);
 
-  c->gate = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-                 MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  c->gate = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS,
+                 -1, 0);
   REQUIRE(MAP_FAILED != (void *)c->gate);
 }
 
@@ -117,8 +117,7 @@ static int racer_open(void *arg) {
     return EEXIST == errno ? EXIT_EEXIST : errno_code(-1);
   }
   char byte = (char)('A' + r->id);
-  if ((r->flags & O_ACCMODE) != O_RDONLY &&
-      1 != pwrite(fd, &byte, 1, r->id)) {
+  if ((r->flags & O_ACCMODE) != O_RDONLY && 1 != pwrite(fd, &byte, 1, r->id)) {
     return errno_code(-1);
   }
   close(fd);
@@ -250,8 +249,7 @@ TEST_CASE(concurrent_cold_opens_all_succeed, 120000, 0) {
                 round, codes[i], strerror(code_errno(codes[i])),
                 code_errno(codes[i]));
     }
-    CHECK_MSG(0 == failed, "round %d: %d of %d opens failed", round, failed,
-              N);
+    CHECK_MSG(0 == failed, "round %d: %d of %d opens failed", round, failed, N);
   }
   scratch_done(c.dir);
 }

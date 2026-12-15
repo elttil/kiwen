@@ -90,7 +90,8 @@ TEST(signal_validation) {
   CHECK_ERR(sa_sigaction(SIGNAL_MAX + 1, 1), ERROR_INVALID_ARGUMENT);
   CHECK_ERR(sa_signal_dispatch((sa_dispatch_t)0xffffff8000000000ull),
             ERROR_INVALID_USER_MEMORY);
-  CHECK_ERR(sa_signal_dispatch((sa_dispatch_t)0x1000), ERROR_INVALID_USER_MEMORY);
+  CHECK_ERR(sa_signal_dispatch((sa_dispatch_t)0x1000),
+            ERROR_INVALID_USER_MEMORY);
   CHECK_OK(sa_signal_dispatch(NULL));
   CHECK_OK(sa_sigaction(SIGTERM, 1));
   CHECK_OK(sa_sigaction(SIGTERM, 0));
@@ -215,7 +216,8 @@ TEST(process_from_pid_finds_an_exited_child_until_it_is_reaped) {
   CHECK_EQ(kill((pid_t)pid, 0), 0);
   CHECK_EQ(reap_within(child, 5000), CHILD_OK);
   int od;
-  CHECK_ERR(sa_process_from_pid(OD_SELF, (pid_t)pid, &od), ERROR_TASK_NOT_FOUND);
+  CHECK_ERR(sa_process_from_pid(OD_SELF, (pid_t)pid, &od),
+            ERROR_TASK_NOT_FOUND);
   errno = 0;
   CHECK_EQ(kill((pid_t)pid, 0), -1);
   CHECK_EQ(errno, ESRCH);
@@ -713,42 +715,44 @@ extern const char proc_ud2_at[], proc_div_at[], proc_cli_at[], proc_int3_at[],
 
 #define FAULT_ADDRESS 0x10
 
-__asm__(".pushsection .text\n"
-        ".globl proc_fault_segv\n"
-        "proc_fault_segv:\n"
-        "  mov $" XSTR(FAULT_ADDRESS) ", %eax\n"
-        "  movl $1, (%rax)\n"
-        "  ret\n"
-        ".globl proc_fault_ud2, proc_ud2_at\n"
-        "proc_fault_ud2:\n"
-        "proc_ud2_at:\n"
-        "  ud2\n"
-        "  ret\n"
-        ".globl proc_fault_div, proc_div_at\n"
-        "proc_fault_div:\n"
-        "  mov $1, %eax\n"
-        "  xor %edx, %edx\n"
-        "  xor %ecx, %ecx\n"
-        "proc_div_at:\n"
-        "  divl %ecx\n"
-        "  ret\n"
-        ".globl proc_fault_cli, proc_cli_at\n"
-        "proc_fault_cli:\n"
-        "proc_cli_at:\n"
-        "  cli\n"
-        "  ret\n"
-        ".globl proc_fault_int3, proc_int3_at, proc_int3_after\n"
-        "proc_fault_int3:\n"
-        "proc_int3_at:\n"
-        "  int3\n"
-        "proc_int3_after:\n"
-        "  ret\n"
-        ".globl proc_fault_stack\n"
-        "proc_fault_stack:\n"
-        "  mov $0x8000000000000000, %rsp\n"
-        "  pushq $0\n"
-        "  ud2\n"
-        ".popsection\n");
+__asm__(
+    ".pushsection .text\n"
+    ".globl proc_fault_segv\n"
+    "proc_fault_segv:\n"
+    "  mov $" XSTR(
+        FAULT_ADDRESS) ", %eax\n"
+                       "  movl $1, (%rax)\n"
+                       "  ret\n"
+                       ".globl proc_fault_ud2, proc_ud2_at\n"
+                       "proc_fault_ud2:\n"
+                       "proc_ud2_at:\n"
+                       "  ud2\n"
+                       "  ret\n"
+                       ".globl proc_fault_div, proc_div_at\n"
+                       "proc_fault_div:\n"
+                       "  mov $1, %eax\n"
+                       "  xor %edx, %edx\n"
+                       "  xor %ecx, %ecx\n"
+                       "proc_div_at:\n"
+                       "  divl %ecx\n"
+                       "  ret\n"
+                       ".globl proc_fault_cli, proc_cli_at\n"
+                       "proc_fault_cli:\n"
+                       "proc_cli_at:\n"
+                       "  cli\n"
+                       "  ret\n"
+                       ".globl proc_fault_int3, proc_int3_at, proc_int3_after\n"
+                       "proc_fault_int3:\n"
+                       "proc_int3_at:\n"
+                       "  int3\n"
+                       "proc_int3_after:\n"
+                       "  ret\n"
+                       ".globl proc_fault_stack\n"
+                       "proc_fault_stack:\n"
+                       "  mov $0x8000000000000000, %rsp\n"
+                       "  pushq $0\n"
+                       "  ud2\n"
+                       ".popsection\n");
 
 static volatile unsigned long want_signo;
 static volatile unsigned long want_extra;
@@ -894,9 +898,9 @@ static void clobbering_handler(int signo) {
                    "mov $-1, %%r10\n"
                    "mov $-1, %%r11\n" ::
                        : "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11",
-                         "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5",
-                         "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11",
-                         "xmm12", "xmm13", "xmm14", "xmm15", "memory");
+                         "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6",
+                         "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12",
+                         "xmm13", "xmm14", "xmm15", "memory");
   reg_hits++;
 }
 
@@ -916,74 +920,74 @@ static int registers_survive(void *arg) {
   static u64 gp_out[13];
   static u8 xmm_out[256];
   ready_signal(arg);
-  __asm__ volatile(
-      "movdqu 0+%[xi], %%xmm0\n"
-      "movdqu 16+%[xi], %%xmm1\n"
-      "movdqu 32+%[xi], %%xmm2\n"
-      "movdqu 48+%[xi], %%xmm3\n"
-      "movdqu 64+%[xi], %%xmm4\n"
-      "movdqu 80+%[xi], %%xmm5\n"
-      "movdqu 96+%[xi], %%xmm6\n"
-      "movdqu 112+%[xi], %%xmm7\n"
-      "movdqu 128+%[xi], %%xmm8\n"
-      "movdqu 144+%[xi], %%xmm9\n"
-      "movdqu 160+%[xi], %%xmm10\n"
-      "movdqu 176+%[xi], %%xmm11\n"
-      "movdqu 192+%[xi], %%xmm12\n"
-      "movdqu 208+%[xi], %%xmm13\n"
-      "movdqu 224+%[xi], %%xmm14\n"
-      "movdqu 240+%[xi], %%xmm15\n"
-      "mov 0+%[gi], %%rbx\n"
-      "mov 8+%[gi], %%rcx\n"
-      "mov 16+%[gi], %%rdx\n"
-      "mov 24+%[gi], %%rsi\n"
-      "mov 32+%[gi], %%rdi\n"
-      "mov 40+%[gi], %%r8\n"
-      "mov 48+%[gi], %%r9\n"
-      "mov 56+%[gi], %%r10\n"
-      "mov 64+%[gi], %%r11\n"
-      "mov 72+%[gi], %%r12\n"
-      "mov 80+%[gi], %%r13\n"
-      "mov 88+%[gi], %%r14\n"
-      "mov 96+%[gi], %%r15\n"
-      "1:\n"
-      "cmpl $" XSTR(REG_HITS) ", %[hits]\n"
-      "jl 1b\n"
-      "mov %%rbx, 0+%[go]\n"
-      "mov %%rcx, 8+%[go]\n"
-      "mov %%rdx, 16+%[go]\n"
-      "mov %%rsi, 24+%[go]\n"
-      "mov %%rdi, 32+%[go]\n"
-      "mov %%r8, 40+%[go]\n"
-      "mov %%r9, 48+%[go]\n"
-      "mov %%r10, 56+%[go]\n"
-      "mov %%r11, 64+%[go]\n"
-      "mov %%r12, 72+%[go]\n"
-      "mov %%r13, 80+%[go]\n"
-      "mov %%r14, 88+%[go]\n"
-      "mov %%r15, 96+%[go]\n"
-      "movdqu %%xmm0, 0+%[xo]\n"
-      "movdqu %%xmm1, 16+%[xo]\n"
-      "movdqu %%xmm2, 32+%[xo]\n"
-      "movdqu %%xmm3, 48+%[xo]\n"
-      "movdqu %%xmm4, 64+%[xo]\n"
-      "movdqu %%xmm5, 80+%[xo]\n"
-      "movdqu %%xmm6, 96+%[xo]\n"
-      "movdqu %%xmm7, 112+%[xo]\n"
-      "movdqu %%xmm8, 128+%[xo]\n"
-      "movdqu %%xmm9, 144+%[xo]\n"
-      "movdqu %%xmm10, 160+%[xo]\n"
-      "movdqu %%xmm11, 176+%[xo]\n"
-      "movdqu %%xmm12, 192+%[xo]\n"
-      "movdqu %%xmm13, 208+%[xo]\n"
-      "movdqu %%xmm14, 224+%[xo]\n"
-      "movdqu %%xmm15, 240+%[xo]\n"
-      : [go] "=m"(gp_out), [xo] "=m"(xmm_out)
-      : [gi] "m"(gp_in), [xi] "m"(xmm_in), [hits] "m"(reg_hits)
-      : "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12",
-        "r13", "r14", "r15", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5",
-        "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13",
-        "xmm14", "xmm15", "cc", "memory");
+  __asm__ volatile("movdqu 0+%[xi], %%xmm0\n"
+                   "movdqu 16+%[xi], %%xmm1\n"
+                   "movdqu 32+%[xi], %%xmm2\n"
+                   "movdqu 48+%[xi], %%xmm3\n"
+                   "movdqu 64+%[xi], %%xmm4\n"
+                   "movdqu 80+%[xi], %%xmm5\n"
+                   "movdqu 96+%[xi], %%xmm6\n"
+                   "movdqu 112+%[xi], %%xmm7\n"
+                   "movdqu 128+%[xi], %%xmm8\n"
+                   "movdqu 144+%[xi], %%xmm9\n"
+                   "movdqu 160+%[xi], %%xmm10\n"
+                   "movdqu 176+%[xi], %%xmm11\n"
+                   "movdqu 192+%[xi], %%xmm12\n"
+                   "movdqu 208+%[xi], %%xmm13\n"
+                   "movdqu 224+%[xi], %%xmm14\n"
+                   "movdqu 240+%[xi], %%xmm15\n"
+                   "mov 0+%[gi], %%rbx\n"
+                   "mov 8+%[gi], %%rcx\n"
+                   "mov 16+%[gi], %%rdx\n"
+                   "mov 24+%[gi], %%rsi\n"
+                   "mov 32+%[gi], %%rdi\n"
+                   "mov 40+%[gi], %%r8\n"
+                   "mov 48+%[gi], %%r9\n"
+                   "mov 56+%[gi], %%r10\n"
+                   "mov 64+%[gi], %%r11\n"
+                   "mov 72+%[gi], %%r12\n"
+                   "mov 80+%[gi], %%r13\n"
+                   "mov 88+%[gi], %%r14\n"
+                   "mov 96+%[gi], %%r15\n"
+                   "1:\n"
+                   "cmpl $" XSTR(REG_HITS) ", %[hits]\n"
+                                           "jl 1b\n"
+                                           "mov %%rbx, 0+%[go]\n"
+                                           "mov %%rcx, 8+%[go]\n"
+                                           "mov %%rdx, 16+%[go]\n"
+                                           "mov %%rsi, 24+%[go]\n"
+                                           "mov %%rdi, 32+%[go]\n"
+                                           "mov %%r8, 40+%[go]\n"
+                                           "mov %%r9, 48+%[go]\n"
+                                           "mov %%r10, 56+%[go]\n"
+                                           "mov %%r11, 64+%[go]\n"
+                                           "mov %%r12, 72+%[go]\n"
+                                           "mov %%r13, 80+%[go]\n"
+                                           "mov %%r14, 88+%[go]\n"
+                                           "mov %%r15, 96+%[go]\n"
+                                           "movdqu %%xmm0, 0+%[xo]\n"
+                                           "movdqu %%xmm1, 16+%[xo]\n"
+                                           "movdqu %%xmm2, 32+%[xo]\n"
+                                           "movdqu %%xmm3, 48+%[xo]\n"
+                                           "movdqu %%xmm4, 64+%[xo]\n"
+                                           "movdqu %%xmm5, 80+%[xo]\n"
+                                           "movdqu %%xmm6, 96+%[xo]\n"
+                                           "movdqu %%xmm7, 112+%[xo]\n"
+                                           "movdqu %%xmm8, 128+%[xo]\n"
+                                           "movdqu %%xmm9, 144+%[xo]\n"
+                                           "movdqu %%xmm10, 160+%[xo]\n"
+                                           "movdqu %%xmm11, 176+%[xo]\n"
+                                           "movdqu %%xmm12, 192+%[xo]\n"
+                                           "movdqu %%xmm13, 208+%[xo]\n"
+                                           "movdqu %%xmm14, 224+%[xo]\n"
+                                           "movdqu %%xmm15, 240+%[xo]\n"
+                   : [go] "=m"(gp_out), [xo] "=m"(xmm_out)
+                   : [gi] "m"(gp_in), [xi] "m"(xmm_in), [hits] "m"(reg_hits)
+                   : "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10",
+                     "r11", "r12", "r13", "r14", "r15", "xmm0", "xmm1", "xmm2",
+                     "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9",
+                     "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "cc",
+                     "memory");
   static const char *const names[13] = {"rbx", "rcx", "rdx", "rsi", "rdi",
                                         "r8",  "r9",  "r10", "r11", "r12",
                                         "r13", "r14", "r15"};

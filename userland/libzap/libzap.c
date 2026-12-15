@@ -372,7 +372,7 @@ void zap_buffer_free(struct zap_buffer *buffer, void *region) {
   size_t first;
   size_t span = pool_span(pool, region, &first);
   for (size_t u = first; u < first + span; u++) {
-    pool->used[u / 8] &= (u8)~(1 << (u % 8));
+    pool->used[u / 8] &= (u8) ~(1 << (u % 8));
   }
   if (span) {
     pool->spans[first] = 0;
@@ -406,12 +406,11 @@ static err_t submit_send(struct zap_ctx *ctx, const struct zap_request *proto) {
   return e;
 }
 
-static err_t submit_begin(struct zap_ctx *ctx, int type, int fd,
-                          struct zap_buffer *buffer, void *region, size_t count,
-                          size_t offset,
-                          void (*callback)(err_t status,
-                                           struct zap_request *request),
-                          void *user_ctx) {
+static err_t
+submit_begin(struct zap_ctx *ctx, int type, int fd, struct zap_buffer *buffer,
+             void *region, size_t count, size_t offset,
+             void (*callback)(err_t status, struct zap_request *request),
+             void *user_ctx) {
   size_t first;
   size_t span = pool_span(buffer->pool, region, &first);
   if (0 == count || count > span * ZAP_BUFFER_UNIT) {
@@ -511,7 +510,7 @@ void zap_unwatch_fd(struct zap_ctx *ctx, int fd) {
   }
   if (matches > 1) {
     printf("[zap_unwatch_fd] fd=%d has %d colliding watch slots!\n", fd,
-          matches);
+           matches);
   }
   for (int i = 0; i < ZAP_MAX_WATCHES; i++) {
     if (ctx->watches[i] && ctx->watches[i]->fd == fd) {
@@ -581,10 +580,11 @@ static bool accept_failure_is_per_connection(err_t e) {
 static void zap_accept_complete(err_t status, struct zap_request *request) {
   struct zap_accept_ctx *actx = request->ctx;
 
-  bool keep = ERROR_SUCCESS == status || accept_failure_is_per_connection(status);
+  bool keep =
+      ERROR_SUCCESS == status || accept_failure_is_per_connection(status);
   if (ERROR_SUCCESS != status) {
-    LOG("accept on od %d failed: %s (%d)\n", actx->listener,
-        error_name(status), status);
+    LOG("accept on od %d failed: %s (%d)\n", actx->listener, error_name(status),
+        status);
   }
   err_t e;
   if (keep && ERROR_SUCCESS != (e = zap_accept_arm(actx))) {
@@ -606,9 +606,9 @@ static void zap_accept_complete(err_t status, struct zap_request *request) {
 }
 
 err_t zap_accept(struct zap_ctx *ctx, int listen_fd,
-                void (*callback)(int fd, struct sockaddr_in *addr,
-                                 void *user_ctx),
-                void *user_ctx) {
+                 void (*callback)(int fd, struct sockaddr_in *addr,
+                                  void *user_ctx),
+                 void *user_ctx) {
   struct zap_accept_ctx *actx = malloc(sizeof(struct zap_accept_ctx));
   if (!actx) {
     return ERROR_NO_MEMORY;

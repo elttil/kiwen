@@ -5,7 +5,9 @@
 #include <wctype.h>
 
 #define ASCII_CLASS(name, test)                                                \
-  int name(wint_t c) { return c < 0x80 && test((int)c); }
+  int name(wint_t c) {                                                         \
+    return c < 0x80 && test((int)c);                                           \
+  }
 
 ASCII_CLASS(iswalnum, isalnum)
 ASCII_CLASS(iswalpha, isalpha)
@@ -28,9 +30,9 @@ wint_t towupper(wint_t c) {
   return (c < 0x80) ? (wint_t)toupper((int)c) : c;
 }
 
-static const char *const class_names[] = {
-    "alnum", "alpha", "blank", "cntrl", "digit", "graph",
-    "lower", "print", "punct", "space", "upper", "xdigit"};
+static const char *const class_names[] = {"alnum", "alpha", "blank", "cntrl",
+                                          "digit", "graph", "lower", "print",
+                                          "punct", "space", "upper", "xdigit"};
 static int (*const class_tests[])(wint_t) = {
     iswalnum, iswalpha, iswblank, iswcntrl, iswdigit, iswgraph,
     iswlower, iswprint, iswpunct, iswspace, iswupper, iswxdigit};
