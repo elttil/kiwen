@@ -1701,9 +1701,13 @@ WARN_UNUSED err_t task_fork(struct syscall_arguments *regs, int alloc_od,
       return ERROR_NO_MEMORY;
     }
     proc_obj->as.process.process = NULL;
+    // Ours besides the table's, held to the end: a sibling's close of
+    // child_od must not free what is filled in below.
+    atomic_fetch_add_u32(&proc_obj->references, 1);
     err_t e;
     if (ERROR_SUCCESS !=
         (e = task_od_install(handle_alloc, proc_obj, &child_od))) {
+      object_release(proc_obj);
       object_release(proc_obj);
       return e;
     }
@@ -1714,6 +1718,7 @@ WARN_UNUSED err_t task_fork(struct syscall_arguments *regs, int alloc_od,
   if (ERROR_SUCCESS != err) {
     if (proc_obj) {
       task_od_uninstall(child_od, proc_obj);
+      object_release(proc_obj);
     }
     return err;
   }
@@ -1764,6 +1769,9 @@ WARN_UNUSED err_t task_fork(struct syscall_arguments *regs, int alloc_od,
     child->exiting = true;
     child->exit_code = TASK_KILL_EXIT_CODE;
   }
+  if (proc_obj) {
+    object_release(proc_obj);
+  }
   task_publish(task);
   return ERROR_SUCCESS;
 err_untold:
@@ -1772,6 +1780,7 @@ err_untold:
   child->parent = pid1_process;
   if (proc_obj) {
     task_od_uninstall(child_od, proc_obj);
+    object_release(proc_obj);
   }
   task_publish(task);
   return err;
