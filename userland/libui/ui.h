@@ -232,12 +232,19 @@ void ui_frame(struct ui_ctx *ui, int x, int y, int w, int h, ui_color c);
 // and height.
 void ui_fill_round(struct ui_ctx *ui, int x, int y, int w, int h, int radius,
                    ui_color c);
+// A disc centred on (cx, cy), edges antialiased from 4x4 samples a pixel:
+// right for dots a few pixels across, where ui_fill_round looks square.
+void ui_fill_circle(struct ui_ctx *ui, float cx, float cy, float radius,
+                    ui_color c);
 void ui_bevel(struct ui_ctx *ui, int x, int y, int w, int h, ui_color fill,
               ui_color light, ui_color dark);
 void ui_text(struct ui_ctx *ui, int x, int y, const char *s, ui_color c);
 // One antialiased pixel, clipped. The font rasteriser's way in.
 void ui_blend_pixel(struct ui_ctx *ui, int x, int y, ui_color c, unsigned a);
 int ui_text_width(struct ui_ctx *ui, const char *s);
+// How far below `y` the ink of ui_text(ui, x, y, s, ...) starts (*top) and
+// ends (*bottom). Both 0 when nothing in `s` has ink.
+void ui_text_ink(struct ui_ctx *ui, const char *s, int *top, int *bottom);
 
 // --- layout ---
 

@@ -3,6 +3,7 @@
 #include "ui.h"
 
 #include "../libtheme/theme.h"
+#include "linear.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -61,7 +62,16 @@ static bool in_clip(struct ui_ctx *ui, int x, int y) {
 
 // --- drawing ---
 
-// `a` is 0..255 coverage from the glyph rasteriser.
+// The sum of the three channels, enough to tell which of two colours is
+// lighter.
+static unsigned brightness(ui_color c) {
+  return ((c >> 16) & 0xFF) + ((c >> 8) & 0xFF) + (c & 0xFF);
+}
+
+// `a` is 0..255 coverage from the glyph rasteriser. Light over dark mixes in
+// linear light, which keeps light text on a dark background from looking
+// thin. Dark over light mixes the sRGB values: in linear light the edges of
+// dark text wash out and it looks thin instead.
 static ui_color blend(ui_color dst, ui_color src, unsigned a) {
   if (0 == a) {
     return dst;
@@ -70,10 +80,35 @@ static ui_color blend(ui_color dst, ui_color src, unsigned a) {
     return src;
   }
   unsigned ia = 255 - a;
-  unsigned r = (((src >> 16) & 0xFF) * a + ((dst >> 16) & 0xFF) * ia) / 255;
-  unsigned g = (((src >> 8) & 0xFF) * a + ((dst >> 8) & 0xFF) * ia) / 255;
-  unsigned b = ((src & 0xFF) * a + (dst & 0xFF) * ia) / 255;
-  return 0xFF000000u | (r << 16) | (g << 8) | b;
+  unsigned dst_a = dst >> 24;
+  if (0xFF != dst_a) {
+    // A surface with see-through parts holds premultiplied pixels: the
+    // colour shrinks with the alpha, so both mix the same way.
+    ui_color out = (ui_color)(a + (dst_a * ia + 127) / 255) << 24;
+    for (int shift = 0; shift < 24; shift += 8) {
+      unsigned v = ((src >> shift) & 0xFF) * a + ((dst >> shift) & 0xFF) * ia;
+      out |= (ui_color)((v + 127) / 255) << shift;
+    }
+    return out;
+  }
+  ui_color out = 0xFF000000u;
+  if (brightness(src) < brightness(dst)) {
+    for (int shift = 0; shift < 24; shift += 8) {
+      unsigned v = ((src >> shift) & 0xFF) * a + ((dst >> shift) & 0xFF) * ia;
+      out |= (ui_color)((v + 127) / 255) << shift;
+    }
+    return out;
+  }
+  // Programs draw text with a ui_ctx they never passed to ui_init().
+  if (!linear_ready) {
+    linear_init();
+  }
+  for (int shift = 0; shift < 24; shift += 8) {
+    unsigned s = linear_from_srgb[(src >> shift) & 0xFF];
+    unsigned d = linear_from_srgb[(dst >> shift) & 0xFF];
+    out |= (ui_color)linear_to_srgb[(s * a + d * ia + 127) / 255] << shift;
+  }
+  return out;
 }
 
 void ui_fill(struct ui_ctx *ui, int x, int y, int w, int h, ui_color c) {
@@ -134,6 +169,34 @@ void ui_fill_round(struct ui_ctx *ui, int x, int y, int w, int h, int radius,
       ui_blend_pixel(ui, x + w - 1 - i, y + j, c, a);
       ui_blend_pixel(ui, x + i, y + h - 1 - j, c, a);
       ui_blend_pixel(ui, x + w - 1 - i, y + h - 1 - j, c, a);
+    }
+  }
+}
+
+void ui_fill_circle(struct ui_ctx *ui, float cx, float cy, float radius,
+                    ui_color c) {
+  int x0 = (int)floorf(cx - radius);
+  int y0 = (int)floorf(cy - radius);
+  int x1 = (int)ceilf(cx + radius);
+  int y1 = (int)ceilf(cy + radius);
+  unsigned alpha = c >> 24;
+  for (int y = y0; y < y1; y++) {
+    for (int x = x0; x < x1; x++) {
+      int inside = 0;
+      for (int sy = 0; sy < 4; sy++) {
+        for (int sx = 0; sx < 4; sx++) {
+          float dx = (float)x + ((float)sx + 0.5f) / 4.0f - cx;
+          float dy = (float)y + ((float)sy + 0.5f) / 4.0f - cy;
+          if (dx * dx + dy * dy < radius * radius) {
+            inside++;
+          }
+        }
+      }
+      unsigned a = (unsigned)inside * alpha / 16;
+      if (0 == a) {
+        continue;
+      }
+      ui_blend_pixel(ui, x, y, c, a);
     }
   }
 }

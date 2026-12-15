@@ -113,6 +113,27 @@ int ui_text_width(struct ui_ctx *ui, const char *s) {
   return (int)strlen(s) * ui->font->advance;
 }
 
+void ui_text_ink(struct ui_ctx *ui, const char *s, int *top, int *bottom) {
+  struct ui_font *f = ui->font;
+  *top = 0;
+  *bottom = 0;
+  bool any = false;
+  for (int i = 0; s[i]; i++) {
+    struct ui_glyph *g = glyph_for(f, s[i]);
+    if (!g || 0 == g->h) {
+      continue;
+    }
+    int t = f->ascent + g->yoff;
+    if (!any || t < *top) {
+      *top = t;
+    }
+    if (!any || t + g->h > *bottom) {
+      *bottom = t + g->h;
+    }
+    any = true;
+  }
+}
+
 void ui_text(struct ui_ctx *ui, int x, int y, const char *s, ui_color c) {
   struct ui_font *f = ui->font;
   int pen = x;

@@ -76,6 +76,31 @@ int ui_text_width(struct ui_ctx *ui, const char *s) {
   return w;
 }
 
+void ui_text_ink(struct ui_ctx *ui, const char *s, int *top, int *bottom) {
+  struct ui_font *f = ui->font;
+  const struct font_atlas *a = f->atlas;
+  *top = 0;
+  *bottom = 0;
+  bool any = false;
+  for (int i = 0; s[i]; i++) {
+    const struct font_glyph *g;
+    if (ERROR_SUCCESS != glyph_for(f, (u8)s[i], &g)) {
+      continue;
+    }
+    if (0 == g->h) {
+      continue;
+    }
+    int t = a->ascent + g->yoff;
+    if (!any || t < *top) {
+      *top = t;
+    }
+    if (!any || t + g->h > *bottom) {
+      *bottom = t + g->h;
+    }
+    any = true;
+  }
+}
+
 void ui_text(struct ui_ctx *ui, int x, int y, const char *s, ui_color c) {
   struct ui_font *f = ui->font;
   const struct font_atlas *a = f->atlas;
