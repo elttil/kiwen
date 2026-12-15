@@ -13,6 +13,8 @@
 #include <wayland-server.h>
 
 #include "../libtheme/theme.h"
+#include "../libui/linear.h"
+#include "../libui/shadow.h"
 #include "keymap.h"
 #include "kiwen-background-server-protocol.h"
 #include "kiwen-bar-server-protocol.h"
@@ -1499,8 +1501,33 @@ static void fill(const struct frame *f, struct rect clip, int32_t x, int32_t y,
 }
 
 // The surface's pixels in its area, cut off where the area ends.
+// `p` made `percent` darker.
+static uint32_t fade(uint32_t p, int32_t percent) {
+  uint32_t keep = (uint32_t)(100 - percent);
+  uint32_t out = 0xff000000u;
+  for (int shift = 0; shift < 24; shift += 8) {
+    out |= (((p >> shift) & 0xff) * keep / 100) << shift;
+  }
+  return out;
+}
+
+// Premultiplied `p` over `below`.
+static uint32_t over(uint32_t below, uint32_t p) {
+  uint32_t keep = 255 - (p >> 24);
+  uint32_t out = 0xff000000u;
+  for (int shift = 0; shift < 24; shift += 8) {
+    uint32_t v =
+        ((p >> shift) & 0xff) + (((below >> shift) & 0xff) * keep + 127) / 255;
+    out |= (v > 255 ? 255 : v) << shift;
+  }
+  return out;
+}
+
+// The surface's pixels in its area, cut off where the area ends, faded
+// `dim` percent darker. A buffer with alpha is laid over what is drawn
+// below.
 static void blit(const struct frame *f, struct rect clip,
-                 const struct surface *s) {
+                 const struct surface *s, int32_t dim) {
   struct rect inside = surface_area(s);
   struct rect r =
       rect_intersect(rect_intersect(inside, rect_at(inside.x0, inside.y0,
@@ -1509,6 +1536,7 @@ static void blit(const struct frame *f, struct rect clip,
   if (rect_empty(r)) {
     return;
   }
+  bool alpha = WL_SHM_FORMAT_ARGB8888 == wl_shm_buffer_get_format(s->shm);
   size_t stride = (size_t)wl_shm_buffer_get_stride(s->shm);
   size_t width = (size_t)(r.x1 - r.x0) * sizeof(uint32_t);
   wl_shm_buffer_begin_access(s->shm);
@@ -1516,7 +1544,23 @@ static void blit(const struct frame *f, struct rect clip,
   data += (size_t)(r.y0 - inside.y0) * stride +
           (size_t)(r.x0 - inside.x0) * sizeof(uint32_t);
   for (int32_t y = r.y0; y < r.y1; y++) {
-    memcpy(f->pixels + (size_t)y * (size_t)f->stride + r.x0, data, width);
+    uint32_t *out = f->pixels + (size_t)y * (size_t)f->stride + r.x0;
+    if (!alpha && 0 == dim) {
+      memcpy(out, data, width);
+      data += stride;
+      continue;
+    }
+    for (int32_t x = 0; x < r.x1 - r.x0; x++) {
+      uint32_t p;
+      memcpy(&p, data + (size_t)x * sizeof(uint32_t), sizeof(p));
+      if (alpha) {
+        p = over(out[x], p);
+      }
+      if (0 != dim) {
+        p = fade(p, dim);
+      }
+      out[x] = p;
+    }
     data += stride;
   }
   wl_shm_buffer_end_access(s->shm);
@@ -1578,7 +1622,7 @@ static void pointer_draw(const struct frame *f, struct rect clip) {
 // The border strips `thickness` thick inside `outer`, and the pixels of `s`.
 static void frame_draw(const struct frame *f, struct rect clip,
                        const struct surface *s, struct rect outer,
-                       int32_t thickness, uint32_t color) {
+                       int32_t thickness, uint32_t color, int32_t dim) {
   int32_t width = outer.x1 - outer.x0;
   int32_t height = outer.y1 - outer.y0;
   fill(f, clip, outer.x0, outer.y0, width, thickness, color);
@@ -1586,7 +1630,7 @@ static void frame_draw(const struct frame *f, struct rect clip,
   fill(f, clip, outer.x0, outer.y0, thickness, height, color);
   fill(f, clip, outer.x1 - thickness, outer.y0, thickness, height, color);
   if (s->shm) {
-    blit(f, clip, s);
+    blit(f, clip, s, dim);
   }
 }
 
@@ -1621,10 +1665,11 @@ static uint32_t mix(uint32_t below, uint32_t border_color, uint32_t pixel,
                     uint32_t outer, uint32_t inner) {
   uint32_t out = 0xff000000u;
   for (int shift = 0; shift < 24; shift += 8) {
-    uint32_t sum = ((below >> shift) & 0xff) * (255 - outer) +
-                   ((border_color >> shift) & 0xff) * (outer - inner) +
-                   ((pixel >> shift) & 0xff) * inner;
-    out |= ((sum + 127) / 255) << shift;
+    uint32_t sum =
+        linear_from_srgb[(below >> shift) & 0xff] * (255 - outer) +
+        linear_from_srgb[(border_color >> shift) & 0xff] * (outer - inner) +
+        linear_from_srgb[(pixel >> shift) & 0xff] * inner;
+    out |= (uint32_t)linear_to_srgb[(sum + 127) / 255] << shift;
   }
   return out;
 }
@@ -1632,7 +1677,7 @@ static uint32_t mix(uint32_t below, uint32_t border_color, uint32_t pixel,
 // The four corner squares of `outer`, blended over what is drawn below.
 static void corners_draw(const struct frame *f, struct rect clip,
                          const struct surface *s, struct rect outer,
-                         const struct corner *c, uint32_t color) {
+                         const struct corner *c, uint32_t color, int32_t dim) {
   int32_t r = c->radius;
   struct rect inside = surface_area(s);
   const uint8_t *data = NULL;
@@ -1660,6 +1705,9 @@ static void corners_draw(const struct frame *f, struct rect clip,
         int32_t by = y - inside.y0;
         if (data && bx >= 0 && by >= 0 && bx < s->width && by < s->height) {
           memcpy(&pixel, data + (size_t)by * stride + (size_t)bx * 4, 4);
+          if (0 != dim) {
+            pixel = fade(pixel, dim);
+          }
         }
         row[x] = mix(row[x], color, pixel, co, ci);
       }
@@ -1675,29 +1723,86 @@ static void corners_draw(const struct frame *f, struct rect clip,
 static void rounded_draw(const struct frame *f, struct rect clip,
                          const struct surface *s, struct rect outer,
                          int32_t thickness, uint32_t color,
-                         const struct corner *c) {
+                         const struct corner *c, int32_t dim) {
   int32_t r = c->radius;
   if (0 == r || 2 * r > outer.x1 - outer.x0 || 2 * r > outer.y1 - outer.y0) {
-    frame_draw(f, clip, s, outer, thickness, color);
+    frame_draw(f, clip, s, outer, thickness, color, dim);
     return;
   }
   struct rect top = {outer.x0 + r, outer.y0, outer.x1 - r, outer.y0 + r};
   struct rect middle = {outer.x0, outer.y0 + r, outer.x1, outer.y1 - r};
   struct rect bottom = {outer.x0 + r, outer.y1 - r, outer.x1 - r, outer.y1};
-  frame_draw(f, rect_intersect(clip, top), s, outer, thickness, color);
-  frame_draw(f, rect_intersect(clip, middle), s, outer, thickness, color);
-  frame_draw(f, rect_intersect(clip, bottom), s, outer, thickness, color);
-  corners_draw(f, clip, s, outer, c, color);
+  frame_draw(f, rect_intersect(clip, top), s, outer, thickness, color, dim);
+  frame_draw(f, rect_intersect(clip, middle), s, outer, thickness, color, dim);
+  frame_draw(f, rect_intersect(clip, bottom), s, outer, thickness, color, dim);
+  corners_draw(f, clip, s, outer, c, color, dim);
+}
+
+// Darkens what is drawn around each of `outers`. Where shadows overlap the
+// strongest counts, so two tiles do not darken the gap between them twice.
+static void shadows_draw(const struct frame *f, struct rect clip,
+                         const struct rect *outers, int count, int32_t radius) {
+  int32_t size = theme.window_shadow;
+  if (0 == size) {
+    return;
+  }
+  struct rect area = {0, 0, 0, 0};
+  for (int i = 0; i < count; i++) {
+    struct rect o = outers[i];
+    area = rect_union(area, (struct rect){o.x0 - size, o.y0 - size, o.x1 + size,
+                                          o.y1 + 2 * size});
+  }
+  area = rect_intersect(area, clip);
+  float strength = (float)theme.window_shadow_opacity / 100.0f;
+  for (int32_t y = area.y0; y < area.y1; y++) {
+    uint32_t *row = f->pixels + (size_t)y * (size_t)f->stride;
+    for (int32_t x = area.x0; x < area.x1; x++) {
+      // Inside a window away from its rounded corners the window covers
+      // the shadow.
+      bool covered = false;
+      float t = 0.0f;
+      for (int i = 0; i < count; i++) {
+        struct rect o = outers[i];
+        if (x >= o.x0 && x < o.x1 && y >= o.y0 + radius && y < o.y1 - radius) {
+          covered = true;
+          break;
+        }
+        float here =
+            shadow_alpha(o.x0, o.y0, o.x1, o.y1, radius, size, strength, x, y);
+        if (here > t) {
+          t = here;
+        }
+      }
+      if (covered) {
+        continue;
+      }
+      if (0.0f == t) {
+        continue;
+      }
+      uint32_t keep = (uint32_t)(256.0f - 256.0f * t);
+      uint32_t p = row[x];
+      uint32_t r = ((p >> 16) & 0xff) * keep >> 8;
+      uint32_t g = ((p >> 8) & 0xff) * keep >> 8;
+      uint32_t b = (p & 0xff) * keep >> 8;
+      row[x] = 0xff000000u | r << 16 | g << 8 | b;
+    }
+  }
 }
 
 static void window_draw(const struct frame *f, struct rect clip,
                         const struct surface *s) {
   uint32_t color = theme.window_border_normal;
+  int32_t dim = theme.window_dim;
   if (s == focus) {
     color = theme.window_border_focus;
+    dim = 0;
   }
   struct rect outer = rect_at(s->x, s->y, s->frame_width, s->frame_height);
-  rounded_draw(f, clip, s, outer, border, color, &window_corner);
+  rounded_draw(f, clip, s, outer, border, color, &window_corner, dim);
+}
+
+static struct rect window_outer(const struct surface *s) {
+  return rect_at(s->x, s->y, s->frame_width, s->frame_height);
 }
 
 // The background's buffer can be smaller than the screen until it answers
@@ -1729,10 +1834,37 @@ static void composite(void) {
   }
   if (background) {
     if (background->shm) {
-      blit(&f, clip, background);
+      blit(&f, clip, background, 0);
     }
   }
+  // The tiles' shadows fall only on the background, so they all go down
+  // before any tile.
+  int tiles = 0;
   struct surface *s;
+  wl_list_for_each(s, &surfaces, link) {
+    if (!window_shown(s)) {
+      continue;
+    }
+    if (s->floating) {
+      continue;
+    }
+    tiles++;
+  }
+  if (tiles > 0) {
+    struct rect outers[tiles];
+    int i = 0;
+    wl_list_for_each(s, &surfaces, link) {
+      if (!window_shown(s)) {
+        continue;
+      }
+      if (s->floating) {
+        continue;
+      }
+      outers[i] = window_outer(s);
+      i++;
+    }
+    shadows_draw(&f, clip, outers, tiles, theme.window_radius);
+  }
   wl_list_for_each(s, &surfaces, link) {
     if (!window_shown(s)) {
       continue;
@@ -1747,11 +1879,13 @@ static void composite(void) {
     if (!window_shown(s)) {
       continue;
     }
+    struct rect outer = window_outer(s);
+    shadows_draw(&f, clip, &outer, 1, theme.window_radius);
     window_draw(&f, clip, s);
   }
   if (bar) {
     if (bar->shm) {
-      rounded_draw(&f, clip, bar, bar_rect(), 0, 0, &bar_corner);
+      rounded_draw(&f, clip, bar, bar_rect(), 0, 0, &bar_corner, 0);
     }
   }
   if (pointer_in_frame) {
@@ -2612,6 +2746,7 @@ static void theme_read(void) {
 
 // wlcomp [program...]: each program is started as a client, with no arguments.
 int main(int argc, char **argv) {
+  linear_init();
   theme_read();
   wl_list_init(&surfaces);
   wl_list_init(&floating_windows);
