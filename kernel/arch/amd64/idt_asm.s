@@ -79,8 +79,9 @@ syscall_restore_and_sysret:
 	swapgs
 	pop rsp
 
-    sti
-
+	; No sti: sysret loads IF from r11. An NMI after an sti would iretq
+	; here with IF set and the sti shadow gone, letting an IRQ in on the
+	; user's GS and stack.
 	o64 sysret
 
 ; Enters userland through the frame at rdi, returning rsi. The return

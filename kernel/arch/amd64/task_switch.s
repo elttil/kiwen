@@ -55,5 +55,5 @@ jump_usermode:
 	mov rcx, rdi
 	mov r11, 0x202
 	swapgs
-	sti
+	; No sti: sysret loads IF from r11.
 	o64 sysret
