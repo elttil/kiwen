@@ -2082,8 +2082,8 @@ static void floating_clamp(void) {
 static int frame_tick(void *data) {
   (void)data;
   // Reaps the programs spawn() started that have exited since.
-  while (waitpid(-1, NULL, WNOHANG) > 0) {
-  }
+  for (; waitpid(-1, NULL, WNOHANG) > 0;)
+    ;
 
   struct output_events events;
   if (!output_poll(&events)) {

@@ -196,10 +196,10 @@ bool output_poll(struct output_events *out) {
   out->pointer_tail_is_motion = false;
   // WM_EVENT_PRESENTED is the one event a display driver sends.
   struct wm_event presented;
-  while (stream_next(&ctl, &presented, sizeof(presented))) {
+  for (; stream_next(&ctl, &presented, sizeof(presented));) {
     presented_seq = presented.a;
   }
-  while (out->num_keys < OUTPUT_MAX_KEYS) {
+  for (; out->num_keys < OUTPUT_MAX_KEYS;) {
     struct input_key key;
     if (!stream_next(&keyboard, &key, sizeof(key))) {
       break;
@@ -212,7 +212,7 @@ bool output_poll(struct output_events *out) {
     out->keys[out->num_keys].pressed = INPUT_KEY_PRESSED == key.value;
     out->num_keys++;
   }
-  while (out->num_pointer < OUTPUT_MAX_POINTER) {
+  for (; out->num_pointer < OUTPUT_MAX_POINTER;) {
     struct input_mouse moved;
     if (!stream_next(&mouse, &moved, sizeof(moved))) {
       break;

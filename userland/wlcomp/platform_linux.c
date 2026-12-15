@@ -153,8 +153,8 @@ bool output_poll(struct output_events *out) {
       }
     }
   }
-  while (out->num_keys < OUTPUT_MAX_KEYS &&
-         out->num_pointer < OUTPUT_MAX_POINTER && XPending(x)) {
+  for (; out->num_keys < OUTPUT_MAX_KEYS &&
+         out->num_pointer < OUTPUT_MAX_POINTER && XPending(x);) {
     XEvent event;
     XNextEvent(x, &event);
     switch (event.type) {
@@ -236,8 +236,8 @@ void output_warp_pointer(int32_t px, int32_t py) {
   // back.
   XSync(x, False);
   XEvent ignored;
-  while (XCheckTypedWindowEvent(x, window, MotionNotify, &ignored)) {
-  }
+  for (; XCheckTypedWindowEvent(x, window, MotionNotify, &ignored);)
+    ;
 }
 
 bool output_draws_pointer(void) {
