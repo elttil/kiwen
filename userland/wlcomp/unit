@@ -1,4 +1,5 @@
 exec     = /bin/wlcomp /bin/terminal
+provides = wayland as /ipc/wayland
 requires = display as /ipc/display
 requires = keyboard as /ipc/keyboard ro
 requires = mouse as /ipc/mouse ro

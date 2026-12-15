@@ -9,12 +9,13 @@ LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/ -L$(WAYLAND)/lib
 LDLIBS=-lwayland-server -lffi -lm
 
 OBJ=wlcomp.o platform_salsola.o keymap.o xdg-shell-protocol.o \
-	viewporter-protocol.o
+	viewporter-protocol.o kiwen-background-protocol.o
 
 wlcomp: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS) $(LDLIBS)
 
-wlcomp.o: xdg-shell-server-protocol.h viewporter-server-protocol.h
+wlcomp.o: xdg-shell-server-protocol.h viewporter-server-protocol.h \
+	kiwen-background-server-protocol.h
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -31,6 +32,12 @@ viewporter-server-protocol.h: protocol/viewporter.xml
 viewporter-protocol.c: protocol/viewporter.xml
 	$(SCANNER) private-code $< $@
 
+kiwen-background-server-protocol.h: protocol/kiwen-background.xml
+	$(SCANNER) server-header $< $@
+
+kiwen-background-protocol.c: protocol/kiwen-background.xml
+	$(SCANNER) private-code $< $@
+
 install: wlcomp
 	mkdir -p $(INSTALL_DIR)
 	cp wlcomp $(INSTALL_DIR)/
@@ -39,4 +46,5 @@ install: wlcomp
 
 clean:
 	rm -f wlcomp $(OBJ) xdg-shell-server-protocol.h xdg-shell-protocol.c \
-		viewporter-server-protocol.h viewporter-protocol.c
+		viewporter-server-protocol.h viewporter-protocol.c \
+		kiwen-background-server-protocol.h kiwen-background-protocol.c

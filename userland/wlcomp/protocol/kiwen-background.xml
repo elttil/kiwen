@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="kiwen_background">
+  <copyright>
+    SPDX-License-Identifier: 0BSD
+    Copyright (C) 2026 Anton Kling &lt;anton@kling.gg&gt;
+  </copyright>
+
+  <interface name="kiwen_background" version="1">
+    <description summary="the surface drawn under every window">
+      One surface at a time is the background. It covers the whole output,
+      below every window, and never has the keyboard or the pointer. Where
+      it has no pixels the compositor shows a plain colour.
+    </description>
+
+    <enum name="error">
+      <entry name="role" value="0"
+             summary="the wl_surface already has another role"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="unbind; the background stays">
+        The background surface, if any, is not affected.
+      </description>
+    </request>
+
+    <request name="get_background_surface">
+      <description summary="make a surface the background">
+        Gives the surface the background role. The surface that had it
+        before is sent kiwen_background_surface.closed and is no longer
+        drawn. The new one is sent a configure.
+      </description>
+      <arg name="id" type="new_id" interface="kiwen_background_surface"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <request name="clear">
+      <description summary="go back to the plain colour">
+        The background surface, if any, is sent closed and is no longer
+        drawn.
+      </description>
+    </request>
+  </interface>
+
+  <interface name="kiwen_background_surface" version="1">
+    <description summary="the background role of a wl_surface"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop being the background"/>
+    </request>
+
+    <event name="configure">
+      <description summary="the size to draw">
+        The output's size. Sent when the role is given and whenever the
+        output changes size. The client answers with a buffer of this size.
+        The buffer's top left is the output's top left.
+      </description>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="closed">
+      <description summary="another surface took over">
+        The surface is no longer drawn. The client should destroy this
+        object.
+      </description>
+    </event>
+  </interface>
+</protocol>

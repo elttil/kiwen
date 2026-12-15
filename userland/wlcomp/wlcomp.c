@@ -12,6 +12,7 @@
 #include <wayland-server.h>
 
 #include "keymap.h"
+#include "kiwen-background-server-protocol.h"
 #include "platform.h"
 #include "viewporter-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
@@ -31,6 +32,7 @@
 // wl_output.scale and wl_output.done need version 2.
 #define WL_OUTPUT_VERSION 2
 #define WP_VIEWPORTER_VERSION 1
+#define KIWEN_BACKGROUND_VERSION 1
 
 // What a client does with a key that stays down: this many repeats a second,
 // starting after this many milliseconds.
@@ -111,6 +113,10 @@ struct surface {
   // NULL once the wl_surface was destroyed ahead of it.
   struct wl_resource *viewport;
 
+  // Its kiwen_background_surface, or NULL. The role object's user data is
+  // this surface, or NULL once the surface lost the role or was destroyed.
+  struct wl_resource *background_role;
+
   // The committed buffer, read by composite() until a commit replaces it.
   // NULL while none is committed.
   struct wl_shm_buffer *shm;
@@ -130,6 +136,8 @@ static struct wl_list surfaces;
 // The floating windows, topmost first. All of them are drawn above the tiles.
 static struct wl_list floating_windows;
 static struct surface *focus; // the window that has the keyboard, or NULL
+// The surface drawn under every window, or NULL for BACKGROUND.
+static struct surface *background;
 static struct wl_event_source *frame_timer;
 // The part of the screen composite() has to draw again.
 static struct rect damage;
@@ -500,6 +508,12 @@ static void surface_resource_destroy(struct wl_resource *resource) {
   if (s->viewport) {
     wl_resource_set_user_data(s->viewport, NULL);
   }
+  if (s->background_role) {
+    wl_resource_set_user_data(s->background_role, NULL);
+  }
+  if (background == s) {
+    background = NULL;
+  }
   wl_list_remove(&s->link);
   surface_unmap(s);
   free(s);
@@ -586,6 +600,17 @@ static struct rect surface_inside(const struct surface *s) {
                  s->frame_height - 2 * BORDER);
 }
 
+// Where the pixels of `s` go: the whole screen for the background, inside
+// the border for a window.
+static struct rect surface_area(const struct surface *s) {
+  if (background == s) {
+    int32_t width, height;
+    output_size(&width, &height);
+    return rect_at(0, 0, width, height);
+  }
+  return surface_inside(s);
+}
+
 static void surface_commit(struct wl_client *client,
                            struct wl_resource *resource) {
   (void)client;
@@ -611,7 +636,7 @@ static void surface_commit(struct wl_client *client,
   }
   // Cut to the window in buffer coordinates, so moving it onto the screen
   // cannot overflow.
-  struct rect inside = surface_inside(s);
+  struct rect inside = surface_area(s);
   changed = rect_intersect(
       changed, rect_at(0, 0, inside.x1 - inside.x0, inside.y1 - inside.y0));
   if (!rect_empty(changed)) {
@@ -943,6 +968,11 @@ static void wm_base_get_xdg_surface(struct wl_client *client,
   if (s->xdg_surface) {
     wl_resource_post_error(resource, XDG_WM_BASE_ERROR_ROLE,
                            "the wl_surface already has an xdg_surface");
+    return;
+  }
+  if (s->background_role) {
+    wl_resource_post_error(resource, XDG_WM_BASE_ERROR_ROLE,
+                           "the wl_surface is the background");
     return;
   }
   s->xdg_surface = wl_resource_create(client, &xdg_surface_interface,
@@ -1285,6 +1315,112 @@ static void viewporter_bind(struct wl_client *client, void *data,
   wl_resource_set_implementation(resource, &viewporter_impl, NULL, NULL);
 }
 
+// Tells the background the output's size, which its buffer should have.
+static void background_send_configure(void) {
+  int32_t width, height;
+  output_size(&width, &height);
+  kiwen_background_surface_send_configure(background->background_role, width,
+                                          height);
+}
+
+// The background stops being drawn and its client is told so. Its role
+// object stays until the client destroys it.
+static void background_drop(void) {
+  struct surface *s = background;
+  kiwen_background_surface_send_closed(s->background_role);
+  wl_resource_set_user_data(s->background_role, NULL);
+  s->background_role = NULL;
+  background = NULL;
+  damage_screen();
+}
+
+// Only the background's role object has a surface as its user data.
+static void background_role_resource_destroy(struct wl_resource *resource) {
+  struct surface *s = wl_resource_get_user_data(resource);
+  if (!s) {
+    return;
+  }
+  assert(background == s);
+  s->background_role = NULL;
+  background = NULL;
+  damage_screen();
+}
+
+static void background_role_destroy(struct wl_client *client,
+                                    struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static const struct kiwen_background_surface_interface background_role_impl = {
+    .destroy = background_role_destroy,
+};
+
+static void background_destroy(struct wl_client *client,
+                               struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+static void background_get_surface(struct wl_client *client,
+                                   struct wl_resource *resource, uint32_t id,
+                                   struct wl_resource *surface) {
+  struct surface *s = wl_resource_get_user_data(surface);
+  if (s->xdg_surface) {
+    wl_resource_post_error(resource, KIWEN_BACKGROUND_ERROR_ROLE,
+                           "the wl_surface has an xdg_surface");
+    return;
+  }
+  if (s->background_role) {
+    wl_resource_post_error(resource, KIWEN_BACKGROUND_ERROR_ROLE,
+                           "the wl_surface is already the background");
+    return;
+  }
+  struct wl_resource *role =
+      wl_resource_create(client, &kiwen_background_surface_interface,
+                         wl_resource_get_version(resource), id);
+  if (!role) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(role, &background_role_impl, s,
+                                 background_role_resource_destroy);
+  if (background) {
+    background_drop();
+  }
+  s->background_role = role;
+  background = s;
+  background_send_configure();
+  damage_screen();
+}
+
+static void background_clear(struct wl_client *client,
+                             struct wl_resource *resource) {
+  (void)client;
+  (void)resource;
+  if (background) {
+    background_drop();
+  }
+}
+
+static const struct kiwen_background_interface background_impl = {
+    .destroy = background_destroy,
+    .get_background_surface = background_get_surface,
+    .clear = background_clear,
+};
+
+static void background_bind(struct wl_client *client, void *data,
+                            uint32_t version, uint32_t id) {
+  (void)data;
+  struct wl_resource *resource =
+      wl_resource_create(client, &kiwen_background_interface, (int)version, id);
+  if (!resource) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(resource, &background_impl, NULL, NULL);
+}
+
 // The three below draw only inside `clip`, which lies inside the frame.
 
 // A rectangle of one color.
@@ -1302,10 +1438,10 @@ static void fill(const struct frame *f, struct rect clip, int32_t x, int32_t y,
   }
 }
 
-// The window's pixels inside its border, cut off where its frame ends.
+// The surface's pixels in its area, cut off where the area ends.
 static void blit(const struct frame *f, struct rect clip,
                  const struct surface *s) {
-  struct rect inside = surface_inside(s);
+  struct rect inside = surface_area(s);
   struct rect r =
       rect_intersect(rect_intersect(inside, rect_at(inside.x0, inside.y0,
                                                     s->width, s->height)),
@@ -1393,6 +1529,21 @@ static void window_draw(const struct frame *f, struct rect clip,
   }
 }
 
+// The background's buffer can be smaller than the screen until it answers
+// the configure of a resize.
+static bool background_covers(int32_t width, int32_t height) {
+  if (!background) {
+    return false;
+  }
+  if (!background->shm) {
+    return false;
+  }
+  if (background->width < width) {
+    return false;
+  }
+  return background->height >= height;
+}
+
 static void composite(void) {
   struct frame f;
   output_begin(&f);
@@ -1402,7 +1553,14 @@ static void composite(void) {
       rect_intersect(rect_union(damage, damage_previous), screen);
   damage_previous = damage;
   memset(&damage, 0, sizeof(damage));
-  fill(&f, clip, 0, 0, f.width, f.height, BACKGROUND);
+  if (!background_covers(f.width, f.height)) {
+    fill(&f, clip, 0, 0, f.width, f.height, BACKGROUND);
+  }
+  if (background) {
+    if (background->shm) {
+      blit(&f, clip, background);
+    }
+  }
   struct surface *s;
   wl_list_for_each(s, &surfaces, link) {
     if (!s->configured) {
@@ -1941,6 +2099,9 @@ static int frame_tick(void *data) {
       output_send_mode(output);
       wl_output_send_done(output);
     }
+    if (background) {
+      background_send_configure();
+    }
   }
 
   // Keeps in `events` only the keys that go on to the focused client.
@@ -2064,6 +2225,11 @@ int main(int argc, char **argv) {
   if (!wl_global_create(display, &wp_viewporter_interface,
                         WP_VIEWPORTER_VERSION, NULL, viewporter_bind)) {
     LOG("no wp_viewporter global: %s (errno %d)\n", strerror(errno), errno);
+    return 1;
+  }
+  if (!wl_global_create(display, &kiwen_background_interface,
+                        KIWEN_BACKGROUND_VERSION, NULL, background_bind)) {
+    LOG("no kiwen_background global: %s (errno %d)\n", strerror(errno), errno);
     return 1;
   }
   keymap_size = (uint32_t)strlen(keymap_xkb) + 1;

@@ -10,13 +10,15 @@ CFLAGS=-O2 -g -Wall -Wextra -I$(OUT) -I$(WAYLAND)/include $(shell pkg-config --c
 LDLIBS=$(WAYLAND)/lib/libwayland-server.a $(shell pkg-config --libs x11 libffi) -lm -lpthread
 
 OBJ=$(OUT)/wlcomp.o $(OUT)/platform_linux.o $(OUT)/keymap.o \
-	$(OUT)/xdg-shell-protocol.o $(OUT)/viewporter-protocol.o
+	$(OUT)/xdg-shell-protocol.o $(OUT)/viewporter-protocol.o \
+	$(OUT)/kiwen-background-protocol.o
 
 $(OUT)/wlcomp: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(LDLIBS)
 
 $(OUT)/%.o: %.c $(OUT)/xdg-shell-server-protocol.h \
-		$(OUT)/viewporter-server-protocol.h
+		$(OUT)/viewporter-server-protocol.h \
+		$(OUT)/kiwen-background-server-protocol.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OUT)/xdg-shell-protocol.o: $(OUT)/xdg-shell-protocol.c
@@ -38,6 +40,17 @@ $(OUT)/viewporter-server-protocol.h: protocol/viewporter.xml
 	$(SCANNER) server-header $< $@
 
 $(OUT)/viewporter-protocol.c: protocol/viewporter.xml
+	mkdir -p $(OUT)
+	$(SCANNER) private-code $< $@
+
+$(OUT)/kiwen-background-protocol.o: $(OUT)/kiwen-background-protocol.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/kiwen-background-server-protocol.h: protocol/kiwen-background.xml
+	mkdir -p $(OUT)
+	$(SCANNER) server-header $< $@
+
+$(OUT)/kiwen-background-protocol.c: protocol/kiwen-background.xml
 	mkdir -p $(OUT)
 	$(SCANNER) private-code $< $@
 

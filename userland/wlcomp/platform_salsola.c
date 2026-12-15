@@ -17,6 +17,9 @@
 
 // Where wl_display_connect() looks when WAYLAND_DISPLAY is unset.
 #define WAYLAND_PATH "/wayland"
+// What the unit provides as "wayland": the door that services which require
+// it connect through.
+#define WAYLAND_SERVICE_PATH "/ipc/wayland"
 
 // A file of fixed-size events. One read is kept waiting on it, which its
 // server answers once it has events.
@@ -321,7 +324,21 @@ bool platform_listen(struct wl_display *display) {
     sa_close(writer);
     return false;
   }
-  LOG("listening at %s\n", WAYLAND_PATH);
+  int service;
+  if (!take_mount(WAYLAND_SERVICE_PATH, &service)) {
+    return false;
+  }
+  if (!keep_private(service)) {
+    sa_close(service);
+    return false;
+  }
+  if (-1 == wl_display_add_socket_fd(display, service)) {
+    LOG("wl_display_add_socket_fd() failed: %s (errno %d)\n", strerror(errno),
+        errno);
+    sa_close(service);
+    return false;
+  }
+  LOG("listening at %s and %s\n", WAYLAND_PATH, WAYLAND_SERVICE_PATH);
   return true;
 }
 
