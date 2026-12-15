@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
-#include <alloc.h>
 #include <dma.h>
 #include <mmu.h>
 #include <pci.h>
@@ -17,7 +16,6 @@ void dma_close(struct object *obj) {
     }
   }
   mmu_dma_free(obj->as.dma.physical, obj->as.dma.size);
-  alloc_release(obj->as.dma.allocator);
   if (device) {
     object_release(device);
   }
@@ -34,8 +32,7 @@ WARN_UNUSED err_t dma_mmap(struct object *obj, void *addr, size_t length,
   (void)offset;
 
   void *r;
-  TRY(mmu_setup_user_random_region(addr, obj->as.dma.size, false, 0,
-                                   obj->as.dma.allocator, &r));
+  TRY(mmu_setup_user_random_region(addr, obj->as.dma.size, false, 0, NULL, &r));
   r = mmu_map_frames_to_region(
       obj->as.dma.physical, obj->as.dma.size, r,
       mmu_prot_flags(prot) | MMU_FLAG_USER | MMU_FLAG_SHARED, payer);
@@ -66,7 +63,5 @@ struct object *dma_alloc(size_t size, struct object *alloc) {
   }
   obj->as.dma.physical = physical;
   obj->as.dma.size = owned;
-  alloc_hold(alloc);
-  obj->as.dma.allocator = alloc;
   return obj;
 }

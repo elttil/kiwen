@@ -103,8 +103,8 @@ WARN_UNUSED err_t shm_mmap(struct object *obj, void *addr, size_t length,
   if (flags & MAP_FIXED) {
     TRY(mmu_setup_user_fixed_region(addr, count * PAGE_SIZE, false, 0, NULL));
   } else {
-    TRY(mmu_setup_user_random_region(addr, count * PAGE_SIZE, false, 0,
-                                     obj->as.shm.allocator, &r));
+    TRY(mmu_setup_user_random_region(addr, count * PAGE_SIZE, false, 0, NULL,
+                                     &r));
   }
   lock_acquire(&obj->as.shm.lock);
   err_t e;

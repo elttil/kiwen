@@ -105,10 +105,6 @@ struct object {
     struct {
       paddr_t physical;
       size_t size;
-      // The allocator these frames are charged against, with a reference
-      // held so it can still be credited when the buffer goes - including
-      // after the task that asked for it is gone.
-      struct object *allocator;
       struct object *device;
       u64 device_address; // where `device` reaches it
     } dma;
