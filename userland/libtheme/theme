@@ -1,47 +1,70 @@
+# Harbour: warm browns and a rose accent from a harbour at dusk.
+# Wallpaper: final_themes/harbour/wallpaper.jpg, made from
+# wp/1731684867246-0.jpg, scaled to 2000 px wide, cropped to 1920x1080 at
+# +40+40, magick -kuwahara 1.
 # Installed as /share/theme. A key left out takes the value of the key it
 # falls back to in userland/libtheme/theme.c. Colours are #rrggbb, lengths
 # are pixels.
 
-color.bg      = #0b0b0b
-color.surface = #141414
-color.overlay = #2c2c2c
-color.fg      = #d0d0d0
-color.dim     = #6e6e6e
-color.accent  = #cfcfcf
+color.bg      = #1b1715
+color.surface = #241f1c
+color.overlay = #433830
+color.fg      = #e6d8cf
+color.dim     = #927561
+color.accent  = #d99479
 
 font      = OpenMono-Regular.ttf
-font.size = 15
+font.size = 16
 
-desktop = #1a1a1a
+desktop = #1b1715
 
-window.gap.inner     = 10
-window.gap.outer     = 14
-window.border        = 1
-window.radius        = 10
-window.border.focus  = #8a8a8a
-window.border.normal = #2c2c2c
+window.gap.inner      = 12
+window.gap.outer      = 12
+window.border         = 2
+window.radius         = 12
+window.shadow         = 10
+window.shadow.opacity = 50
+window.dim            = 18
+window.border.focus   = #c98a72
+window.border.normal  = #3d332c
 
-bar.padding.x   = 7
-bar.padding.y   = 2
+bar.margin      = 12
+bar.radius      = 12
+bar.font.size   = 14
+bar.padding.x   = 8
+bar.padding.y   = 5
 bar.spacing     = 4
-bar.pill.radius = 10
-bar.bg          = #0b0b0b
+bar.pill.radius = 8
+bar.border      = 0
+bar.bg          = #1b1715
+bar.fg          = #b39a8a
+bar.empty.fg    = #a08979
+bar.time.fg     = #e6d8cf
+bar.current.bg  = #d99479
+bar.current.fg  = #1b1715
+bar.occupied.bg = #433830
+bar.occupied.fg = #e6d8cf
 
-terminal.padding  = 10
-terminal.bg       = #050505
-terminal.color0   = #1c1c1c
-terminal.color1   = #b46a6a
-terminal.color2   = #8f9f72
-terminal.color3   = #c4a874
-terminal.color4   = #7890ab
-terminal.color5   = #9c82a6
-terminal.color6   = #7ca6a6
-terminal.color7   = #c8c8c8
-terminal.color8   = #4c4c4c
-terminal.color9   = #d07c7c
-terminal.color10  = #a8b886
-terminal.color11  = #d8bd88
-terminal.color12  = #8fa8c4
-terminal.color13  = #b79ac0
-terminal.color14  = #94c0c0
-terminal.color15  = #ededed
+terminal.padding  = 20
+terminal.line.gap = 4
+terminal.bg       = #1b1715
+terminal.fg       = #e6d8cf
+terminal.cursor   = #d99479
+terminal.color0   = #6e5e54
+terminal.color1   = #cf5f5a
+terminal.color2   = #9fb07e
+terminal.color3   = #d8b06a
+terminal.color4   = #8fa3b8
+terminal.color5   = #b48aa0
+terminal.color6   = #8ab0a8
+terminal.color7   = #e6d8cf
+terminal.color8   = #968072
+terminal.color9   = #e0706a
+terminal.color10  = #b8bc8c
+terminal.color11  = #e6c384
+terminal.color12  = #a8bacd
+terminal.color13  = #c9a0b5
+terminal.color14  = #a0c4bc
+terminal.color15  = #f3e9e2
+
+ui.control.hot = #52453b
