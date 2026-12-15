@@ -80,6 +80,10 @@ complete_return:
   return 1;
 }
 
+static int is_newline(int c) {
+  return '\n' == c;
+}
+
 void skip_whitespace_and_comment(struct sv *s) {
   struct sv start;
   do {
@@ -88,7 +92,8 @@ void skip_whitespace_and_comment(struct sv *s) {
     if (!sv_partial_eq(*s, C_TO_SV("#"))) {
       return;
     }
-    (void)sv_split_delim(*s, s, '\n');
+    // The newline stays: it ends the command the comment trails.
+    (void)sv_split_function(*s, s, is_newline);
   } while (start.length != s->length);
 }
 
