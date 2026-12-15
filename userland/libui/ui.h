@@ -228,6 +228,10 @@ bool ui_take_key(struct ui_ctx *ui, struct ui_event *out);
 // Blends by the colour's alpha byte.
 void ui_fill(struct ui_ctx *ui, int x, int y, int w, int h, ui_color c);
 void ui_frame(struct ui_ctx *ui, int x, int y, int w, int h, ui_color c);
+// A rectangle with its corners rounded by `radius`, at most half its width
+// and height.
+void ui_fill_round(struct ui_ctx *ui, int x, int y, int w, int h, int radius,
+                   ui_color c);
 void ui_bevel(struct ui_ctx *ui, int x, int y, int w, int h, ui_color fill,
               ui_color light, ui_color dark);
 void ui_text(struct ui_ctx *ui, int x, int y, const char *s, ui_color c);
@@ -307,5 +311,8 @@ struct ui_style {
 };
 
 extern struct ui_style ui_style;
+
+struct theme;
+void ui_style_from_theme(const struct theme *t);
 
 #endif // UI_H

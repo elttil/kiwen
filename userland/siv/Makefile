@@ -9,7 +9,7 @@ CFLAGS+=-I../../sysroot/usr/include/ -I$(WAYLAND)/include -I.
 LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/ -L$(WAYLAND)/lib
 LDLIBS=-lwayland-client -lffi -lm
 
-OBJ=siv.o image_decoder.o gfx_client.o xdg-shell-protocol.o ui.o \
+OBJ=siv.o image_decoder.o gfx_client.o xdg-shell-protocol.o ui.o theme.o \
 	ui_window_args.o ui_font_atlas.o ui_font_fontd.o backend_gfx.o
 
 siv: $(OBJ)
@@ -31,6 +31,9 @@ xdg-shell-protocol.c: $(XDG_SHELL)
 	$(SCANNER) private-code $< $@
 
 ui.o: ../libui/ui.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+theme.o: ../libtheme/theme.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 ui_window_args.o: ../libui/ui_window_args.c

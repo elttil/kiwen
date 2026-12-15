@@ -9,7 +9,7 @@ CFLAGS+=-I../../sysroot/usr/include/ -I$(WAYLAND)/include -I.
 LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/ -L$(WAYLAND)/lib
 LDLIBS=-lwayland-client -lffi -lm
 
-OBJ=bar.o ui.o ui_font_atlas.o ui_font_fontd.o kiwen-bar-protocol.o
+OBJ=bar.o ui.o ui_font_atlas.o ui_font_fontd.o kiwen-bar-protocol.o theme.o
 
 bar: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS) $(LDLIBS)
@@ -20,6 +20,9 @@ bar.o: kiwen-bar-client-protocol.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 ui.o: ../libui/ui.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+theme.o: ../libtheme/theme.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 ui_font_atlas.o: ../libui/ui_font_atlas.c

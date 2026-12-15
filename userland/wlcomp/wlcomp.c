@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include <assert.h>
 #include <errno.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -11,6 +12,7 @@
 #include <unistd.h>
 #include <wayland-server.h>
 
+#include "../libtheme/theme.h"
 #include "keymap.h"
 #include "kiwen-background-server-protocol.h"
 #include "kiwen-bar-server-protocol.h"
@@ -19,12 +21,6 @@
 #include "xdg-shell-server-protocol.h"
 
 #define FRAME_MS 16
-#define BACKGROUND 0xff303840u
-// Every window has a frame this many pixels thick, inside its tile or
-// floating rectangle. The colors are dwm's.
-#define BORDER 1
-#define BORDER_NORMAL 0xff444444u
-#define BORDER_FOCUS 0xff005577u
 
 #define WL_COMPOSITOR_VERSION 4
 #define XDG_WM_BASE_VERSION 1
@@ -147,9 +143,24 @@ static struct wl_list surfaces;
 static struct wl_list floating_windows;
 static struct surface *focus;     // the window that has the keyboard, or NULL
 static int32_t workspace_current; // the workspace on the screen
-// The surface drawn under every window, or NULL for BACKGROUND.
+static struct theme theme;
+// Every window has a frame this many pixels thick, inside its tile or
+// floating rectangle.
+static int32_t border;
+
+// How much of each pixel in the top left corner square of a rounded
+// rectangle lies inside its outline (`outer`) and inside its border
+// (`inner`), 0 to 255. The other three corners are its mirror images.
+struct corner {
+  int32_t radius;
+  uint8_t *outer, *inner;
+};
+static struct corner window_corner, bar_corner;
+
+// The surface drawn under every window, or NULL for theme.desktop.
 static struct surface *background;
-// The surface across the top of the screen, `bar_height` pixels tall, or NULL.
+// The surface across the top of the screen, `bar_height` pixels tall and
+// theme.bar_margin from the edges, or NULL.
 static struct surface *bar;
 static int32_t bar_height;
 static struct wl_event_source *frame_timer;
@@ -368,8 +379,15 @@ static void pointer_send_frame(struct wl_resource *resource) {
 
 // The part of the screen inside the border of `s`, where its pixels go.
 static struct rect surface_inside(const struct surface *s) {
-  return rect_at(s->x + BORDER, s->y + BORDER, s->frame_width - 2 * BORDER,
-                 s->frame_height - 2 * BORDER);
+  return rect_at(s->x + border, s->y + border, s->frame_width - 2 * border,
+                 s->frame_height - 2 * border);
+}
+
+static struct rect bar_rect(void) {
+  int32_t width, height;
+  output_size(&width, &height);
+  int32_t margin = theme.bar_margin;
+  return rect_at(margin, margin, width - 2 * margin, bar_height);
 }
 
 // Where the pixels of `s` go: the whole screen for the background, the top
@@ -381,7 +399,7 @@ static struct rect surface_area(const struct surface *s) {
     return rect_at(0, 0, width, height);
   }
   if (bar == s) {
-    return rect_at(0, 0, width, bar_height);
+    return bar_rect();
   }
   return surface_inside(s);
 }
@@ -1557,18 +1575,129 @@ static void pointer_draw(const struct frame *f, struct rect clip) {
   }
 }
 
-static void window_draw(const struct frame *f, struct rect clip,
-                        const struct surface *s) {
-  uint32_t color = s == focus ? BORDER_FOCUS : BORDER_NORMAL;
-  int32_t right = s->x + s->frame_width - BORDER;
-  int32_t bottom = s->y + s->frame_height - BORDER;
-  fill(f, clip, s->x, s->y, s->frame_width, BORDER, color);
-  fill(f, clip, s->x, bottom, s->frame_width, BORDER, color);
-  fill(f, clip, s->x, s->y, BORDER, s->frame_height, color);
-  fill(f, clip, right, s->y, BORDER, s->frame_height, color);
+// The border strips `thickness` thick inside `outer`, and the pixels of `s`.
+static void frame_draw(const struct frame *f, struct rect clip,
+                       const struct surface *s, struct rect outer,
+                       int32_t thickness, uint32_t color) {
+  int32_t width = outer.x1 - outer.x0;
+  int32_t height = outer.y1 - outer.y0;
+  fill(f, clip, outer.x0, outer.y0, width, thickness, color);
+  fill(f, clip, outer.x0, outer.y1 - thickness, width, thickness, color);
+  fill(f, clip, outer.x0, outer.y0, thickness, height, color);
+  fill(f, clip, outer.x1 - thickness, outer.y0, thickness, height, color);
   if (s->shm) {
     blit(f, clip, s);
   }
+}
+
+static void corner_build(struct corner *c, int32_t radius, int32_t thickness) {
+  c->radius = radius;
+  if (0 == radius) {
+    return;
+  }
+  size_t size = (size_t)radius * (size_t)radius;
+  c->outer = malloc(size);
+  c->inner = malloc(size);
+  assert(c->outer);
+  assert(c->inner);
+  float inner_radius = (float)(radius - thickness);
+  for (int32_t j = 0; j < radius; j++) {
+    for (int32_t i = 0; i < radius; i++) {
+      float dx = (float)radius - ((float)i + 0.5f);
+      float dy = (float)radius - ((float)j + 0.5f);
+      float d = sqrtf(dx * dx + dy * dy);
+      float outer = fminf(fmaxf((float)radius - d + 0.5f, 0.0f), 1.0f);
+      float inner = 0.0f;
+      if (inner_radius > 0.0f) {
+        inner = fminf(fmaxf(inner_radius - d + 0.5f, 0.0f), 1.0f);
+      }
+      c->outer[j * radius + i] = (uint8_t)(outer * 255.0f + 0.5f);
+      c->inner[j * radius + i] = (uint8_t)(inner * 255.0f + 0.5f);
+    }
+  }
+}
+
+static uint32_t mix(uint32_t below, uint32_t border_color, uint32_t pixel,
+                    uint32_t outer, uint32_t inner) {
+  uint32_t out = 0xff000000u;
+  for (int shift = 0; shift < 24; shift += 8) {
+    uint32_t sum = ((below >> shift) & 0xff) * (255 - outer) +
+                   ((border_color >> shift) & 0xff) * (outer - inner) +
+                   ((pixel >> shift) & 0xff) * inner;
+    out |= ((sum + 127) / 255) << shift;
+  }
+  return out;
+}
+
+// The four corner squares of `outer`, blended over what is drawn below.
+static void corners_draw(const struct frame *f, struct rect clip,
+                         const struct surface *s, struct rect outer,
+                         const struct corner *c, uint32_t color) {
+  int32_t r = c->radius;
+  struct rect inside = surface_area(s);
+  const uint8_t *data = NULL;
+  size_t stride = 0;
+  if (s->shm) {
+    wl_shm_buffer_begin_access(s->shm);
+    data = wl_shm_buffer_get_data(s->shm);
+    stride = (size_t)wl_shm_buffer_get_stride(s->shm);
+  }
+  for (int k = 0; k < 4; k++) {
+    bool right = k & 1;
+    bool bottom = k & 2;
+    int32_t x0 = right ? outer.x1 - r : outer.x0;
+    int32_t y0 = bottom ? outer.y1 - r : outer.y0;
+    struct rect square = rect_intersect(rect_at(x0, y0, r, r), clip);
+    for (int32_t y = square.y0; y < square.y1; y++) {
+      int32_t j = bottom ? outer.y1 - 1 - y : y - outer.y0;
+      uint32_t *row = f->pixels + (size_t)y * (size_t)f->stride;
+      for (int32_t x = square.x0; x < square.x1; x++) {
+        int32_t i = right ? outer.x1 - 1 - x : x - outer.x0;
+        uint32_t co = c->outer[j * r + i];
+        uint32_t ci = c->inner[j * r + i];
+        uint32_t pixel = row[x];
+        int32_t bx = x - inside.x0;
+        int32_t by = y - inside.y0;
+        if (data && bx >= 0 && by >= 0 && bx < s->width && by < s->height) {
+          memcpy(&pixel, data + (size_t)by * stride + (size_t)bx * 4, 4);
+        }
+        row[x] = mix(row[x], color, pixel, co, ci);
+      }
+    }
+  }
+  if (s->shm) {
+    wl_shm_buffer_end_access(s->shm);
+  }
+}
+
+// `s` in `outer` with its corners rounded by `c`, or square where `outer` is
+// too small for them.
+static void rounded_draw(const struct frame *f, struct rect clip,
+                         const struct surface *s, struct rect outer,
+                         int32_t thickness, uint32_t color,
+                         const struct corner *c) {
+  int32_t r = c->radius;
+  if (0 == r || 2 * r > outer.x1 - outer.x0 || 2 * r > outer.y1 - outer.y0) {
+    frame_draw(f, clip, s, outer, thickness, color);
+    return;
+  }
+  struct rect top = {outer.x0 + r, outer.y0, outer.x1 - r, outer.y0 + r};
+  struct rect middle = {outer.x0, outer.y0 + r, outer.x1, outer.y1 - r};
+  struct rect bottom = {outer.x0 + r, outer.y1 - r, outer.x1 - r, outer.y1};
+  frame_draw(f, rect_intersect(clip, top), s, outer, thickness, color);
+  frame_draw(f, rect_intersect(clip, middle), s, outer, thickness, color);
+  frame_draw(f, rect_intersect(clip, bottom), s, outer, thickness, color);
+  corners_draw(f, clip, s, outer, c, color);
+}
+
+static void window_draw(const struct frame *f, struct rect clip,
+                        const struct surface *s) {
+  uint32_t color = theme.window_border_normal;
+  if (s == focus) {
+    color = theme.window_border_focus;
+  }
+  struct rect outer = rect_at(s->x, s->y, s->frame_width, s->frame_height);
+  rounded_draw(f, clip, s, outer, border, color, &window_corner);
 }
 
 // The background's buffer can be smaller than the screen until it answers
@@ -1596,7 +1725,7 @@ static void composite(void) {
   damage_previous = damage;
   memset(&damage, 0, sizeof(damage));
   if (!background_covers(f.width, f.height)) {
-    fill(&f, clip, 0, 0, f.width, f.height, BACKGROUND);
+    fill(&f, clip, 0, 0, f.width, f.height, theme.desktop);
   }
   if (background) {
     if (background->shm) {
@@ -1622,7 +1751,7 @@ static void composite(void) {
   }
   if (bar) {
     if (bar->shm) {
-      blit(&f, clip, bar);
+      rounded_draw(&f, clip, bar, bar_rect(), 0, 0, &bar_corner);
     }
   }
   if (pointer_in_frame) {
@@ -1767,7 +1896,8 @@ static void focus_to_workspace(int32_t workspace) {
 static void bar_send_configure(void) {
   int32_t width, height;
   output_size(&width, &height);
-  kiwen_bar_surface_send_configure(bar->bar_role, width, bar_height);
+  kiwen_bar_surface_send_configure(bar->bar_role, width - 2 * theme.bar_margin,
+                                   bar_height);
 }
 
 static void bar_send_workspaces(void) {
@@ -1991,7 +2121,8 @@ static bool surface_contains(const struct surface *s, int32_t x, int32_t y) {
 
 static struct surface *surface_at(int32_t x, int32_t y) {
   if (bar) {
-    if (y < bar_height) {
+    struct rect r = bar_rect();
+    if (x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1) {
       return bar;
     }
   }
@@ -2061,8 +2192,8 @@ static void surface_place(struct surface *s, int32_t x, int32_t y,
   s->frame_height = height;
   struct wl_array states;
   wl_array_init(&states);
-  xdg_toplevel_send_configure(s->toplevel, width - 2 * BORDER,
-                              height - 2 * BORDER, &states);
+  xdg_toplevel_send_configure(s->toplevel, width - 2 * border,
+                              height - 2 * border, &states);
   xdg_surface_send_configure(s->xdg_surface, wl_display_next_serial(display));
 }
 
@@ -2137,12 +2268,12 @@ static void grab_follow(void) {
   } else {
     // At least one pixel inside the border.
     width = pointer_x + grab_dx - x;
-    if (width < 2 * BORDER + 1) {
-      width = 2 * BORDER + 1;
+    if (width < 2 * border + 1) {
+      width = 2 * border + 1;
     }
     height = pointer_y + grab_dy - y;
-    if (height < 2 * BORDER + 1) {
-      height = 2 * BORDER + 1;
+    if (height < 2 * border + 1) {
+      height = 2 * border + 1;
     }
   }
   if (x == s->x && y == s->y && width == s->frame_width &&
@@ -2259,18 +2390,25 @@ static void arrange(void) {
   if (0 == n) {
     return;
   }
+  int32_t gap = theme.window_gap_inner;
+  int32_t outer = theme.window_gap_outer;
+  // The tiles start below the bar.
+  int32_t top = outer;
+  if (bar) {
+    top += bar_rect().y1;
+  }
+  int32_t left = outer;
+  int32_t right = width - outer;
+  int32_t bottom = height - outer;
   int32_t in_master = n < nmaster ? n : nmaster;
   // A column that holds no window gives its width to the other one.
-  int32_t master_width = width;
+  int32_t master_width = right - left;
+  int32_t stack_x = left;
   if (0 == nmaster) {
     master_width = 0;
   } else if (n > nmaster) {
-    master_width = width * mfact / 100;
-  }
-  // The tiles start below the bar.
-  int32_t top = 0;
-  if (bar) {
-    top = bar_height;
+    master_width = (right - left - gap) * mfact / 100;
+    stack_x = left + master_width + gap;
   }
   int32_t i = 0;
   int32_t master_y = top;
@@ -2283,14 +2421,17 @@ static void arrange(void) {
       continue;
     }
     if (i < nmaster) {
-      int32_t tile_height = (height - master_y) / (in_master - i);
-      surface_place(s, 0, master_y, master_width, tile_height);
-      master_y += tile_height;
+      int32_t left_in_column = in_master - i;
+      int32_t tile_height =
+          (bottom - master_y - gap * (left_in_column - 1)) / left_in_column;
+      surface_place(s, left, master_y, master_width, tile_height);
+      master_y += tile_height + gap;
     } else {
-      int32_t tile_height = (height - stack_y) / (n - i);
-      surface_place(s, master_width, stack_y, width - master_width,
-                    tile_height);
-      stack_y += tile_height;
+      int32_t left_in_column = n - i;
+      int32_t tile_height =
+          (bottom - stack_y - gap * (left_in_column - 1)) / left_in_column;
+      surface_place(s, stack_x, stack_y, right - stack_x, tile_height);
+      stack_y += tile_height + gap;
     }
     i++;
   }
@@ -2300,7 +2441,7 @@ static void arrange(void) {
 static void floating_clamp(void) {
   int32_t out_width, out_height;
   output_size(&out_width, &out_height);
-  if (out_width < 2 * BORDER + 1 || out_height < 2 * BORDER + 1) {
+  if (out_width < 2 * border + 1 || out_height < 2 * border + 1) {
     return;
   }
   struct surface *s;
@@ -2455,8 +2596,23 @@ static int frame_tick(void *data) {
   return 0;
 }
 
+static void theme_read(void) {
+  struct theme_msgs msgs;
+  theme_load(THEME_PATH, &theme, &msgs);
+  for (int i = 0; i < msgs.count; i++) {
+    LOG("theme: %s\n", msgs.line[i]);
+  }
+  if (msgs.dropped > 0) {
+    LOG("theme: %d more problems in %s\n", msgs.dropped, THEME_PATH);
+  }
+  border = theme.window_border;
+  corner_build(&window_corner, theme.window_radius, border);
+  corner_build(&bar_corner, theme.bar_radius, 0);
+}
+
 // wlcomp [program...]: each program is started as a client, with no arguments.
 int main(int argc, char **argv) {
+  theme_read();
   wl_list_init(&surfaces);
   wl_list_init(&floating_windows);
   wl_list_init(&outputs);

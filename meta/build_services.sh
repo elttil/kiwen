@@ -46,7 +46,9 @@ for d in $SERVICES; do
 done
 
 mkdir -p sysroot/share/fonts
-cp thirdparty/fonts/Iosevka-Regular.ttf thirdparty/fonts/LiberationMono-Regular.ttf sysroot/share/fonts/
+cp thirdparty/fonts/Iosevka-Regular.ttf thirdparty/fonts/LiberationMono-Regular.ttf \
+  thirdparty/fonts/OpenMono-Regular.ttf sysroot/share/fonts/
+cp userland/libtheme/theme sysroot/share/theme
 # The wallpaper unit shows it. It is not in the repository.
 if [ -f example_desktops/wallpaper.jpg ]; then
   cp example_desktops/wallpaper.jpg sysroot/share/

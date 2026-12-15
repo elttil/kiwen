@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include "../libimage/image_decoder.h"
+#include "../libtheme/theme.h"
 #include "../libui/ui_window.h"
 
 #include <dirent.h>
@@ -23,8 +24,6 @@
 // One line per request: file read, and submit to reply as seen by a frame.
 #define SIV_TIMING_LOG 1
 
-#define SIV_FACE "Iosevka-Regular.ttf"
-#define SIV_FONT_PX 14
 #define SIV_DEFAULT_W 800
 #define SIV_DEFAULT_H 600
 #define SIV_FPS 30
@@ -1037,9 +1036,19 @@ int main(int argc, char **argv) {
     return 1;
   }
   gfx_set_target_fps(&win.win, SIV_FPS);
+  struct theme theme;
+  struct theme_msgs msgs;
+  theme_load(THEME_PATH, &theme, &msgs);
+  for (int m = 0; m < msgs.count; m++) {
+    LOG("theme: %s\n", msgs.line[m]);
+  }
+  if (msgs.dropped > 0) {
+    LOG("theme: %d more problems in %s\n", msgs.dropped, THEME_PATH);
+  }
+  ui_style_from_theme(&theme);
   struct ui_font font;
-  if (ERROR_SUCCESS != (e = ui_font_open(&font, SIV_FACE, SIV_FONT_PX))) {
-    LOG("could not open %s at %dpx: %s (%d)\n", SIV_FACE, SIV_FONT_PX,
+  if (ERROR_SUCCESS != (e = ui_font_open(&font, theme.font, theme.font_size))) {
+    LOG("could not open %s at %dpx: %s (%d)\n", theme.font, theme.font_size,
         error_name(e), e);
     ui_window_close(&win);
     image_decoder_close(&decoder);

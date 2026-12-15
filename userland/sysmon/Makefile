@@ -9,7 +9,7 @@ CFLAGS+=-I../../sysroot/usr/include/ -I$(WAYLAND)/include -I.
 LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/ -L$(WAYLAND)/lib
 LDLIBS=-lwayland-client -lffi -lm
 
-OBJ=main.o panel.o model.o ui.o ui_font_atlas.o ui_font_fontd.o backend_gfx.o gfx_client.o xdg-shell-protocol.o
+OBJ=main.o panel.o model.o ui.o ui_font_atlas.o ui_font_fontd.o backend_gfx.o gfx_client.o xdg-shell-protocol.o theme.o
 
 sysmon: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS) $(LDLIBS)
@@ -18,6 +18,9 @@ sysmon: $(OBJ)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 ui.o: ../libui/ui.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+theme.o: ../libtheme/theme.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 ui_font_atlas.o: ../libui/ui_font_atlas.c

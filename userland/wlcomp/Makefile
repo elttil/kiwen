@@ -8,7 +8,7 @@ CFLAGS+=-I../../sysroot/usr/include/ -I$(WAYLAND)/include -I.
 LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/ -L$(WAYLAND)/lib
 LDLIBS=-lwayland-server -lffi -lm
 
-OBJ=wlcomp.o platform_salsola.o keymap.o xdg-shell-protocol.o \
+OBJ=wlcomp.o platform_salsola.o keymap.o theme.o xdg-shell-protocol.o \
 	viewporter-protocol.o kiwen-background-protocol.o kiwen-bar-protocol.o
 
 wlcomp: $(OBJ)
@@ -18,6 +18,9 @@ wlcomp.o: xdg-shell-server-protocol.h viewporter-server-protocol.h \
 	kiwen-background-server-protocol.h kiwen-bar-server-protocol.h
 
 %.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+theme.o: ../libtheme/theme.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 xdg-shell-server-protocol.h: protocol/xdg-shell.xml

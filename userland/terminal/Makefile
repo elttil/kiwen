@@ -10,7 +10,7 @@ LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/ -L$(WAYLAND)/lib
 LDLIBS=-lwayland-client -lffi -lm
 
 # Lives on the ext2 disk; wlcomp spawns it.
-OBJ=terminal.o fsserver.o gfx_client.o xdg-shell-protocol.o ui.o ui_font_atlas.o ui_font_fontd.o
+OBJ=terminal.o fsserver.o gfx_client.o xdg-shell-protocol.o ui.o ui_font_atlas.o ui_font_fontd.o theme.o
 
 terminal: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS) $(LDLIBS)
@@ -32,6 +32,9 @@ xdg-shell-protocol.c: $(XDG_SHELL)
 
 # libui, for fontd's shared glyphs.
 ui.o: ../libui/ui.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+theme.o: ../libtheme/theme.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 ui_font_atlas.o: ../libui/ui_font_atlas.c

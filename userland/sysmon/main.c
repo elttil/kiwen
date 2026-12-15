@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include "panel.h"
 
+#include "../libtheme/theme.h"
 #include "../libui/backend_gfx.h"
 
 #include <async_fs.h>
@@ -16,8 +17,6 @@
 
 #define LOG(fmt, ...) logmsg("sysmon", fmt, ##__VA_ARGS__)
 
-#define SYSMON_FACE "Iosevka-Regular.ttf"
-#define SYSMON_FONT_PX 15
 #define SAMPLE_MS 1000
 
 static struct sysmon_model model;
@@ -64,10 +63,21 @@ int main(void) {
   UNUSED(gfx_set_title(&win, "System monitor"));
   gfx_set_target_fps(&win, 20);
 
+  struct theme theme;
+  struct theme_msgs msgs;
+  theme_load(THEME_PATH, &theme, &msgs);
+  for (int i = 0; i < msgs.count; i++) {
+    LOG("theme: %s\n", msgs.line[i]);
+  }
+  if (msgs.dropped > 0) {
+    LOG("theme: %d more problems in %s\n", msgs.dropped, THEME_PATH);
+  }
+  ui_style_from_theme(&theme);
+
   struct ui_font font;
   if (ERROR_SUCCESS !=
-      (e = ui_font_open_fontd(&font, SYSMON_FACE, SYSMON_FONT_PX))) {
-    LOG("could not open %s at %dpx: %s (%d)\n", SYSMON_FACE, SYSMON_FONT_PX,
+      (e = ui_font_open_fontd(&font, theme.font, theme.font_size))) {
+    LOG("could not open %s at %dpx: %s (%d)\n", theme.font, theme.font_size,
         error_name(e), e);
     gfx_window_close(&win);
     return 1;

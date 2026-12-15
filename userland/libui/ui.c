@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include "ui.h"
 
+#include "../libtheme/theme.h"
+
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,6 +99,55 @@ void ui_frame(struct ui_ctx *ui, int x, int y, int w, int h, ui_color c) {
   ui_fill(ui, x, y + h - 1, w, 1, c);
   ui_fill(ui, x, y, 1, h, c);
   ui_fill(ui, x + w - 1, y, 1, h, c);
+}
+
+void ui_fill_round(struct ui_ctx *ui, int x, int y, int w, int h, int radius,
+                   ui_color c) {
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  if (radius > w / 2) {
+    radius = w / 2;
+  }
+  if (radius > h / 2) {
+    radius = h / 2;
+  }
+  if (radius <= 0) {
+    ui_fill(ui, x, y, w, h, c);
+    return;
+  }
+  ui_fill(ui, x + radius, y, w - 2 * radius, radius, c);
+  ui_fill(ui, x, y + radius, w, h - 2 * radius, c);
+  ui_fill(ui, x + radius, y + h - radius, w - 2 * radius, radius, c);
+  unsigned alpha = c >> 24;
+  for (int j = 0; j < radius; j++) {
+    for (int i = 0; i < radius; i++) {
+      float dx = (float)radius - ((float)i + 0.5f);
+      float dy = (float)radius - ((float)j + 0.5f);
+      float cover = (float)radius - sqrtf(dx * dx + dy * dy) + 0.5f;
+      cover = fminf(fmaxf(cover, 0.0f), 1.0f);
+      unsigned a = (unsigned)(cover * (float)alpha + 0.5f);
+      if (0 == a) {
+        continue;
+      }
+      ui_blend_pixel(ui, x + i, y + j, c, a);
+      ui_blend_pixel(ui, x + w - 1 - i, y + j, c, a);
+      ui_blend_pixel(ui, x + i, y + h - 1 - j, c, a);
+      ui_blend_pixel(ui, x + w - 1 - i, y + h - 1 - j, c, a);
+    }
+  }
+}
+
+void ui_style_from_theme(const struct theme *t) {
+  ui_style.window_bg = t->ui_window;
+  ui_style.text = t->ui_text;
+  ui_style.text_dim = t->ui_text_dim;
+  ui_style.control_bg = t->ui_control;
+  ui_style.control_hot = t->ui_control_hot;
+  ui_style.control_active = t->ui_control_active;
+  ui_style.bevel_light = t->ui_bevel_light;
+  ui_style.bevel_dark = t->ui_bevel_dark;
+  ui_style.focus = t->ui_focus;
 }
 
 void ui_bevel(struct ui_ctx *ui, int x, int y, int w, int h, ui_color fill,

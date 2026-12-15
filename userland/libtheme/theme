@@ -1,0 +1,47 @@
+# Installed as /share/theme. A key left out takes the value of the key it
+# falls back to in userland/libtheme/theme.c. Colours are #rrggbb, lengths
+# are pixels.
+
+color.bg      = #0b0b0b
+color.surface = #141414
+color.overlay = #2c2c2c
+color.fg      = #d0d0d0
+color.dim     = #6e6e6e
+color.accent  = #cfcfcf
+
+font      = OpenMono-Regular.ttf
+font.size = 15
+
+desktop = #1a1a1a
+
+window.gap.inner     = 10
+window.gap.outer     = 14
+window.border        = 1
+window.radius        = 10
+window.border.focus  = #8a8a8a
+window.border.normal = #2c2c2c
+
+bar.padding.x   = 7
+bar.padding.y   = 2
+bar.spacing     = 4
+bar.pill.radius = 10
+bar.bg          = #0b0b0b
+
+terminal.padding  = 10
+terminal.bg       = #050505
+terminal.color0   = #1c1c1c
+terminal.color1   = #b46a6a
+terminal.color2   = #8f9f72
+terminal.color3   = #c4a874
+terminal.color4   = #7890ab
+terminal.color5   = #9c82a6
+terminal.color6   = #7ca6a6
+terminal.color7   = #c8c8c8
+terminal.color8   = #4c4c4c
+terminal.color9   = #d07c7c
+terminal.color10  = #a8b886
+terminal.color11  = #d8bd88
+terminal.color12  = #8fa8c4
+terminal.color13  = #b79ac0
+terminal.color14  = #94c0c0
+terminal.color15  = #ededed

@@ -19,6 +19,7 @@
 
 #include "../libfsserver/fsserver.h"
 #include "../libgfx/gfx_client.h"
+#include "../libtheme/theme.h"
 #include "../libui/ui.h"
 
 #define LOG(fmt, ...) logmsg("terminal", fmt, ##__VA_ARGS__)
@@ -26,8 +27,6 @@
 // font8x8 when fontd has no face, the normal state of a clean checkout.
 #define FALLBACK_CELL_W 8
 #define FALLBACK_CELL_H 8
-
-#define TERM_FACE "Iosevka-Regular.ttf"
 
 // Shortest gap between repaints. term_wait_ms() must wake the loop when it
 // is up, or a dirty grid waits for the next input.
@@ -42,7 +41,7 @@
 #define TERM_SCROLLBACK 256
 
 // fg/bg are palette indices, used only when the matching *_SET bit is on;
-// otherwise `settings` applies.
+// otherwise the theme's terminal colours apply.
 #define TERM_ATTR_BOLD (1 << 0)
 #define TERM_ATTR_REVERSE (1 << 1)
 #define TERM_ATTR_FG_SET (1 << 2)
@@ -54,17 +53,9 @@ struct term_cell {
   u8 attr;
 };
 
-struct term_settings {
-  int font_px;
-  u32 bg, fg, cursor;
-};
-
-static struct term_settings settings = {
-    .font_px = 15,
-    .bg = 0xFF101418,
-    .fg = 0xFFD8D8D8,
-    .cursor = 0xFF61AFEF,
-};
+static struct theme theme;
+// Pixels between the window's edge and the grid, on every side.
+static int pad;
 
 // The shared atlas from fontd, or NULL when we are on font8x8.
 static struct ui_font font_storage;
@@ -192,7 +183,7 @@ static size_t shell_in_push(const void *data, size_t len) {
 static void draw_char(u32 *px, u32 fb_w, int col, int row, char c, u32 fg,
                       u32 bg) {
   const unsigned char *bitmap = font8x8_basic[(unsigned char)c & 0x7F];
-  int ox = col * FALLBACK_CELL_W, oy = row * FALLBACK_CELL_H;
+  int ox = pad + col * FALLBACK_CELL_W, oy = pad + row * FALLBACK_CELL_H;
   for (int i = 0; i < FALLBACK_CELL_W * FALLBACK_CELL_H; i++) {
     int bit_row = i / 8;
     int bit_col = i % 8;
@@ -205,15 +196,10 @@ static void draw_char(u32 *px, u32 fb_w, int col, int row, char c, u32 fg,
 static u32 palette[256];
 
 static void palette_init(void) {
-  static const u32 base[16] = {
-      0xFF000000, 0xFFCD0000, 0xFF00CD00, 0xFFCDCD00, 0xFF0000EE, 0xFFCD00CD,
-      0xFF00CDCD, 0xFFE5E5E5, 0xFF7F7F7F, 0xFFFF0000, 0xFF00FF00, 0xFFFFFF00,
-      0xFF5C5CFF, 0xFFFF00FF, 0xFF00FFFF, 0xFFFFFFFF,
-  };
   static const u32 level[6] = {0, 95, 135, 175, 215, 255};
 
   for (int i = 0; i < 16; i++) {
-    palette[i] = base[i];
+    palette[i] = theme.terminal_colors[i];
   }
   for (int i = 0; i < 216; i++) {
     u32 r = level[(i / 36) % 6], g = level[(i / 6) % 6], b = level[i % 6];
@@ -226,8 +212,8 @@ static void palette_init(void) {
 }
 
 static void cell_colors(const struct term_cell *c, u32 *out_fg, u32 *out_bg) {
-  u32 fg = (c->attr & TERM_ATTR_FG_SET) ? palette[c->fg] : settings.fg;
-  u32 bg = (c->attr & TERM_ATTR_BG_SET) ? palette[c->bg] : settings.bg;
+  u32 fg = (c->attr & TERM_ATTR_FG_SET) ? palette[c->fg] : theme.terminal_fg;
+  u32 bg = (c->attr & TERM_ATTR_BG_SET) ? palette[c->bg] : theme.terminal_bg;
   // Bold on colours 0-7 means the bright variant, as on a VT.
   if ((c->attr & TERM_ATTR_BOLD) && (c->attr & TERM_ATTR_FG_SET) && c->fg < 8) {
     fg = palette[c->fg + 8];
@@ -407,12 +393,12 @@ static void term_font_open(void) {
 
   err_t e;
   if (ERROR_SUCCESS !=
-      (e = ui_font_open_fontd(&font_storage, TERM_FACE, settings.font_px))) {
+      (e = ui_font_open_fontd(&font_storage, theme.font, theme.font_size))) {
     cell_w = FALLBACK_CELL_W;
     cell_h = FALLBACK_CELL_H;
     LOG("no %s at %dpx from fontd: %s (%d) - drawing with the built-in 8x8 "
         "font\n",
-        TERM_FACE, settings.font_px, error_name(e), e);
+        theme.font, theme.font_size, error_name(e), e);
     return;
   }
   font = &font_storage;
@@ -426,12 +412,12 @@ static void term_font_open(void) {
     cell_h = FALLBACK_CELL_H;
   }
   text.font = font;
-  LOG("%s at %dpx, cell %dx%d\n", TERM_FACE, settings.font_px, cell_w, cell_h);
+  LOG("%s at %dpx, cell %dx%d\n", theme.font, theme.font_size, cell_w, cell_h);
 }
 
 static void fill_cells(u32 *px, u32 width, u32 height, int col, int row,
                        int count, u32 color) {
-  int x0 = col * cell_w, y0 = row * cell_h;
+  int x0 = pad + col * cell_w, y0 = pad + row * cell_h;
   for (int y = y0; y < y0 + cell_h; y++) {
     if (y < 0 || y >= (int)height) {
       continue;
@@ -448,7 +434,7 @@ static void fill_cells(u32 *px, u32 width, u32 height, int col, int row,
 // One fill and one string per run of same-coloured cells, not per cell.
 static void term_redraw(u32 *px, u32 width, u32 height) {
   for (u32 i = 0; i < width * height; i++) {
-    px[i] = settings.bg;
+    px[i] = theme.terminal_bg;
   }
   u64 top = term_view_top();
 
@@ -480,7 +466,7 @@ static void term_redraw(u32 *px, u32 width, u32 height) {
         run++;
       }
 
-      if (bg != settings.bg) {
+      if (bg != theme.terminal_bg) {
         fill_cells(px, width, height, col, row, run, bg);
       }
 
@@ -495,7 +481,7 @@ static void term_redraw(u32 *px, u32 width, u32 height) {
       if (last >= 0) {
         out[last + 1] = '\0';
         if (font) {
-          ui_text(&text, col * cell_w, row * cell_h, out, fg);
+          ui_text(&text, pad + col * cell_w, pad + row * cell_h, out, fg);
         } else {
           for (int i = 0; i <= last; i++) {
             if (' ' != out[i]) {
@@ -509,15 +495,15 @@ static void term_redraw(u32 *px, u32 width, u32 height) {
   }
 
   if (cursor_visible && cursor_line >= top && cursor_line < top + (u64)rows) {
-    int cx = cursor_col * cell_w;
-    int cy = (int)(cursor_line - top) * cell_h;
+    int cx = pad + cursor_col * cell_w;
+    int cy = pad + (int)(cursor_line - top) * cell_h;
     for (int row = cell_h - 2; row < cell_h; row++) {
       for (int col = 0; col < cell_w; col++) {
         int x = cx + col, y = cy + row;
         if (x < 0 || y < 0 || x >= (int)width || y >= (int)height) {
           continue;
         }
-        px[(size_t)y * width + (size_t)x] = settings.cursor;
+        px[(size_t)y * width + (size_t)x] = theme.terminal_cursor;
       }
     }
   }
@@ -1233,8 +1219,8 @@ static bool start_shell(void) {
 }
 
 static void term_fit_grid(void) {
-  cols = (int)(win.width / cell_w);
-  rows = (int)(win.height / cell_h);
+  cols = ((int)win.width - 2 * pad) / cell_w;
+  rows = ((int)win.height - 2 * pad) / cell_h;
   if (cols > TERM_MAX_COLS) {
     cols = TERM_MAX_COLS;
   }
@@ -1369,8 +1355,18 @@ static void term_poll(void) {
   }
 }
 
+// Shown in the grid, where the shell's output follows it.
+static void term_puts(const char *s) {
+  for (; *s; s++) {
+    term_putc(*s);
+  }
+}
+
 int main(void) {
   LOG("started\n");
+  struct theme_msgs msgs;
+  theme_load(THEME_PATH, &theme, &msgs);
+  pad = theme.terminal_padding;
 
   err_t err = gfx_window_open(GFX_WANT_KEYBOARD, &win);
   if (ERROR_SUCCESS != err) {
@@ -1384,6 +1380,19 @@ int main(void) {
   term_fit_grid();
   for (u64 i = 0; i < TERM_SCROLLBACK; i++) {
     line_blank(i);
+  }
+  for (int i = 0; i < msgs.count; i++) {
+    LOG("theme: %s\n", msgs.line[i]);
+    term_puts("theme: ");
+    term_puts(msgs.line[i]);
+    term_puts("\n");
+  }
+  if (msgs.dropped > 0) {
+    char line[64];
+    snprintf(line, sizeof(line), "theme: %d more problems in %s\n",
+             msgs.dropped, THEME_PATH);
+    LOG("%s", line);
+    term_puts(line);
   }
 
   LOG("got %ux%u frame (%dx%d cells), drawing\n", win.width, win.height, cols,

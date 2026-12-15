@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
+#include "../libtheme/theme.h"
 #include "../libui/ui.h"
 
 #include <errno.h>
@@ -12,18 +13,6 @@
 #include <wayland-client.h>
 
 #include "kiwen-bar-client-protocol.h"
-
-#define BAR_FACE "Iosevka-Regular.ttf"
-#define BAR_FONT_PX 14
-// Pixels above and below the text, and either side of a workspace's number.
-#define PAD_Y 3
-#define PAD_X 6
-#define MARK_SIZE 3
-
-#define COLOUR_BAR 0xff222222u
-#define COLOUR_TEXT 0xffbbbbbbu
-#define COLOUR_CURRENT 0xff005577u
-#define COLOUR_CURRENT_TEXT 0xffeeeeeeu
 
 #define WORKSPACES 9
 // Linux input event code of the left mouse button.
@@ -59,9 +48,10 @@ static bool closed;
 // What is shown no longer matches the last configure or workspaces.
 static bool dirty;
 
+static struct theme theme;
 static int32_t pointer_x;
-// The width of one workspace's number in the bar.
-static int32_t cell_width;
+// The width of one workspace's pill, and its height.
+static int32_t cell_width, cell_height;
 
 static void registry_global(void *data, struct wl_registry *registry,
                             uint32_t name, const char *interface,
@@ -166,7 +156,11 @@ static void pointer_button(void *data, struct wl_pointer *from, uint32_t serial,
   if (WL_POINTER_BUTTON_STATE_PRESSED != state) {
     return;
   }
-  int32_t cell = pointer_x / cell_width;
+  if (pointer_x < theme.bar_spacing) {
+    return;
+  }
+  int32_t cell =
+      (pointer_x - theme.bar_spacing) / (cell_width + theme.bar_spacing);
   if (cell >= WORKSPACES) {
     return;
   }
@@ -287,19 +281,23 @@ static bool canvas_next_event(void *ctx, struct ui_event *out) {
 static void paint(struct ui_ctx *ui, struct buffer *b) {
   ui->backend.ctx = b;
   ui_begin(ui);
-  ui_fill(ui, 0, 0, b->width, b->height, COLOUR_BAR);
+  ui_fill(ui, 0, 0, b->width, b->height, theme.bar_bg);
+  int spacing = theme.bar_spacing;
   for (uint32_t i = 0; i < WORKSPACES; i++) {
-    int x = (int)i * cell_width;
-    ui_color text = COLOUR_TEXT;
+    int x = spacing + (int)i * (cell_width + spacing);
+    ui_color text = theme.bar_fg;
     if (i == workspace_current) {
-      ui_fill(ui, x, 0, cell_width, b->height, COLOUR_CURRENT);
-      text = COLOUR_CURRENT_TEXT;
-    }
-    if (workspaces_occupied & (1u << i)) {
-      ui_fill(ui, x + 2, 2, MARK_SIZE, MARK_SIZE, text);
+      ui_fill_round(ui, x, spacing, cell_width, cell_height,
+                    theme.bar_pill_radius, theme.bar_current_bg);
+      text = theme.bar_current_fg;
+    } else if (workspaces_occupied & (1u << i)) {
+      ui_fill_round(ui, x, spacing, cell_width, cell_height,
+                    theme.bar_pill_radius, theme.bar_occupied_bg);
+      text = theme.bar_occupied_fg;
     }
     char label[2] = {(char)('1' + i), '\0'};
-    ui_text(ui, x + PAD_X, PAD_Y, label, text);
+    ui_text(ui, x + theme.bar_padding_x, spacing + theme.bar_padding_y, label,
+            text);
   }
   ui_end(ui);
 }
@@ -366,19 +364,30 @@ err_show:
 }
 
 int main(void) {
+  struct theme_msgs msgs;
+  theme_load(THEME_PATH, &theme, &msgs);
+  for (int i = 0; i < msgs.count; i++) {
+    fprintf(stderr, "bar: theme: %s\n", msgs.line[i]);
+  }
+  if (msgs.dropped > 0) {
+    fprintf(stderr, "bar: theme: %d more problems in %s\n", msgs.dropped,
+            THEME_PATH);
+  }
   struct ui_font font;
   err_t e;
-  if (ERROR_SUCCESS != (e = ui_font_open_fontd(&font, BAR_FACE, BAR_FONT_PX))) {
-    fprintf(stderr, "bar: could not open %s at %dpx: %s (%d)\n", BAR_FACE,
-            BAR_FONT_PX, error_name(e), e);
+  if (ERROR_SUCCESS !=
+      (e = ui_font_open_fontd(&font, theme.font, theme.font_size))) {
+    fprintf(stderr, "bar: could not open %s at %dpx: %s (%d)\n", theme.font,
+            theme.font_size, error_name(e), e);
     return 1;
   }
   struct ui_backend backend = {canvas_begin, canvas_end, canvas_next_event,
                                NULL};
   struct ui_ctx ui;
   ui_init(&ui, backend, &font);
-  cell_width = ui_text_width(&ui, "1") + 2 * PAD_X;
-  int32_t height = ui_font_height(&font) + 2 * PAD_Y;
+  cell_width = ui_text_width(&ui, "1") + 2 * theme.bar_padding_x;
+  cell_height = ui_font_height(&font) + 2 * theme.bar_padding_y;
+  int32_t height = cell_height + 2 * theme.bar_spacing;
 
   if (!connect_compositor()) {
     ui_font_close(&font);
