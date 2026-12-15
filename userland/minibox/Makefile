@@ -2,7 +2,7 @@ include ../../meta/make_env
 
 CFLAGS+=-DMINIBOX -Wall -Wextra -pedantic -Wimplicit-fallthrough -g -O3 -flto -DUSE_ARENA -I../../sysroot/usr/include/
 LDFLAGS+=-O3 -flto -B../../sysroot/lib/ -L../../sysroot/lib/
-OBJ=minibox.o utilities/cat.o utilities/echo.o utilities/yes.o utilities/minibox.o utilities/ascii.o utilities/wc.o utilities/sh/sh.o utilities/sh/lexer.o utilities/sh/ast.o utilities/sh/complete.o utilities/sha1sum.o utilities/true.o utilities/false.o utilities/ls.o utilities/head.o utilities/clear.o utilities/pwd.o utilities/sync.o utilities/top.o utilities/ps.o utilities/dmesg.o
+OBJ=minibox.o utilities/cat.o utilities/echo.o utilities/yes.o utilities/minibox.o utilities/ascii.o utilities/wc.o utilities/sh/sh.o utilities/sh/lexer.o utilities/sh/ast.o utilities/sh/complete.o utilities/sha1sum.o utilities/true.o utilities/false.o utilities/ls.o utilities/head.o utilities/clear.o utilities/pwd.o utilities/sync.o utilities/top.o utilities/ps.o utilities/dmesg.o utilities/mv.o
 minibox: $(OBJ)
 	$(CC) -o $@ $^ $(CFLAGS) $(LDFLAGS)
 
@@ -28,6 +28,7 @@ install:
 	ln -f $(INSTALL_DIR)/minibox $(INSTALL_DIR)/top
 	ln -f $(INSTALL_DIR)/minibox $(INSTALL_DIR)/ps
 	ln -f $(INSTALL_DIR)/minibox $(INSTALL_DIR)/dmesg
+	ln -f $(INSTALL_DIR)/minibox $(INSTALL_DIR)/mv
 
 clean:
 	rm minibox $(OBJ)

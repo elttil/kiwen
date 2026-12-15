@@ -36,3 +36,4 @@ int clear_main(int argc, char **argv);
 int top_main(int argc, char **argv);
 int ps_main(int argc, char **argv);
 int dmesg_main(int argc, char **argv);
+int mv_main(int argc, char **argv);

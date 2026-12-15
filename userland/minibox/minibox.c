@@ -24,7 +24,7 @@ Command utilities[] = {
     COMMAND(yes),     COMMAND(wc),    COMMAND(sh),   COMMAND(sha1sum),
     COMMAND(true),    COMMAND(false), COMMAND(ls),   COMMAND(head),
     COMMAND(clear),   COMMAND(pwd),   COMMAND(sync), COMMAND(top),
-    COMMAND(ps),      COMMAND(dmesg),
+    COMMAND(ps),      COMMAND(dmesg), COMMAND(mv),
 };
 
 char *parse_filename(char *str) {
