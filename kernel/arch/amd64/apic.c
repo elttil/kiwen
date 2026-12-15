@@ -192,7 +192,18 @@ void apic_send_reschedule_ipi(u8 target_apic_id) {
   apic_send_ipi(target_apic_id, APIC_VECTOR_RESCHEDULE);
 }
 
+#define APIC_ICR_SEND_PENDING (1u << 12)
+
+// xAPIC: the ICR must not be rewritten, ICR_HIGH included, while the
+// previous IPI is still being sent.
+static void apic_icr_wait_idle(void) {
+  while (apic_register_read(APIC_REGISTER_ICR_LOW) & APIC_ICR_SEND_PENDING) {
+    __asm__ volatile("pause");
+  }
+}
+
 void apic_send_ipi(u8 target_apic_id, u8 vector) {
+  apic_icr_wait_idle();
   apic_register_write(APIC_REGISTER_ICR_HIGH, (u32)target_apic_id << 24);
   apic_register_write(APIC_REGISTER_ICR_LOW, APIC_ICR_ASSERT | vector);
 }
@@ -215,6 +226,7 @@ void apic_send_nmi_all_but_self(void) {
 }
 
 void apic_broadcast_reschedule_ipi(void) {
+  apic_icr_wait_idle();
   apic_register_write(APIC_REGISTER_ICR_LOW, APIC_ICR_ALL_BUT_SELF |
                                                  APIC_ICR_ASSERT |
                                                  APIC_VECTOR_RESCHEDULE);
