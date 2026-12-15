@@ -2199,6 +2199,9 @@ static err_t read_step(struct pending *p) {
     u32 block;
     step_begin();
     TRY(inode_try(p->inode_num, &inode));
+    if (inode_is_dir(&inode)) {
+      return ERROR_IS_A_DIRECTORY;
+    }
     u64 size = inode_file_size(&inode);
     u64 at = r->offset + p->done;
     if (p->done == r->count) {
