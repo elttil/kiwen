@@ -6,7 +6,7 @@ cd "$scriptdir/.."
 
 source meta/env.sh
 
-SERVICES="ahcid ext2fsd ps2d fbd wlcomp testgui terminal sysmon fontd usaged piped devfsd minibox rtl8139d ac97d i915d audiod netd echoserver httpd newhttpd virtio_netd clockd cmosd imagedec siv ntpd virtio_gpud"
+SERVICES="ahcid ext2fsd ps2d fbd wlcomp testgui terminal sysmon fontd usaged piped devfsd minibox rtl8139d ac97d i915d audiod netd echoserver httpd newhttpd virtio_netd clockd cmosd imagedec siv wallpaper ntpd virtio_gpud"
 RUST_SERVICES="httpd_rs echoserver_rs"
 
 echo "== libc =="
@@ -47,6 +47,10 @@ done
 
 mkdir -p sysroot/share/fonts
 cp thirdparty/fonts/Iosevka-Regular.ttf thirdparty/fonts/LiberationMono-Regular.ttf sysroot/share/fonts/
+# The wallpaper unit shows it. It is not in the repository.
+if [ -f example_desktops/wallpaper.jpg ]; then
+  cp example_desktops/wallpaper.jpg sysroot/share/
+fi
 
 echo "== rust =="
 if ./meta/build_rust.sh --available; then

@@ -1,0 +1,4 @@
+exec     = /bin/wallpaper /share/wallpaper.jpg
+requires = wayland as /wayland
+requires = root:/ as / ro
+memory   = root
