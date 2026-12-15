@@ -40,6 +40,8 @@
 #define REPEAT_DELAY_MS 600
 
 // Linux input event codes, which is what an output_key carries.
+#define KEY_1 2
+#define KEY_9 10
 #define KEY_Q 16
 #define KEY_I 23
 #define KEY_ENTER 28
@@ -94,6 +96,7 @@ struct surface {
   // A toplevel past its first commit. From then on it is a window: it has a
   // tile and can have the keyboard.
   bool configured;
+  int32_t workspace; // the one it is on, once configured
   bool floating;
   struct wl_list floating_link;
   // The tile or floating rectangle, border included. The size is 0 until
@@ -135,7 +138,8 @@ static struct wl_display *display;
 static struct wl_list surfaces;
 // The floating windows, topmost first. All of them are drawn above the tiles.
 static struct wl_list floating_windows;
-static struct surface *focus; // the window that has the keyboard, or NULL
+static struct surface *focus;     // the window that has the keyboard, or NULL
+static int32_t workspace_current; // the workspace on the screen
 // The surface drawn under every window, or NULL for BACKGROUND.
 static struct surface *background;
 static struct wl_event_source *frame_timer;
@@ -235,6 +239,14 @@ static struct rect rect_at(int32_t x, int32_t y, int32_t width,
   struct rect r = {x, y, (int32_t)(x1 > INT32_MAX ? INT32_MAX : x1),
                    (int32_t)(y1 > INT32_MAX ? INT32_MAX : y1)};
   return r;
+}
+
+// A window on the workspace that is on the screen.
+static bool window_shown(const struct surface *s) {
+  if (!s->configured) {
+    return false;
+  }
+  return s->workspace == workspace_current;
 }
 
 static void damage_add(struct rect r) {
@@ -653,6 +665,7 @@ static void surface_commit(struct wl_client *client,
     if (!s->configured) {
       // The first commit asks for a size, which arrange() sends.
       s->configured = true;
+      s->workspace = workspace_current;
       layout_dirty = true;
       focus_set(s);
     }
@@ -1563,7 +1576,7 @@ static void composite(void) {
   }
   struct surface *s;
   wl_list_for_each(s, &surfaces, link) {
-    if (!s->configured) {
+    if (!window_shown(s)) {
       continue;
     }
     if (s->floating) {
@@ -1573,6 +1586,9 @@ static void composite(void) {
   }
   // Bottom first, so the topmost ends up above the rest.
   wl_list_for_each_reverse(s, &floating_windows, floating_link) {
+    if (!window_shown(s)) {
+      continue;
+    }
     window_draw(&f, clip, s);
   }
   if (pointer_in_frame) {
@@ -1622,7 +1638,10 @@ static uint32_t modifier_of(uint32_t code) {
 static struct surface *tile_from(struct wl_list *link) {
   for (; link != &surfaces; link = link->prev) {
     struct surface *s = wl_container_of(link, s, link);
-    if (s->configured && !s->floating) {
+    if (!window_shown(s)) {
+      continue;
+    }
+    if (!s->floating) {
       return s;
     }
   }
@@ -1634,10 +1653,11 @@ static struct surface *tile_first(void) {
 }
 
 static struct surface *focus_fallback(void) {
-  if (!wl_list_empty(&floating_windows)) {
-    struct surface *s =
-        wl_container_of(floating_windows.next, s, floating_link);
-    return s;
+  struct surface *s;
+  wl_list_for_each(s, &floating_windows, floating_link) {
+    if (window_shown(s)) {
+      return s;
+    }
   }
   return tile_first();
 }
@@ -1653,7 +1673,7 @@ static struct surface *tile_step(struct surface *s, bool forward) {
       continue;
     }
     struct surface *other = wl_container_of(link, other, link);
-    if (other->configured) {
+    if (window_shown(other)) {
       return other;
     }
   }
@@ -1678,11 +1698,51 @@ static void zoom(void) {
   layout_dirty = true;
 }
 
+// Not during a grab: the grabbed window would follow the pointer unseen.
+static void workspace_view(int32_t workspace) {
+  if (GRAB_NONE != grab) {
+    return;
+  }
+  if (workspace == workspace_current) {
+    return;
+  }
+  workspace_current = workspace;
+  focus_set(focus_fallback());
+  layout_dirty = true;
+  damage_screen();
+}
+
+// The focused window goes to `workspace`. Not during a grab, as above.
+static void focus_to_workspace(int32_t workspace) {
+  if (GRAB_NONE != grab) {
+    return;
+  }
+  if (!focus) {
+    return;
+  }
+  if (workspace == focus->workspace) {
+    return;
+  }
+  focus->workspace = workspace;
+  focus_set(focus_fallback());
+  layout_dirty = true;
+  damage_screen();
+}
+
 // True if the pressed key was a binding: it is acted on here and no client
 // sees it.
 static bool binding(const struct output_key *key) {
   if (!(modifiers & MOD_SUPER)) {
     return false;
+  }
+  if (key->code >= KEY_1 && key->code <= KEY_9) {
+    int32_t workspace = (int32_t)(key->code - KEY_1);
+    if (modifiers & MOD_SHIFT) {
+      focus_to_workspace(workspace);
+    } else {
+      workspace_view(workspace);
+    }
+    return true;
   }
   switch (key->code) {
   case KEY_Q:
@@ -1760,12 +1820,15 @@ static bool surface_contains(const struct surface *s, int32_t x, int32_t y) {
 static struct surface *surface_at(int32_t x, int32_t y) {
   struct surface *s;
   wl_list_for_each(s, &floating_windows, floating_link) {
+    if (!window_shown(s)) {
+      continue;
+    }
     if (surface_contains(s, x, y)) {
       return s;
     }
   }
   wl_list_for_each(s, &surfaces, link) {
-    if (!s->configured) {
+    if (!window_shown(s)) {
       continue;
     }
     if (s->floating) {
@@ -2001,7 +2064,7 @@ static void arrange(void) {
   int32_t n = 0;
   struct surface *s;
   wl_list_for_each(s, &surfaces, link) {
-    if (!s->configured) {
+    if (!window_shown(s)) {
       continue;
     }
     if (s->floating) {
@@ -2024,7 +2087,7 @@ static void arrange(void) {
   int32_t master_y = 0;
   int32_t stack_y = 0;
   wl_list_for_each_reverse(s, &surfaces, link) {
-    if (!s->configured) {
+    if (!window_shown(s)) {
       continue;
     }
     if (s->floating) {
