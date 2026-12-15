@@ -76,12 +76,15 @@ static int nic_tx_free(void) {
   return -1;
 }
 
-// False when the reply will never be collected: entry `i` stays free.
+// False when the reply will never be collected: `pending` is closed and
+// entry `i` stays free.
 static bool nic_tx_watch(int i, int pending) {
   if (!fs_server_watch_od(pending, nic_tx_reap)) {
-    // Leaks this TX's reply channel: unlike the RX watch, not fatal.
-    LOG("ethernet: fs_server_watch_od failed for TX reap, leaking pending=%d\n",
+    // Drops this TX's reply: unlike the RX watch, not fatal.
+    LOG("ethernet: fs_server_watch_od failed for TX reap, dropping "
+        "pending=%d\n",
         pending);
+    sa_close(pending);
     return false;
   }
   nic_tx[i] = (struct nic_tx){.in_use = true, .od = pending};
