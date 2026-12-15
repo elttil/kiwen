@@ -2,4 +2,5 @@ exec     = /bin/bar
 requires = wayland as /wayland
 requires = font as /ipc/font
 requires = root:/share as /share ro optional
+requires = clock as /ipc/clock ro optional
 memory   = root

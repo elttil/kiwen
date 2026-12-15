@@ -157,12 +157,14 @@ struct corner {
   int32_t radius;
   uint8_t *outer, *inner;
 };
-static struct corner window_corner, bar_corner;
+static struct corner window_corner;
 
 // The surface drawn under every window, or NULL for theme.desktop.
 static struct surface *background;
 // The surface across the top of the screen, `bar_height` pixels tall and
-// theme.bar_margin from the edges, or NULL.
+// theme.bar_margin from the edges, or NULL. The surface reaches
+// shadow_room(theme.window_shadow) pixels further on every side: room for
+// the shadows the bar draws under its own shapes.
 static struct surface *bar;
 static int32_t bar_height;
 static struct wl_event_source *frame_timer;
@@ -401,7 +403,9 @@ static struct rect surface_area(const struct surface *s) {
     return rect_at(0, 0, width, height);
   }
   if (bar == s) {
-    return bar_rect();
+    struct rect r = bar_rect();
+    int32_t room = shadow_room(theme.window_shadow);
+    return (struct rect){r.x0 - room, r.y0 - room, r.x1 + room, r.y1 + room};
   }
   return surface_inside(s);
 }
@@ -1885,7 +1889,8 @@ static void composite(void) {
   }
   if (bar) {
     if (bar->shm) {
-      rounded_draw(&f, clip, bar, bar_rect(), 0, 0, &bar_corner, 0);
+      // The bar draws its own shapes, with see-through pixels around them.
+      blit(&f, clip, bar, 0);
     }
   }
   if (pointer_in_frame) {
@@ -2030,8 +2035,10 @@ static void focus_to_workspace(int32_t workspace) {
 static void bar_send_configure(void) {
   int32_t width, height;
   output_size(&width, &height);
-  kiwen_bar_surface_send_configure(bar->bar_role, width - 2 * theme.bar_margin,
-                                   bar_height);
+  int32_t room = shadow_room(theme.window_shadow);
+  kiwen_bar_surface_send_configure(bar->bar_role,
+                                   width - 2 * theme.bar_margin + 2 * room,
+                                   bar_height + 2 * room);
 }
 
 static void bar_send_workspaces(void) {
@@ -2122,9 +2129,12 @@ static void bar_get_surface(struct wl_client *client,
                            "the wl_surface is already the bar");
     return;
   }
-  if (height <= 0) {
+  // The height includes the shadow room above and below.
+  if (height <= 2 * shadow_room(theme.window_shadow)) {
     wl_resource_post_error(resource, KIWEN_BAR_ERROR_HEIGHT,
-                           "a bar %d pixels tall", height);
+                           "a bar %d pixels tall, with %d of shadow room on "
+                           "each side",
+                           height, shadow_room(theme.window_shadow));
     return;
   }
   struct wl_resource *role =
@@ -2141,7 +2151,7 @@ static void bar_get_surface(struct wl_client *client,
   }
   s->bar_role = role;
   bar = s;
-  bar_height = height;
+  bar_height = height - 2 * shadow_room(theme.window_shadow);
   bar_send_configure();
   bar_send_workspaces();
   layout_dirty = true;
@@ -2741,7 +2751,6 @@ static void theme_read(void) {
   }
   border = theme.window_border;
   corner_build(&window_corner, theme.window_radius, border);
-  corner_build(&bar_corner, theme.bar_radius, 0);
 }
 
 // wlcomp [program...]: each program is started as a client, with no arguments.

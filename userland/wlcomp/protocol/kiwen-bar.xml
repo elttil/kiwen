@@ -18,7 +18,8 @@
     <enum name="error">
       <entry name="role" value="0"
              summary="the wl_surface already has another role"/>
-      <entry name="height" value="1" summary="the height is not positive"/>
+      <entry name="height" value="1"
+             summary="the height leaves no room for the bar itself"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -30,8 +31,11 @@
     <request name="get_bar_surface">
       <description summary="make a surface the bar">
         Gives the surface the bar role, `height` pixels tall. The surface
-        that had it before is sent kiwen_bar_surface.closed and is no
-        longer drawn. The new one is sent a configure and a workspaces.
+        reaches past the bar on every side by the theme's window.shadow
+        plus a third of it, room for shadows the client draws itself, and
+        `height` includes that room above and below. The surface that had the role
+        before is sent kiwen_bar_surface.closed and is no longer drawn. The
+        new one is sent a configure and a workspaces.
       </description>
       <arg name="id" type="new_id" interface="kiwen_bar_surface"/>
       <arg name="surface" type="object" interface="wl_surface"/>
@@ -60,9 +64,11 @@
 
     <event name="configure">
       <description summary="the size to draw">
-        The output's width and the bar's height. Sent when the role is given
-        and whenever the output changes size. The client answers with a
-        buffer of this size. The buffer's top left is the output's top left.
+        The size of the surface: the bar, theme.bar_margin in from the
+        output's edges, plus the shadow room around it. Sent when the role
+        is given and whenever the output changes size. The client answers
+        with a buffer of this size. A buffer with alpha is laid over what is
+        drawn below it.
       </description>
       <arg name="width" type="int"/>
       <arg name="height" type="int"/>
