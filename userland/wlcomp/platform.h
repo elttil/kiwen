@@ -90,6 +90,8 @@ static inline void output_pointer_add(struct output_events *out, int32_t x,
 // window was closed.
 bool output_poll(struct output_events *out);
 
+void output_warp_pointer(int32_t x, int32_t y);
+
 // The size of the frame output_begin() gives next.
 void output_size(int32_t *out_width, int32_t *out_height);
 

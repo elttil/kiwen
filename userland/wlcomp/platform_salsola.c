@@ -235,6 +235,23 @@ bool output_poll(struct output_events *out) {
   return true;
 }
 
+void output_warp_pointer(int32_t x, int32_t y) {
+  if (x >= (int32_t)frame->width) {
+    x = (int32_t)frame->width - 1;
+  }
+  if (y >= (int32_t)frame->height) {
+    y = (int32_t)frame->height - 1;
+  }
+  if (x < 0) {
+    x = 0;
+  }
+  if (y < 0) {
+    y = 0;
+  }
+  pointer_x = x;
+  pointer_y = y;
+}
+
 // A display driver with GFX_FRAME_CURSOR could, but only as a square of one
 // color.
 bool output_draws_pointer(void) {

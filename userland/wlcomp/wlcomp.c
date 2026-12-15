@@ -18,8 +18,8 @@
 
 #define FRAME_MS 16
 #define BACKGROUND 0xff303840u
-// Every window has a frame this many pixels thick, inside its tile. The
-// colors are dwm's.
+// Every window has a frame this many pixels thick, inside its tile or
+// floating rectangle. The colors are dwm's.
 #define BORDER 1
 #define BORDER_NORMAL 0xff444444u
 #define BORDER_FOCUS 0xff005577u
@@ -51,6 +51,7 @@
 #define KEY_N 49
 #define KEY_RIGHTSHIFT 54
 #define KEY_LEFTALT 56
+#define KEY_SPACE 57
 #define KEY_RIGHTCTRL 97
 #define KEY_RIGHTALT 100
 #define KEY_LEFTSUPER 125
@@ -91,9 +92,12 @@ struct surface {
   // A toplevel past its first commit. From then on it is a window: it has a
   // tile and can have the keyboard.
   bool configured;
-  // The tile, border included. The size is 0 until arrange() has run.
+  bool floating;
+  struct wl_list floating_link;
+  // The tile or floating rectangle, border included. The size is 0 until
+  // arrange() has run.
   int32_t x, y;
-  int32_t tile_width, tile_height;
+  int32_t frame_width, frame_height;
 
   bool pending_attach; // an attach since the last commit
   struct wl_resource *pending_buffer;
@@ -123,6 +127,8 @@ static struct wl_display *display;
 // Tile order backwards: a new surface goes last, and the last window is the
 // first tile.
 static struct wl_list surfaces;
+// The floating windows, topmost first. All of them are drawn above the tiles.
+static struct wl_list floating_windows;
 static struct surface *focus; // the window that has the keyboard, or NULL
 static struct wl_event_source *frame_timer;
 // The part of the screen composite() has to draw again.
@@ -167,6 +173,15 @@ static int32_t pointer_x, pointer_y;
 static uint32_t pointer_buttons; // OUTPUT_BUTTON_* held now
 // The host does not draw the pointer: composite() does.
 static bool pointer_in_frame;
+
+enum grab_kind { GRAB_NONE, GRAB_MOVE, GRAB_RESIZE };
+static enum grab_kind grab;
+static struct surface *grab_surface;
+static uint32_t grab_button;
+// GRAB_MOVE: the pointer minus the window's top left corner.
+// GRAB_RESIZE: the window's bottom right corner minus the pointer.
+static int32_t grab_dx, grab_dy;
+static uint32_t buttons_swallowed;
 
 static uint32_t time_ms(void) {
   struct timespec now;
@@ -429,6 +444,14 @@ static void surface_buffer_destroyed(struct wl_listener *listener, void *data) {
   s->buffer = NULL;
 }
 
+static void floating_unset(struct surface *s) {
+  if (!s->floating) {
+    return;
+  }
+  s->floating = false;
+  wl_list_remove(&s->floating_link);
+}
+
 // Gives the committed buffer back to the client.
 static void surface_unmap(struct surface *s) {
   if (s->buffer) {
@@ -453,6 +476,11 @@ static void surface_resource_destroy(struct wl_resource *resource) {
   if (pointer_focus == s) {
     pointer_focus = NULL;
   }
+  if (grab_surface == s) {
+    grab = GRAB_NONE;
+    grab_surface = NULL;
+  }
+  floating_unset(s);
   struct wl_resource *callback, *next;
   wl_resource_for_each_safe(callback, next, &s->pending_frames) {
     wl_resource_destroy(callback);
@@ -554,8 +582,8 @@ static void surface_hold_buffer(struct surface *s, struct wl_resource *buffer) {
 
 // The part of the screen inside the border of `s`, where its pixels go.
 static struct rect surface_inside(const struct surface *s) {
-  return rect_at(s->x + BORDER, s->y + BORDER, s->tile_width - 2 * BORDER,
-                 s->tile_height - 2 * BORDER);
+  return rect_at(s->x + BORDER, s->y + BORDER, s->frame_width - 2 * BORDER,
+                 s->frame_height - 2 * BORDER);
 }
 
 static void surface_commit(struct wl_client *client,
@@ -700,10 +728,15 @@ static void toplevel_resource_destroy(struct wl_resource *resource) {
     pointer_send_leave(s);
     pointer_focus = NULL;
   }
+  if (grab_surface == s) {
+    grab = GRAB_NONE;
+    grab_surface = NULL;
+  }
+  floating_unset(s);
   s->toplevel = NULL;
   s->configured = false;
-  s->tile_width = 0;
-  s->tile_height = 0;
+  s->frame_width = 0;
+  s->frame_height = 0;
   damage_screen();
   layout_dirty = true;
 }
@@ -1269,7 +1302,7 @@ static void fill(const struct frame *f, struct rect clip, int32_t x, int32_t y,
   }
 }
 
-// The window's pixels inside its border, cut off where the tile ends.
+// The window's pixels inside its border, cut off where its frame ends.
 static void blit(const struct frame *f, struct rect clip,
                  const struct surface *s) {
   struct rect inside = surface_inside(s);
@@ -1346,6 +1379,20 @@ static void pointer_draw(const struct frame *f, struct rect clip) {
   }
 }
 
+static void window_draw(const struct frame *f, struct rect clip,
+                        const struct surface *s) {
+  uint32_t color = s == focus ? BORDER_FOCUS : BORDER_NORMAL;
+  int32_t right = s->x + s->frame_width - BORDER;
+  int32_t bottom = s->y + s->frame_height - BORDER;
+  fill(f, clip, s->x, s->y, s->frame_width, BORDER, color);
+  fill(f, clip, s->x, bottom, s->frame_width, BORDER, color);
+  fill(f, clip, s->x, s->y, BORDER, s->frame_height, color);
+  fill(f, clip, right, s->y, BORDER, s->frame_height, color);
+  if (s->shm) {
+    blit(f, clip, s);
+  }
+}
+
 static void composite(void) {
   struct frame f;
   output_begin(&f);
@@ -1361,16 +1408,14 @@ static void composite(void) {
     if (!s->configured) {
       continue;
     }
-    uint32_t color = s == focus ? BORDER_FOCUS : BORDER_NORMAL;
-    int32_t right = s->x + s->tile_width - BORDER;
-    int32_t bottom = s->y + s->tile_height - BORDER;
-    fill(&f, clip, s->x, s->y, s->tile_width, BORDER, color);
-    fill(&f, clip, s->x, bottom, s->tile_width, BORDER, color);
-    fill(&f, clip, s->x, s->y, BORDER, s->tile_height, color);
-    fill(&f, clip, right, s->y, BORDER, s->tile_height, color);
-    if (s->shm) {
-      blit(&f, clip, s);
+    if (s->floating) {
+      continue;
     }
+    window_draw(&f, clip, s);
+  }
+  // Bottom first, so the topmost ends up above the rest.
+  wl_list_for_each_reverse(s, &floating_windows, floating_link) {
+    window_draw(&f, clip, s);
   }
   if (pointer_in_frame) {
     pointer_draw(&f, clip);
@@ -1416,14 +1461,27 @@ static uint32_t modifier_of(uint32_t code) {
   return 0;
 }
 
-static struct surface *tile_first(void) {
-  struct surface *s;
-  wl_list_for_each_reverse(s, &surfaces, link) {
-    if (s->configured) {
+static struct surface *tile_from(struct wl_list *link) {
+  for (; link != &surfaces; link = link->prev) {
+    struct surface *s = wl_container_of(link, s, link);
+    if (s->configured && !s->floating) {
       return s;
     }
   }
   return NULL;
+}
+
+static struct surface *tile_first(void) {
+  return tile_from(surfaces.prev);
+}
+
+static struct surface *focus_fallback(void) {
+  if (!wl_list_empty(&floating_windows)) {
+    struct surface *s =
+        wl_container_of(floating_windows.next, s, floating_link);
+    return s;
+  }
+  return tile_first();
 }
 
 // The window whose tile comes after that of `s`, or before it if not
@@ -1443,16 +1501,16 @@ static struct surface *tile_step(struct surface *s, bool forward) {
   }
 }
 
-// The focused window becomes the first tile. If it already is, the second one
-// does.
+// The focused tiled window becomes the first tile. If it already is, the
+// second one does.
 static void zoom(void) {
-  if (!focus) {
+  if (!focus || focus->floating) {
     return;
   }
   struct surface *s = focus;
   if (s == tile_first()) {
-    s = tile_step(s, true);
-    if (s == focus) {
+    s = tile_from(s->link.prev);
+    if (!s) {
       return;
     }
   }
@@ -1516,23 +1574,48 @@ static bool binding(const struct output_key *key) {
   case KEY_ENTER:
     zoom();
     return true;
+  case KEY_SPACE:
+    if (!(modifiers & MOD_SHIFT)) {
+      return false;
+    }
+    if (focus) {
+      if (focus->floating) {
+        floating_unset(focus);
+        layout_dirty = true;
+      }
+    }
+    return true;
   }
   return false;
 }
 
+static bool surface_contains(const struct surface *s, int32_t x, int32_t y) {
+  if (x < s->x || x >= s->x + s->frame_width) {
+    return false;
+  }
+  if (y < s->y || y >= s->y + s->frame_height) {
+    return false;
+  }
+  return true;
+}
+
 static struct surface *surface_at(int32_t x, int32_t y) {
   struct surface *s;
+  wl_list_for_each(s, &floating_windows, floating_link) {
+    if (surface_contains(s, x, y)) {
+      return s;
+    }
+  }
   wl_list_for_each(s, &surfaces, link) {
     if (!s->configured) {
       continue;
     }
-    if (x < s->x || x >= s->x + s->tile_width) {
+    if (s->floating) {
       continue;
     }
-    if (y < s->y || y >= s->y + s->tile_height) {
-      continue;
+    if (surface_contains(s, x, y)) {
+      return s;
     }
-    return s;
   }
   return NULL;
 }
@@ -1562,6 +1645,125 @@ static void pointer_refocus(bool moved) {
   }
 }
 
+// Moves a window to its tile or floating rectangle and, if the size changed,
+// tells the client how much of it is left inside the border. The client answers
+// with a buffer of that size.
+static void surface_place(struct surface *s, int32_t x, int32_t y,
+                          int32_t width, int32_t height) {
+  s->x = x;
+  s->y = y;
+  if (width == s->frame_width && height == s->frame_height) {
+    return;
+  }
+  s->frame_width = width;
+  s->frame_height = height;
+  struct wl_array states;
+  wl_array_init(&states);
+  xdg_toplevel_send_configure(s->toplevel, width - 2 * BORDER,
+                              height - 2 * BORDER, &states);
+  xdg_surface_send_configure(s->xdg_surface, wl_display_next_serial(display));
+}
+
+static void pointer_warp(int32_t x, int32_t y) {
+  int32_t out_width, out_height;
+  output_size(&out_width, &out_height);
+  if (x >= out_width) {
+    x = out_width - 1;
+  }
+  if (y >= out_height) {
+    y = out_height - 1;
+  }
+  if (x < 0) {
+    x = 0;
+  }
+  if (y < 0) {
+    y = 0;
+  }
+  if (pointer_in_frame) {
+    damage_add(rect_at(pointer_x, pointer_y, POINTER_WIDTH, POINTER_HEIGHT));
+  }
+  pointer_x = x;
+  pointer_y = y;
+  output_warp_pointer(x, y);
+  pointer_in_frame = !output_draws_pointer();
+  if (pointer_in_frame) {
+    damage_add(rect_at(pointer_x, pointer_y, POINTER_WIDTH, POINTER_HEIGHT));
+  }
+}
+
+static bool grab_start(enum grab_kind kind, uint32_t button) {
+  struct surface *s = surface_at(pointer_x, pointer_y);
+  if (!s) {
+    return false;
+  }
+  if (s->floating) {
+    wl_list_remove(&s->floating_link);
+  } else {
+    // It keeps its tile as its rectangle. The other tiles take its space.
+    s->floating = true;
+    layout_dirty = true;
+  }
+  wl_list_insert(&floating_windows, &s->floating_link);
+  focus_set(s);
+  grab = kind;
+  grab_surface = s;
+  grab_button = button;
+  if (GRAB_MOVE == kind) {
+    grab_dx = pointer_x - s->x;
+    grab_dy = pointer_y - s->y;
+  } else {
+    pointer_warp(s->x + s->frame_width - 1, s->y + s->frame_height - 1);
+    grab_dx = s->x + s->frame_width - pointer_x;
+    grab_dy = s->y + s->frame_height - pointer_y;
+  }
+  damage_screen();
+  return true;
+}
+
+static void grab_follow(void) {
+  struct surface *s = grab_surface;
+  int32_t x = s->x;
+  int32_t y = s->y;
+  int32_t width = s->frame_width;
+  int32_t height = s->frame_height;
+  if (GRAB_MOVE == grab) {
+    x = pointer_x - grab_dx;
+    y = pointer_y - grab_dy;
+  } else {
+    // At least one pixel inside the border.
+    width = pointer_x + grab_dx - x;
+    if (width < 2 * BORDER + 1) {
+      width = 2 * BORDER + 1;
+    }
+    height = pointer_y + grab_dy - y;
+    if (height < 2 * BORDER + 1) {
+      height = 2 * BORDER + 1;
+    }
+  }
+  if (x == s->x && y == s->y && width == s->frame_width &&
+      height == s->frame_height) {
+    return;
+  }
+  surface_place(s, x, y, width, height);
+  damage_screen();
+}
+
+static bool button_binding(uint32_t button) {
+  if (GRAB_NONE != grab) {
+    return true;
+  }
+  if (!(modifiers & MOD_SUPER)) {
+    return false;
+  }
+  switch (button) {
+  case OUTPUT_BUTTON_LEFT:
+    return grab_start(GRAB_MOVE, button);
+  case OUTPUT_BUTTON_RIGHT:
+    return grab_start(GRAB_RESIZE, button);
+  }
+  return false;
+}
+
 // One state of the pointer from the output: sends what changed since the
 // last one.
 static void pointer_update(const struct output_pointer *to) {
@@ -1580,9 +1782,12 @@ static void pointer_update(const struct output_pointer *to) {
     }
     pointer_x = to->x;
     pointer_y = to->y;
-    pointer_refocus(true);
-    if (pointer_focus) {
-      pointer_send_motion(pointer_focus);
+    // A grab follows the pointer once per frame, in frame_tick().
+    if (GRAB_NONE == grab) {
+      pointer_refocus(true);
+      if (pointer_focus) {
+        pointer_send_motion(pointer_focus);
+      }
     }
     pointer_in_frame = !output_draws_pointer();
     if (pointer_in_frame) {
@@ -1591,52 +1796,60 @@ static void pointer_update(const struct output_pointer *to) {
   }
   uint32_t changed = to->buttons ^ pointer_buttons;
   pointer_buttons = to->buttons;
+  bool grab_ended = false;
   for (size_t i = 0; i < sizeof(buttons) / sizeof(*buttons); i++) {
-    if (!(changed & buttons[i].held)) {
+    uint32_t held = buttons[i].held;
+    if (!(changed & held)) {
+      continue;
+    }
+    bool pressed = 0 != (to->buttons & held);
+    if (pressed) {
+      if (button_binding(held)) {
+        buttons_swallowed |= held;
+        continue;
+      }
+    } else if (buttons_swallowed & held) {
+      buttons_swallowed &= ~held;
+      if (GRAB_NONE != grab && grab_button == held) {
+        grab_follow();
+        grab = GRAB_NONE;
+        grab_surface = NULL;
+        grab_ended = true;
+      }
       continue;
     }
     if (pointer_focus) {
-      pointer_send_button(pointer_focus, buttons[i].button,
-                          0 != (to->buttons & buttons[i].held));
+      pointer_send_button(pointer_focus, buttons[i].button, pressed);
     }
   }
   // The end of a drag can leave the pointer over another window.
   if (0 != changed) {
     pointer_refocus(true);
   }
-}
-
-// Moves a window to its tile and, if the tile's size changed, tells the
-// client how much of it is left inside the border. The client answers with a
-// buffer of that size.
-static void surface_place(struct surface *s, int32_t x, int32_t y,
-                          int32_t width, int32_t height) {
-  s->x = x;
-  s->y = y;
-  if (width == s->tile_width && height == s->tile_height) {
-    return;
+  // The client was sent no motion during the grab.
+  if (grab_ended) {
+    if (pointer_focus) {
+      pointer_send_motion(pointer_focus);
+    }
   }
-  s->tile_width = width;
-  s->tile_height = height;
-  struct wl_array states;
-  wl_array_init(&states);
-  xdg_toplevel_send_configure(s->toplevel, width - 2 * BORDER,
-                              height - 2 * BORDER, &states);
-  xdg_surface_send_configure(s->xdg_surface, wl_display_next_serial(display));
 }
 
-// The first `nmaster` windows share the master column on the left, the rest
-// share the stack column on the right, and a column's windows split its height
-// evenly.
+// Tile layout over the windows that are not floating. The first `nmaster` of
+// them share the master column on the left, the rest share the stack column on
+// the right, and a column's windows split its height evenly.
 static void arrange(void) {
   int32_t width, height;
   output_size(&width, &height);
   int32_t n = 0;
   struct surface *s;
   wl_list_for_each(s, &surfaces, link) {
-    if (s->configured) {
-      n++;
+    if (!s->configured) {
+      continue;
     }
+    if (s->floating) {
+      continue;
+    }
+    n++;
   }
   if (0 == n) {
     return;
@@ -1656,6 +1869,9 @@ static void arrange(void) {
     if (!s->configured) {
       continue;
     }
+    if (s->floating) {
+      continue;
+    }
     if (i < nmaster) {
       int32_t tile_height = (height - master_y) / (in_master - i);
       surface_place(s, 0, master_y, master_width, tile_height);
@@ -1671,6 +1887,40 @@ static void arrange(void) {
   damage_screen();
 }
 
+static void floating_clamp(void) {
+  int32_t out_width, out_height;
+  output_size(&out_width, &out_height);
+  if (out_width < 2 * BORDER + 1 || out_height < 2 * BORDER + 1) {
+    return;
+  }
+  struct surface *s;
+  wl_list_for_each(s, &floating_windows, floating_link) {
+    int32_t width = s->frame_width;
+    int32_t height = s->frame_height;
+    if (width > out_width) {
+      width = out_width;
+    }
+    if (height > out_height) {
+      height = out_height;
+    }
+    int32_t x = s->x;
+    int32_t y = s->y;
+    if (x > out_width - width) {
+      x = out_width - width;
+    }
+    if (y > out_height - height) {
+      y = out_height - height;
+    }
+    if (x < 0) {
+      x = 0;
+    }
+    if (y < 0) {
+      y = 0;
+    }
+    surface_place(s, x, y, width, height);
+  }
+}
+
 static int frame_tick(void *data) {
   (void)data;
   // Reaps the programs spawn() started that have exited since.
@@ -1683,6 +1933,7 @@ static int frame_tick(void *data) {
     return 0;
   }
   if (events.resized) {
+    floating_clamp();
     damage_screen();
     layout_dirty = true;
     struct wl_resource *output;
@@ -1718,7 +1969,7 @@ static int frame_tick(void *data) {
 
   // The window that had the keyboard went away.
   if (!focus) {
-    focus_set(tile_first());
+    focus_set(focus_fallback());
   }
   // A binding is never a modifier key, so the kept keys change the modifiers
   // from `held` the way all of them did.
@@ -1739,7 +1990,19 @@ static int frame_tick(void *data) {
   }
 
   for (size_t i = 0; i < events.num_pointer; i++) {
+    bool was_resize = GRAB_RESIZE == grab;
     pointer_update(&events.pointer[i]);
+    // Remaining events in this batch hold pre-warp coordinates.
+    if (!was_resize && GRAB_RESIZE == grab) {
+      for (size_t j = i + 1; j < events.num_pointer; j++) {
+        events.pointer[j].x = pointer_x;
+        events.pointer[j].y = pointer_y;
+      }
+    }
+  }
+  // At most one configure per frame while a resize follows the pointer.
+  if (GRAB_NONE != grab) {
+    grab_follow();
   }
 
   if (layout_dirty) {
@@ -1770,6 +2033,7 @@ static int frame_tick(void *data) {
 // wlcomp [program...]: each program is started as a client, with no arguments.
 int main(int argc, char **argv) {
   wl_list_init(&surfaces);
+  wl_list_init(&floating_windows);
   wl_list_init(&outputs);
   wl_array_init(&keyboards);
   wl_array_init(&pointers);

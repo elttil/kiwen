@@ -218,6 +218,28 @@ bool output_poll(struct output_events *out) {
   return true;
 }
 
+void output_warp_pointer(int32_t px, int32_t py) {
+  if (px >= image->width) {
+    px = image->width - 1;
+  }
+  if (py >= image->height) {
+    py = image->height - 1;
+  }
+  if (px < 0) {
+    px = 0;
+  }
+  if (py < 0) {
+    py = 0;
+  }
+  XWarpPointer(x, None, window, 0, 0, 0, 0, px, py);
+  // Drop pre-warp and synthetic motion events so the pointer does not snap
+  // back.
+  XSync(x, False);
+  XEvent ignored;
+  while (XCheckTypedWindowEvent(x, window, MotionNotify, &ignored)) {
+  }
+}
+
 bool output_draws_pointer(void) {
   return true;
 }
