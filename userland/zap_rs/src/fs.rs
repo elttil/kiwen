@@ -8,7 +8,10 @@ use std::io;
 use std::pin::Pin;
 use std::task::{ready, Context, Poll, Waker};
 
-use crate::fsproto::{self, ERROR_SUCCESS, FS_OP_CTL, FS_OP_OPEN, FS_OP_READ, FS_OP_STAT, FS_OP_WRITE};
+use crate::fsproto::{
+    self, ERROR_END_OF_DIRECTORY, ERROR_SUCCESS, FS_OP_CTL, FS_OP_GETDENT, FS_OP_OPEN, FS_OP_READ, FS_OP_STAT,
+    FS_OP_WRITE,
+};
 use crate::reactor::Reactor;
 use crate::syscall;
 
@@ -169,6 +172,10 @@ impl File {
 
     pub fn stat(&self) -> AsyncStat {
         AsyncStat::new(self.od)
+    }
+
+    pub fn read_dir(&self, cookie: u64) -> AsyncReadDir {
+        AsyncReadDir::new(self.od, cookie)
     }
 
     /// The caller owns the od from here and must close it.
@@ -396,6 +403,79 @@ impl<'a> Future for AsyncRead<'a> {
                 }
             }
             State::Finished => panic!("AsyncRead polled after completion"),
+        }
+    }
+}
+
+/// FS_OP_GETDENT: one batch of a directory's entries from `cookie` on (0 is the first). Resolves to
+/// their names and the cookie that resumes after them, or None past the last entry.
+pub struct AsyncReadDir {
+    od: i32,
+    cookie: u64,
+    state: State,
+}
+
+impl AsyncReadDir {
+    pub fn new(od: i32, cookie: u64) -> Self {
+        AsyncReadDir { od, cookie, state: State::NotSubmitted }
+    }
+}
+
+/// `offsetof(struct dirent, d_name)` in include/dirent.h; d_off is at 0 and d_namelength at 12.
+const DIRENT_NAME_OFFSET: usize = 14;
+
+/// Records as include/sys/fsproto.h's FS_DIRENT_SIZE() packs them.
+fn parse_dirents(mut batch: &[u8], cookie: u64) -> io::Result<(Vec<String>, u64)> {
+    let mut names = Vec::new();
+    let mut next = cookie;
+    while !batch.is_empty() {
+        if batch.len() < DIRENT_NAME_OFFSET {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "directory entry cut short"));
+        }
+        let len = u16::from_ne_bytes(batch[12..14].try_into().unwrap()) as usize;
+        let record = (DIRENT_NAME_OFFSET + len + 1 + 7) & !7;
+        if record > batch.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "directory entry cut short"));
+        }
+        next = u64::from_ne_bytes(batch[0..8].try_into().unwrap());
+        names.push(String::from_utf8_lossy(&batch[DIRENT_NAME_OFFSET..DIRENT_NAME_OFFSET + len]).into_owned());
+        batch = &batch[record..];
+    }
+    Ok((names, next))
+}
+
+impl Future for AsyncReadDir {
+    type Output = io::Result<Option<(Vec<String>, u64)>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match &mut self.state {
+            State::NotSubmitted => {
+                let wire =
+                    fsproto::build_request(FS_OP_GETDENT, 0, fsproto::FS_DATA_MAX as u64, self.cookie, &[]);
+                match submit(self.od, &wire, None, cx.waker().clone()) {
+                    Ok((reply_reader, reg)) => {
+                        self.state = State::Waiting { reply_reader, reg };
+                        Poll::Pending
+                    }
+                    Err(e) => {
+                        self.state = State::Finished;
+                        Poll::Ready(Err(e))
+                    }
+                }
+            }
+            State::Waiting { .. } => {
+                let recv = ready!(poll_reply(&mut self.state, cx));
+                match recv {
+                    Ok((header, reply_buf, _)) => {
+                        let n = (header.length as usize).min(fsproto::FS_DATA_MAX);
+                        let start = fsproto::FS_REPLY_HEADER_SIZE;
+                        Poll::Ready(parse_dirents(&reply_buf[start..start + n], self.cookie).map(Some))
+                    }
+                    Err(e) if e.raw_os_error() == Some(ERROR_END_OF_DIRECTORY) => Poll::Ready(Ok(None)),
+                    Err(e) => Poll::Ready(Err(e)),
+                }
+            }
+            State::Finished => panic!("AsyncReadDir polled after completion"),
         }
     }
 }

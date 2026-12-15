@@ -61,6 +61,45 @@ async fn open_file(path: &str) -> std::io::Result<File> {
     AsyncOpen::new(path, O_RDONLY)?.await
 }
 
+/// As httpd does: the directory's index.html if it has one, else an HTML list of its entries.
+async fn send_directory(stream: &TcpStream, path: &str, dir: &File) {
+    let base = path.trim_end_matches('/');
+    if let Ok(index) = open_file(&format!("{base}/index.html")).await {
+        let length = match index.stat().await {
+            Ok(metadata) => metadata.len(),
+            Err(e) => {
+                println!("httpd_rs: stat({base}/index.html) failed: {e}");
+                0
+            }
+        };
+        let _ = send_header(stream, 200, length).await;
+        let _ = send_file(stream, &index).await;
+        return;
+    }
+
+    let mut body = format!("<!DOCTYPE html><html>List of {path}");
+    let mut cookie = 0;
+    loop {
+        match dir.read_dir(cookie).await {
+            Ok(Some((names, next))) => {
+                for name in names {
+                    body.push_str(&format!("<br><a href=\"{base}/{name}\">{name}</a>"));
+                }
+                cookie = next;
+            }
+            Ok(None) => break,
+            Err(e) => {
+                println!("httpd_rs: listing {path} failed: {e}");
+                let _ = send_header(stream, 500, 0).await;
+                return;
+            }
+        }
+    }
+    body.push_str("</html>");
+    let _ = send_header(stream, 200, body.len() as u64).await;
+    let _ = stream.write_all(body.as_bytes()).await;
+}
+
 async fn handle_request(stream: &TcpStream, head: Vec<u8>) {
     let request_line = head.split(|&b| b == b'\n').next().unwrap_or(&[]);
     let mut parts = request_line
@@ -73,6 +112,10 @@ async fn handle_request(stream: &TcpStream, head: Vec<u8>) {
     match open_file(&path).await {
         Ok(file) => {
             let length = match file.stat().await {
+                Ok(metadata) if metadata.is_dir() => {
+                    send_directory(&stream, &path, &file).await;
+                    return;
+                }
                 Ok(metadata) => metadata.len(),
                 Err(e) => {
                     println!("httpd_rs: stat({path}) failed: {e}");

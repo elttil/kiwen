@@ -12,6 +12,7 @@ pub const FS_REPLY_MAX_SIZE: usize = FS_REPLY_HEADER_SIZE + FS_DATA_MAX;
 pub const FS_OP_OPEN: i32 = 1;
 pub const FS_OP_READ: i32 = 2;
 pub const FS_OP_WRITE: i32 = 3;
+pub const FS_OP_GETDENT: i32 = 5;
 pub const FS_OP_STAT: i32 = 6;
 pub const FS_OP_CTL: i32 = 12;
 
@@ -19,6 +20,7 @@ pub const FS_OP_CTL: i32 = 12;
 pub const FS_OFFSET_CURSOR: u64 = u64::MAX;
 
 pub const ERROR_SUCCESS: i32 = 1;
+pub const ERROR_END_OF_DIRECTORY: i32 = 37;
 
 /// `payload` is the path for FS_OP_OPEN, the data for FS_OP_WRITE and the request for FS_OP_CTL,
 /// and empty otherwise.
