@@ -56,6 +56,14 @@ struct term_cell {
 static struct theme theme;
 // Pixels between the window's edge and the grid, on every side.
 static int pad;
+// Where column 0 and row 0 start: `pad` plus half of what is left over past
+// the last column or row, so the grid sits centred.
+static int pad_x, pad_y;
+// Whether the last redraw showed the window as having the keyboard.
+static bool drawn_focused;
+// How far down its cell a line's text starts, half of the line gap, and
+// how tall the text is.
+static int glyph_y, glyph_h = FALLBACK_CELL_H;
 
 // The shared atlas from fontd, or NULL when we are on font8x8.
 static struct ui_font font_storage;
@@ -183,7 +191,7 @@ static size_t shell_in_push(const void *data, size_t len) {
 static void draw_char(u32 *px, u32 fb_w, int col, int row, char c, u32 fg,
                       u32 bg) {
   const unsigned char *bitmap = font8x8_basic[(unsigned char)c & 0x7F];
-  int ox = pad + col * FALLBACK_CELL_W, oy = pad + row * FALLBACK_CELL_H;
+  int ox = pad_x + col * FALLBACK_CELL_W, oy = pad_y + row * FALLBACK_CELL_H;
   for (int i = 0; i < FALLBACK_CELL_W * FALLBACK_CELL_H; i++) {
     int bit_row = i / 8;
     int bit_col = i % 8;
@@ -404,7 +412,9 @@ static void term_font_open(void) {
   font = &font_storage;
   // The grid assumes a monospace face: one advance for every glyph.
   cell_w = ui_font_advance(font);
-  cell_h = ui_font_height(font);
+  cell_h = ui_font_height(font) + theme.terminal_line_gap;
+  glyph_h = ui_font_height(font);
+  glyph_y = theme.terminal_line_gap / 2;
   if (cell_w <= 0) {
     cell_w = FALLBACK_CELL_W;
   }
@@ -415,9 +425,24 @@ static void term_font_open(void) {
   LOG("%s at %dpx, cell %dx%d\n", theme.font, theme.font_size, cell_w, cell_h);
 }
 
+static void fill_rect(u32 *px, u32 width, u32 height, int x0, int y0, int w,
+                      int h, u32 color) {
+  for (int y = y0; y < y0 + h; y++) {
+    if (y < 0 || y >= (int)height) {
+      continue;
+    }
+    for (int x = x0; x < x0 + w; x++) {
+      if (x < 0 || x >= (int)width) {
+        continue;
+      }
+      px[(size_t)y * width + (size_t)x] = color;
+    }
+  }
+}
+
 static void fill_cells(u32 *px, u32 width, u32 height, int col, int row,
                        int count, u32 color) {
-  int x0 = pad + col * cell_w, y0 = pad + row * cell_h;
+  int x0 = pad_x + col * cell_w, y0 = pad_y + row * cell_h;
   for (int y = y0; y < y0 + cell_h; y++) {
     if (y < 0 || y >= (int)height) {
       continue;
@@ -456,11 +481,15 @@ static void term_redraw(u32 *px, u32 width, u32 height) {
     while (col < cols) {
       u32 fg, bg;
       cell_colors(&src[col], &fg, &bg);
+      u8 bold = src[col].attr & TERM_ATTR_BOLD;
       int run = 1;
       while (col + run < cols) {
         u32 nfg, nbg;
         cell_colors(&src[col + run], &nfg, &nbg);
         if (nfg != fg || nbg != bg) {
+          break;
+        }
+        if ((src[col + run].attr & TERM_ATTR_BOLD) != bold) {
           break;
         }
         run++;
@@ -481,7 +510,14 @@ static void term_redraw(u32 *px, u32 width, u32 height) {
       if (last >= 0) {
         out[last + 1] = '\0';
         if (font) {
-          ui_text(&text, pad + col * cell_w, pad + row * cell_h, out, fg);
+          ui_text(&text, pad_x + col * cell_w, pad_y + row * cell_h + glyph_y,
+                  out, fg);
+          // There is no bold face: the second copy a pixel over thickens
+          // every stroke.
+          if (bold) {
+            ui_text(&text, pad_x + col * cell_w + 1,
+                    pad_y + row * cell_h + glyph_y, out, fg);
+          }
         } else {
           for (int i = 0; i <= last; i++) {
             if (' ' != out[i]) {
@@ -495,18 +531,29 @@ static void term_redraw(u32 *px, u32 width, u32 height) {
   }
 
   if (cursor_visible && cursor_line >= top && cursor_line < top + (u64)rows) {
-    int cx = pad + cursor_col * cell_w;
-    int cy = pad + (int)(cursor_line - top) * cell_h;
-    for (int row = cell_h - 2; row < cell_h; row++) {
-      for (int col = 0; col < cell_w; col++) {
-        int x = cx + col, y = cy + row;
-        if (x < 0 || y < 0 || x >= (int)width || y >= (int)height) {
-          continue;
-        }
-        px[(size_t)y * width + (size_t)x] = theme.terminal_cursor;
+    // As tall as the text, not the line gap. With the keyboard a block,
+    // with the character under it in the background colour; without it
+    // a dim outline, so only one window looks ready for typing.
+    int row = (int)(cursor_line - top);
+    int x = pad_x + cursor_col * cell_w;
+    int y = pad_y + row * cell_h + glyph_y;
+    u32 c = theme.terminal_cursor;
+    if (win.focused) {
+      fill_rect(px, width, height, x, y, cell_w, glyph_h, c);
+      char ch = line_at(cursor_line)[cursor_col].ch;
+      if (font && ch > ' ' && ch <= '~') {
+        char under[2] = {ch, '\0'};
+        ui_text(&text, x, y, under, theme.terminal_bg);
       }
+    } else {
+      c = theme.color_dim;
+      fill_rect(px, width, height, x, y, cell_w, 1, c);
+      fill_rect(px, width, height, x, y + glyph_h - 1, cell_w, 1, c);
+      fill_rect(px, width, height, x, y, 1, glyph_h, c);
+      fill_rect(px, width, height, x + cell_w - 1, y, 1, glyph_h, c);
     }
   }
+  drawn_focused = win.focused;
   dirty = false;
 }
 
@@ -1233,6 +1280,8 @@ static void term_fit_grid(void) {
   if (rows < 1) {
     rows = 1;
   }
+  pad_x = pad + ((int)win.width - 2 * pad - cols * cell_w) / 2;
+  pad_y = pad + ((int)win.height - 2 * pad - rows * cell_h) / 2;
   // Only the column needs clamping: cursor_line is a buffer coordinate.
   if (cursor_col >= cols) {
     cursor_col = cols - 1;
@@ -1312,6 +1361,10 @@ static void term_poll(void) {
     term_fit_grid();
     dirty = true;
     LOG("resized to %ux%u (%dx%d cells)\n", win.width, win.height, cols, rows);
+  }
+  // The cursor is drawn differently with and without the keyboard.
+  if (win.focused != drawn_focused) {
+    dirty = true;
   }
 
   for (int i = 0; i < TERM_DRAIN_MAX; i++) {
