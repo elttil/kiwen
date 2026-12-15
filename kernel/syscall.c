@@ -102,17 +102,15 @@ static WARN_UNUSED err_t syscall_randomfill(u64 buffer, u32 size) {
   return ERROR_SUCCESS;
 }
 
-static WARN_UNUSED err_t syscall_alloc_mint(int parent_od, u64 tier,
-                                            u64 virtual_limit,
-                                            u64 resident_limit, u64 out_od) {
+static WARN_UNUSED err_t syscall_alloc_mint(int parent_od, u64 tier, u64 limit,
+                                            u64 out_od) {
   struct ubuf out;
   TRY(ubuf_user(out_od, sizeof(int), &out));
-  return task_alloc_mint(parent_od, tier, virtual_limit, resident_limit, out);
+  return task_alloc_mint(parent_od, tier, limit, out);
 }
 
-static WARN_UNUSED err_t syscall_alloc_reduce(int od, u64 virtual_limit,
-                                              u64 resident_limit) {
-  return task_alloc_reduce(od, virtual_limit, resident_limit);
+static WARN_UNUSED err_t syscall_alloc_reduce(int od, u64 limit) {
+  return task_alloc_reduce(od, limit);
 }
 
 static WARN_UNUSED err_t syscall_shm_create(u64 length, int alloc_od,
@@ -640,10 +638,9 @@ static WARN_UNUSED err_t syscall_dispatch(struct syscall_arguments *regs) {
   case SYS_IRQ_ACK:
     return syscall_irq_ack(od_arg(args[0]));
   case SYS_ALLOC_MINT:
-    return syscall_alloc_mint(od_arg(args[0]), args[1], args[2], args[3],
-                              args[4]);
+    return syscall_alloc_mint(od_arg(args[0]), args[1], args[2], args[3]);
   case SYS_ALLOC_REDUCE:
-    return syscall_alloc_reduce(od_arg(args[0]), args[1], args[2]);
+    return syscall_alloc_reduce(od_arg(args[0]), args[1]);
   case SYS_SHM_CREATE:
     return syscall_shm_create(args[0], od_arg(args[2]), args[1]);
   case SYS_IO_PORT_READ:

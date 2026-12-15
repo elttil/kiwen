@@ -22,7 +22,7 @@ static void sandbox_with_allocator(struct sandbox *sb) {
   sandbox_init(sb);
   int allocator;
   REQUIRE_OK(sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                           (u64)256 << 20, ((u64)64 << 20) / 4096, &allocator));
+                           ((u64)64 << 20) / 4096, &allocator));
   REQUIRE_POSIX(sandbox_add_mount(sb, "/mem/self", allocator, O_RDWR));
   REQUIRE_POSIX(sandbox_keep_od(sb, 1));
 }

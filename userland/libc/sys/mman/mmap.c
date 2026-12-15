@@ -38,15 +38,12 @@ void sa_adopt_default_allocator(void) {
   }
 }
 
-err_t sa_alloc_mint(int parent, u64 tier, u64 virtual_limit, u64 resident_limit,
-                    int *out_od) {
-  return syscall(SYS_ALLOC_MINT, parent, tier, virtual_limit, resident_limit,
-                 (u64)out_od);
+err_t sa_alloc_mint(int parent, u64 tier, u64 limit, int *out_od) {
+  return syscall(SYS_ALLOC_MINT, parent, tier, limit, (u64)out_od, 0);
 }
 
-err_t sa_alloc_reduce(int allocator, u64 virtual_limit, u64 resident_limit) {
-  return syscall(SYS_ALLOC_REDUCE, allocator, virtual_limit, resident_limit, 0,
-                 0);
+err_t sa_alloc_reduce(int allocator, u64 limit) {
+  return syscall(SYS_ALLOC_REDUCE, allocator, limit, 0, 0, 0);
 }
 
 err_t sa_mmap(void *addr, size_t length, int prot, int flags, int od,

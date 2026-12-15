@@ -312,7 +312,7 @@ static size_t commit_all(int a) {
 }
 
 STRESS_TEST(stress_exhaustion_then_recovery) {
-  int a = mem_mint(ALLOC_TIER_BEST_EFFORT, 64 * MIB, 512);
+  int a = mem_mint(ALLOC_TIER_BEST_EFFORT, 512);
   size_t baseline = commit_all(a);
   CHECK_GT(baseline, 400);
   u64 rounds = test_scale(4);

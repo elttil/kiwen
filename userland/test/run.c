@@ -20,7 +20,6 @@
 #define IDLE_LIMIT_MS 120000
 
 // Each binary's budget, minted from the runner's own allocator.
-#define BINARY_VIRTUAL_LIMIT ((u64)8 << 30)
 #define BINARY_RESIDENT_FRAMES (((u64)1 << 30) / 4096)
 
 struct binary {
@@ -241,8 +240,7 @@ static bool start(struct binary *b) {
   err_t e;
   if (ERROR_SUCCESS !=
       (e = sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                         BINARY_VIRTUAL_LIMIT, BINARY_RESIDENT_FRAMES,
-                         &allocator))) {
+                         BINARY_RESIDENT_FRAMES, &allocator))) {
     out("CRASH   %s.- allocator mint failed: %s (%d)\n", b->name, error_name(e),
         e);
     return false;

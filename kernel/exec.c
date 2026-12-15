@@ -130,10 +130,11 @@ static WARN_UNUSED err_t exec_load(const void *blob, size_t length,
   size_t base;
   TRY(elf_parse_memory(blob, length, &image_bytes, &base));
 
-  // Admission check only: elf_load_memory() charges each PT_LOAD after
+  // Bounds the ring-0 time elf_load_memory() spends mapping the image, after
   // task_delete_maps(), when a refusal has nothing left to return into.
-  TRY(alloc_charge_virtual(alloc, image_bytes));
-  alloc_credit_virtual(alloc, image_bytes);
+  if (image_bytes > ALLOC_MAX_RESERVATION) {
+    return ERROR_NO_MEMORY;
+  }
 
   u64 stack_needed;
   TRY(stack_bytes_required(args, num_of_args, envs, num_of_envs, mounts_length,

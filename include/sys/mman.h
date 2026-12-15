@@ -48,10 +48,9 @@ void sa_adopt_default_allocator(void);
 // named explicitly.
 int sa_default_allocator(void);
 // Mints an allocator derived from `parent`, as SYS_ALLOC_MINT.
-err_t sa_alloc_mint(int parent, u64 tier, u64 virtual_limit, u64 resident_limit,
-                    int *out_od);
+err_t sa_alloc_mint(int parent, u64 tier, u64 limit, int *out_od);
 // Narrows `allocator` in place, as SYS_ALLOC_REDUCE.
-err_t sa_alloc_reduce(int allocator, u64 virtual_limit, u64 resident_limit);
+err_t sa_alloc_reduce(int allocator, u64 limit);
 err_t sa_munmap(void *addr, size_t length);
 err_t sa_mprotect(void *addr, size_t length, int prot);
 int mprotect(void *addr, size_t length, int prot);

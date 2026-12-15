@@ -520,8 +520,8 @@ TEST_CASE(orphan_survives_and_init_reaps_it, 20000, 0) {
 
 TEST(fork_from_a_tiny_allocator_fails_cleanly) {
   int tiny;
-  REQUIRE_OK(sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                           65536, 4, &tiny));
+  REQUIRE_OK(
+      sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT, 4, &tiny));
   int self;
   REQUIRE_OK(sa_process_self(&self));
   u64 before = 0, after = 0;

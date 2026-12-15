@@ -44,7 +44,6 @@
 #define SIV_THUMB_BUDGET ((u64)32 << 20)
 #define SIV_FULL_BUDGET ((u64)256 << 20)
 
-#define SIV_DECODER_VIRTUAL ((u64)2 << 30)
 #define SIV_DECODER_RESIDENT_FRAMES (((u64)512 << 20) / 4096)
 
 #define SIV_BG 0xFF101010
@@ -1020,8 +1019,7 @@ int main(int argc, char **argv) {
   err_t e;
   if (ERROR_SUCCESS !=
       (e = sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                         SIV_DECODER_VIRTUAL, SIV_DECODER_RESIDENT_FRAMES,
-                         &decoder_allocator))) {
+                         SIV_DECODER_RESIDENT_FRAMES, &decoder_allocator))) {
     LOG("could not mint the decoder's allocator: %s (%d)\n", error_name(e), e);
     return 1;
   }

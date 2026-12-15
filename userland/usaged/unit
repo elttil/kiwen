@@ -2,4 +2,4 @@ exec     = /bin/usaged /sys/usage /proc/init /ipc/usage
 provides = usage as /ipc/usage
 grant    = /sys/usage as /sys/usage
 grant    = /proc/init as /proc/init
-memory   = 16M 4M
+memory   = 4M

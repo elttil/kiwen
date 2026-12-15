@@ -667,7 +667,6 @@ int main(int argc, char **argv) {
   int allocator;
   if (ERROR_SUCCESS !=
       (e = sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                         2 * HTTPD_BODY_BUFFER_BYTES,
                          HTTPD_BODY_BUFFER_BYTES / 4096 + 16, &allocator))) {
     LOG("minting the body buffer's allocator failed: %s (%d)\n", error_name(e),
         e);

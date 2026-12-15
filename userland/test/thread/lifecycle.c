@@ -624,8 +624,8 @@ TEST(tight_allocator_fails_and_recovers) {
   enum { MAX = 64 };
   static struct thread t[MAX];
   int bounded = -1;
-  REQUIRE_OK(sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                           8 << 20, 64, &bounded));
+  REQUIRE_OK(sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT, 64,
+                           &bounded));
   err_t last = ERROR_SUCCESS;
   u32 n = tight_fill(t, MAX, bounded, bounded, &last);
   CHECK_GE(n, 1);
@@ -666,8 +666,8 @@ TEST(create_join_churn) {
 
 TEST_CASE(bounded_churn_does_not_leak, 60000, 0) {
   int bounded = -1;
-  REQUIRE_OK(sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                           8 << 20, 512, &bounded));
+  REQUIRE_OK(sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT, 512,
+                           &bounded));
   int alloc = sa_default_allocator();
   u64 rounds = test_scale(1000);
   u64 done = 0;
@@ -690,8 +690,8 @@ TEST(handle_allocator_exhaustion) {
   enum { MAX = 1024 };
   static struct thread t[MAX];
   int small = -1;
-  REQUIRE_OK(sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                           1 << 20, 8, &small));
+  REQUIRE_OK(
+      sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT, 8, &small));
   int alloc = sa_default_allocator();
   u32 n = 0;
   err_t e = ERROR_SUCCESS;

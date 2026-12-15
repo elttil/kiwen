@@ -5,4 +5,4 @@ grant    = /hw/ps2_data as io_port/data
 grant    = /hw/ps2_status as io_port/status
 grant    = /hw/ps2_keyboard_irq as irq/keyboard optional
 grant    = /hw/ps2_mouse_irq as irq/mouse optional
-memory   = 16M 1M reserved
+memory   = 1M reserved

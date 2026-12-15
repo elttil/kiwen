@@ -331,9 +331,6 @@ WARN_UNUSED err_t task_copy_mappings(struct process *p, struct object *alloc);
 WARN_UNUSED bool task_fork_mapped_pages(struct process *p,
                                         struct object *alloc);
 void task_free_mapping_copies(struct process *p, struct process *parent);
-WARN_UNUSED err_t task_charge_child_mappings(struct process *p,
-                                             struct object *alloc);
-void task_credit_child_mappings(struct process *p, u32 upto);
 // Frees tasks that died and have since left their core.
 void task_free_retired(void);
 WARN_UNUSED err_t task_od_dup2(struct object *alloc, int old_od, int new_od);

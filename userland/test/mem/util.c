@@ -185,15 +185,13 @@ int mem_lowest_free_od(void) {
   return od;
 }
 
-int mem_mint(u64 tier, u64 virtual_limit, u64 resident_frames) {
+int mem_mint(u64 tier, u64 limit) {
   int od = -1;
   err_t e;
   if (ERROR_SUCCESS !=
-      (e = sa_alloc_mint(sa_default_allocator(), tier, virtual_limit,
-                         resident_frames, &od))) {
-    test_check_fail(__FILE__, __LINE__, "alloc_mint(%llu, %llu): %s (%d)",
-                    (unsigned long long)virtual_limit,
-                    (unsigned long long)resident_frames, error_name(e), e);
+      (e = sa_alloc_mint(sa_default_allocator(), tier, limit, &od))) {
+    test_check_fail(__FILE__, __LINE__, "alloc_mint(%llu): %s (%d)",
+                    (unsigned long long)limit, error_name(e), e);
     test_abort();
   }
   return od;

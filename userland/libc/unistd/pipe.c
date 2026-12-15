@@ -18,8 +18,8 @@ static err_t endpoint_find(int *out_endpoint) {
 
 static err_t pipe_request(int endpoint, int allocator, int fd[2]) {
   int budget;
-  TRY(sa_alloc_mint(allocator, ALLOC_TIER_BEST_EFFORT, PIPE_BUDGET_VIRTUAL,
-                    PIPE_BUDGET_FRAMES, &budget));
+  TRY(sa_alloc_mint(allocator, ALLOC_TIER_BEST_EFFORT, PIPE_BUDGET_FRAMES,
+                    &budget));
   struct pipe_request req = {.op = PIPE_OP_CREATE};
   int reply_reader;
   err_t e = sa_ipc_call_from(allocator, endpoint, &req, sizeof(req), &budget, 1,

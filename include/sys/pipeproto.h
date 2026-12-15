@@ -40,7 +40,6 @@ _Static_assert(4 == sizeof(struct pipe_reply), "pipe_reply is ABI");
 // What sa_pipe_from() mints for one pipe. Frames: the buffer and the parked
 // write, plus both connections' queues at their fullest and the kernel heap
 // pages behind them.
-#define PIPE_BUDGET_VIRTUAL (PIPE_BUFFER_SIZE + PIPE_PARKED_WRITE_SIZE)
 #define PIPE_BUDGET_FRAMES 64
 
 #ifdef __cplusplus

@@ -146,45 +146,6 @@ struct object *task_alloc_for_fault(struct process *p, void *address) {
   return map->allocator;
 }
 
-// Slot-indexed, so a partial charge unwinds exactly the slots it touched.
-void task_credit_child_mappings(struct process *p, u32 upto) {
-  for (u32 i = 0; i < upto; i++) {
-    struct memory_mapping *map;
-    if (!list_memory_get(&p->mappings, i, &map)) {
-      break;
-    }
-    if (!map) {
-      continue;
-    }
-    alloc_credit_virtual(map->allocator, align_up_int(map->length, PAGE_SIZE));
-  }
-}
-
-// Address space only; frame_alloc() charges copied frames. An object mapping
-// keeps its payer.
-WARN_UNUSED err_t task_charge_child_mappings(struct process *p,
-                                             struct object *alloc) {
-  for (u32 i = 0;; i++) {
-    struct memory_mapping *map;
-    if (!list_memory_get(&p->mappings, i, &map)) {
-      return ERROR_SUCCESS;
-    }
-    if (!map) {
-      continue;
-    }
-    if (!map->obj) {
-      // process_fork() takes the reference once nothing can fail.
-      map->allocator = alloc;
-    }
-    err_t rc = alloc_charge_virtual(map->allocator,
-                                    align_up_int(map->length, PAGE_SIZE));
-    if (ERROR_SUCCESS != rc) {
-      task_credit_child_mappings(p, i);
-      return rc;
-    }
-  }
-}
-
 // The calling process's pages into p->directory, in address order so
 // neighbours share a table. Under the caller's mappings_lock.
 WARN_UNUSED bool task_fork_mapped_pages(struct process *p,
@@ -200,7 +161,9 @@ WARN_UNUSED bool task_fork_mapped_pages(struct process *p,
   return ok;
 }
 
-// task_free_mapping_copies() finds copies by comparing slots.
+// task_free_mapping_copies() finds copies by comparing slots. A private
+// mapping's copy is paid for by `alloc`, which its first write charges; an
+// object mapping keeps its payer.
 WARN_UNUSED err_t task_copy_mappings(struct process *p, struct object *alloc) {
   for (u32 i = 0; i < p->mappings.length; i++) {
     struct memory_mapping *map;
@@ -215,6 +178,10 @@ WARN_UNUSED err_t task_copy_mappings(struct process *p, struct object *alloc) {
       return ERROR_NO_MEMORY;
     }
     *copy = *map;
+    if (!copy->obj) {
+      // process_fork() takes the reference once nothing can fail.
+      copy->allocator = alloc;
+    }
     if (!list_memory_set(&p->mappings, alloc, i, copy)) {
       kfree(copy);
       return ERROR_NO_MEMORY;
@@ -308,8 +275,8 @@ WARN_UNUSED static err_t allocate(struct memory_mapping *map, void *addr,
   return ERROR_SUCCESS;
 }
 
-// elf_load_memory() has already reserved `address`. Only address space is
-// charged here; frame_alloc() charges each page as it faults.
+// elf_load_memory() has already reserved `address`. frame_alloc() charges
+// each page as it faults.
 WARN_UNUSED err_t task_add_image_mapping(void *address, size_t length,
                                          struct object *alloc) {
   struct memory_mapping *map = kmalloc_from(alloc, sizeof(*map));
@@ -322,12 +289,6 @@ WARN_UNUSED err_t task_add_image_mapping(void *address, size_t length,
   map->length = length;
   map->prot = PROT_READ | PROT_WRITE | PROT_EXEC;
   map->flags = MAP_ANONYMOUS | MAP_PRIVATE;
-
-  err_t rc = alloc_charge_virtual(alloc, align_up_int(length, PAGE_SIZE));
-  if (ERROR_SUCCESS != rc) {
-    kfree(map);
-    return rc;
-  }
 
   // release_removed() drops this once.
   atomic_fetch_add_u32(&alloc->references, 1);
@@ -349,7 +310,6 @@ WARN_UNUSED err_t task_add_image_mapping(void *address, size_t length,
   task_mappings_unlock(p);
   return ERROR_SUCCESS;
 err_add_image_mapping:
-  alloc_credit_virtual(alloc, align_up_int(length, PAGE_SIZE));
   object_release(alloc);
   kfree(map);
   return ERROR_NO_MEMORY;
@@ -359,7 +319,6 @@ err_add_image_mapping:
 static void unmap_range(struct memory_mapping *map, vaddr_t start, vaddr_t end,
                         struct mmu_unmap_batch *batch) {
   mmu_unmap_frames_batched((void *)start, end - start, !map->obj, batch);
-  alloc_credit_virtual(map->allocator, end - start);
 }
 
 // Under mappings_lock. The references go in release_removed(), once it is
@@ -569,6 +528,10 @@ static WARN_UNUSED err_t task_mmap_locked(struct process *p,
                                           size_t length, int prot, int flags,
                                           int od, off_t offset, void **out,
                                           u32 *out_index) {
+  // Bounds the ring-0 time spent writing its page-table entries.
+  if (length > ALLOC_MAX_RESERVATION) {
+    return ERROR_NO_MEMORY;
+  }
   struct memory_mapping *map = kmalloc_from(alloc, sizeof(*map));
   if (!map) {
     return ERROR_NO_MEMORY;
@@ -588,41 +551,14 @@ static WARN_UNUSED err_t task_mmap_locked(struct process *p,
   }
 
   err_t rc;
-
-  // Charged before the region exists, so a refusal costs nothing to undo.
-  if (ERROR_SUCCESS !=
-      (rc = alloc_charge_virtual(alloc, align_up_int(length, PAGE_SIZE)))) {
-    kfree(map);
-    list_memory_remove(&p->mappings, index);
-    return rc;
-  }
-
   if (ERROR_SUCCESS !=
       (rc = allocate(map, addr, length, prot, flags, od, offset, out, alloc))) {
-    alloc_credit_virtual(alloc, align_up_int(length, PAGE_SIZE));
     kfree(map);
     list_memory_remove(&p->mappings, index);
     return rc;
   }
 
-  // An object mapped whole can exceed the request; charge what is mapped.
-  u64 charged = align_up_int(length, PAGE_SIZE);
-  u64 occupied = align_up_int(map->length, PAGE_SIZE);
-  if (occupied > charged) {
-    rc = alloc_charge_virtual(alloc, occupied - charged);
-    if (ERROR_SUCCESS != rc) {
-      mmu_unmap_frames(map->address, map->length, false);
-      if (map->obj) {
-        object_release(map->obj);
-      }
-      alloc_credit_virtual(alloc, charged);
-      kfree(map);
-      list_memory_remove(&p->mappings, index);
-      return rc;
-    }
-  }
-
-  // Keeps the allocator alive until this mapping credits it back.
+  // Keeps the allocator alive while a fault in this mapping can charge it.
   atomic_fetch_add_u32(&alloc->references, 1);
   map->allocator = alloc;
   order_insert(p, index);

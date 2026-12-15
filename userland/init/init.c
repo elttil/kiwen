@@ -444,9 +444,8 @@ static bool service_allocator(struct service *s, int *out_allocator) {
     tier = ALLOC_TIER_RESERVED;
   }
   err_t e;
-  if (ERROR_SUCCESS !=
-      (e = sa_alloc_mint(sa_default_allocator(), tier, m->virtual_limit,
-                         m->resident_frames, out_allocator))) {
+  if (ERROR_SUCCESS != (e = sa_alloc_mint(sa_default_allocator(), tier,
+                                          m->resident_frames, out_allocator))) {
     LOG("'" SV_FMT "': could not mint its allocator: %s (%d)\n",
         SV_FMT_ARG(s->u.name), error_name(e), e);
     return false;

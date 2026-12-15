@@ -18,7 +18,6 @@
 #define THEME_PATH "/graphics/wm/theme"
 #define STDIN_PATH_MAX 1024
 
-#define DECODER_VIRTUAL ((u64)1 << 30)
 #define DECODER_RESIDENT_FRAMES (((u64)256 << 20) / 4096)
 
 static void usage(void) {
@@ -94,8 +93,7 @@ static bool decode(const char *path, int *out_shm, struct image_info *info) {
   err_t e;
   if (ERROR_SUCCESS !=
       (e = sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                         DECODER_VIRTUAL, DECODER_RESIDENT_FRAMES,
-                         &allocator))) {
+                         DECODER_RESIDENT_FRAMES, &allocator))) {
     fprintf(stderr, "wallpaper: no allocator for the decoder: %s (%d)\n",
             error_name(e), e);
     return false;

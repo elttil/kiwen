@@ -335,11 +335,8 @@ static bool unit_parse_memory(struct unit *u, struct sv value) {
     return unit_end(value);
   }
 
-  if (!unit_parse_size(word, &u->memory.virtual_limit)) {
-    return false;
-  }
   u64 resident;
-  if (!unit_parse_size(unit_word(&value), &resident)) {
+  if (!unit_parse_size(word, &resident)) {
     return false;
   }
   if (0 != resident % FRAME_SIZE) {

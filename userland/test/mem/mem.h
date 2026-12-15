@@ -49,7 +49,7 @@ bool mem_self_usage(struct usage_process *out);
 bool mem_system_usage(struct usage_system *out);
 int mem_lowest_free_od(void);
 
-int mem_mint(u64 tier, u64 virtual_limit, u64 resident_frames);
+int mem_mint(u64 tier, u64 limit);
 
 __attribute__((noreturn)) void mem_raw_exit(u64 code);
 

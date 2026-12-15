@@ -10,7 +10,7 @@
 #include "mem.h"
 
 static int payer(void) {
-  return mem_mint(ALLOC_TIER_BEST_EFFORT, 64 * MIB, 4096);
+  return mem_mint(ALLOC_TIER_BEST_EFFORT, 4096);
 }
 
 // Made before the payer closes, so no new struct object can reuse its slot.
@@ -115,7 +115,7 @@ TEST(payer_closed_under_child_allocator) {
   int kp = watcher();
   int s = payer();
   int c = -1;
-  REQUIRE_OK(sa_alloc_mint(s, ALLOC_TIER_BEST_EFFORT, 16 * MIB, 1024, &c));
+  REQUIRE_OK(sa_alloc_mint(s, ALLOC_TIER_BEST_EFFORT, 1024, &c));
   release_payer(s);
   watch(kp, c);
   void *p = NULL;

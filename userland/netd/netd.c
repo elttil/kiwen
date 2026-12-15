@@ -83,8 +83,7 @@ static void nic_buffer_get(void) {
   int allocator;
   if (ERROR_SUCCESS !=
       (e = sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                         2 * NIC_BUFFER_BYTES, NIC_BUFFER_BYTES / 4096 + 16,
-                         &allocator))) {
+                         NIC_BUFFER_BYTES / 4096 + 16, &allocator))) {
     LOG("minting the NIC buffer's allocator failed: %s (%d)\n", error_name(e),
         e);
     return;

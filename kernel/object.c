@@ -27,8 +27,7 @@ struct object kernel_allocator = {
     .as.allocator =
         {
             .tier = ALLOC_TIER_BEST_EFFORT,
-            .virtual_limit = ALLOC_NO_LIMIT,
-            .resident_limit = ALLOC_NO_LIMIT,
+            .limit = ALLOC_NO_LIMIT,
         },
     .references = 1,
 };

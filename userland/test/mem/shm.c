@@ -271,7 +271,7 @@ TEST(shm_outlives_its_creator) {
 }
 
 TEST(shm_charged_to_its_allocator) {
-  int alloc = mem_mint(ALLOC_TIER_BEST_EFFORT, 64 * MIB, 64);
+  int alloc = mem_mint(ALLOC_TIER_BEST_EFFORT, 64);
   int od = -1;
   REQUIRE_OK(sa_shm_create_from(alloc, 256 * PAGE, &od));
   void *p = NULL;
@@ -332,7 +332,7 @@ static bool page_reads_zero(char *p, size_t page, size_t n) {
 // kheap, the size the next shm's frame table is carved from.
 TEST(shm_growth_never_exposes_other_frames) {
   for (size_t n = 2; n <= 12; n++) {
-    int alloc = mem_mint(ALLOC_TIER_BEST_EFFORT, 64 * MIB, 512);
+    int alloc = mem_mint(ALLOC_TIER_BEST_EFFORT, 512);
     int first = -1, second = -1;
     REQUIRE_OK(sa_shm_create_from(alloc, (n + 1) * PAGE, &first));
     char *a = shm_map_ok(first, (n + 1) * PAGE, 0);

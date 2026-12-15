@@ -87,7 +87,6 @@ enum unit_memory_type {
 
 struct unit_memory {
   enum unit_memory_type type;
-  u64 virtual_limit;
   u64 resident_frames;
 };
 

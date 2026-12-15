@@ -212,8 +212,8 @@ static err_t c_recv_timeout(struct uctx *x, u64 p) {
 }
 
 static err_t c_alloc_mint(struct uctx *x, u64 p) {
-  return syscall(SYS_ALLOC_MINT, (u64)x->alloc, ALLOC_TIER_BEST_EFFORT, MIB, 16,
-                 p);
+  return syscall(SYS_ALLOC_MINT, (u64)x->alloc, ALLOC_TIER_BEST_EFFORT, 16, p,
+                 0);
 }
 
 static err_t c_shm_create(struct uctx *x, u64 p) {

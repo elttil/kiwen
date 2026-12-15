@@ -446,7 +446,7 @@ static int handoff_a(void *arg) {
   struct handoff *h = arg;
   char *r = mem_map(HANDOFF_LENGTH);
   mem_fill(r, HANDOFF_LENGTH, 1);
-  int x = mem_mint(ALLOC_TIER_BEST_EFFORT, (u64)4 << 30, h->limit);
+  int x = mem_mint(ALLOC_TIER_BEST_EFFORT, h->limit);
   pid_t pid = -1;
   int child = -1;
   err_t e;

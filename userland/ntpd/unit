@@ -2,4 +2,4 @@ exec     = /bin/ntpd /sys/adjtime
 requires = clock as /ipc/clock ro
 requires = net as /ipc/net
 grant    = /sys/adjtime as /sys/adjtime
-memory   = 32M 8M
+memory   = 8M

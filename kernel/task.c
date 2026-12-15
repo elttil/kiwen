@@ -1540,20 +1540,15 @@ static WARN_UNUSED err_t process_fork(struct object *alloc, struct task *task,
     goto fail_copies;
   }
 
-  // Before the directory is built, so a refusal costs nothing to undo.
-  err = task_charge_child_mappings(p, alloc);
-  if (ERROR_SUCCESS != err) {
-    goto fail_copies;
-  }
   p->directory = mmu_directory_create(alloc);
   if (!p->directory) {
     err = ERROR_NO_MEMORY;
-    goto fail_charge_mappings;
+    goto fail_copies;
   }
   if (!task_fork_mapped_pages(p, alloc)) {
     mmu_fork_abort(p->directory);
     err = ERROR_NO_MEMORY;
-    goto fail_charge_mappings;
+    goto fail_copies;
   }
   task->tcb.cr3 = p->directory->physical;
 
@@ -1611,8 +1606,6 @@ static WARN_UNUSED err_t process_fork(struct object *alloc, struct task *task,
   *out = p;
   return ERROR_SUCCESS;
 
-fail_charge_mappings:
-  task_credit_child_mappings(p, p->mappings.length);
 fail_copies:
   task_free_mapping_copies(p, parent);
   list_memory_free(&p->mappings);

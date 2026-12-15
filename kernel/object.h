@@ -156,10 +156,8 @@ struct object {
     } thread;
     struct {
       enum alloc_tier tier;
-      u64 virtual_limit;
-      u64 virtual_spent;
-      u64 resident_limit; // in frames, the frame allocator's unit
-      u64 resident_spent; // in frames
+      u64 limit; // in frames, the frame allocator's unit
+      u64 spent; // in frames
       // The allocator this one was minted from, with a reference held, so a
       // dying allocator always has a live parent to credit and to hand its
       // outstanding frames to. Set by every mint; NULL only on

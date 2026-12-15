@@ -133,8 +133,8 @@ int small_allocator(u64 frames) {
   int alloc;
   err_t e;
   if (ERROR_SUCCESS !=
-      (e = sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                         (u64)64 << 20, frames, &alloc))) {
+      (e = sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT, frames,
+                         &alloc))) {
     test_check_fail(__FILE__, __LINE__, "sa_alloc_mint: %s (%d)", error_name(e),
                     e);
     test_abort();

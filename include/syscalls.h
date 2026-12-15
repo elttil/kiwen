@@ -81,19 +81,20 @@ enum alloc_tier {
 // No limit. Only the root allocator, init's, carries it.
 #define ALLOC_NO_LIMIT ((u64) - 1)
 
-// The most address space one call may reserve, whatever its allocator allows.
+// The most address space one mmap may reserve, whatever its allocator allows.
 #define ALLOC_MAX_RESERVATION ((u64)256 << 20)
 
 // Every allocating syscall takes the allocator that pays as an od, and no
 // value means "none". A channel's funder cannot be spent as an allocator.
+// An allocator's limit is in frames: user pages, page tables and the
+// kernel's own objects all count against it.
 //
-// SYS_ALLOC_MINT(parent, tier, virtual_limit, resident_limit, int *out_od): an
-// allocator that can name only what `parent` still has. A reserved mint is
-// itself charged to `parent`.
+// SYS_ALLOC_MINT(parent, tier, limit, int *out_od): an allocator that can name
+// only what `parent` still has. A reserved mint is itself charged to `parent`.
 #define SYS_ALLOC_MINT 62
-// SYS_ALLOC_REDUCE(od, virtual_limit, resident_limit): each limit becomes the
-// lower of it and the current one (ALLOC_NO_LIMIT keeps it), for every holder.
-// Refused below what is already spent.
+// SYS_ALLOC_REDUCE(od, limit): the limit becomes the lower of `limit` and the
+// current one (ALLOC_NO_LIMIT keeps it), for every holder. Refused below what
+// is already spent.
 #define SYS_ALLOC_REDUCE 63
 
 // Record layouts for these are in sys/usage.h.

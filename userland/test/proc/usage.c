@@ -477,8 +477,8 @@ TEST(usage_snapshot_of_many_children) {
 }
 
 static err_t mint_resident(u64 frames, int *out) {
-  return sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                       1ull << 20, frames, out);
+  return sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT, frames,
+                       out);
 }
 
 TEST(usage_snapshot_allocator_checks) {
@@ -498,7 +498,7 @@ TEST(usage_snapshot_allocator_checks) {
   int tight = -1;
   REQUIRE_OK(mint_resident(1, &tight));
   // The records fit in one frame.
-  REQUIRE_OK(sa_alloc_reduce(tight, ALLOC_NO_LIMIT, 0));
+  REQUIRE_OK(sa_alloc_reduce(tight, 0));
   CHECK_ERR(snapshot_from(self, records, RECORDS, &total, tight),
             ERROR_NO_MEMORY);
   total = 0;
@@ -507,7 +507,7 @@ TEST(usage_snapshot_allocator_checks) {
   int roomy = -1;
   REQUIRE_OK(mint_resident(64, &roomy));
   CHECK_OK(snapshot_from(self, records, RECORDS, &total, roomy));
-  CHECK_OK(sa_alloc_reduce(roomy, ALLOC_NO_LIMIT, 0));
+  CHECK_OK(sa_alloc_reduce(roomy, 0));
   close(tight);
   close(roomy);
   close(self);
