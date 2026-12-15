@@ -1295,6 +1295,23 @@ static void term_fit_grid(void) {
   screen_fit();
 }
 
+// A full-screen program such as vim asks for the size again only when its
+// group is sent SIGWINCH.
+static void term_refit(void) {
+  int cols_was = cols;
+  int rows_was = rows;
+  term_fit_grid();
+  if (cols == cols_was) {
+    if (rows == rows_was) {
+      return;
+    }
+  }
+  err_t e;
+  if (ERROR_SUCCESS != (e = sa_signal_send(shell_group, SIGWINCH))) {
+    LOG("could not tell sh the size changed: %s (%d)\n", error_name(e), e);
+  }
+}
+
 static u64 last_service = 0;
 
 // fs_server drops a watch once it fires.
@@ -1383,7 +1400,7 @@ static void theme_reload(void) {
   pad = theme.terminal_padding;
   palette_init();
   term_font_open();
-  term_fit_grid();
+  term_refit();
   dirty = true;
 }
 
@@ -1416,7 +1433,7 @@ static void term_poll(void) {
   }
 
   if (gfx_take_resized(&win)) {
-    term_fit_grid();
+    term_refit();
     dirty = true;
     LOG("resized to %ux%u (%dx%d cells)\n", win.width, win.height, cols, rows);
   }

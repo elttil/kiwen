@@ -5,8 +5,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// POSIX numbers, so Unix programs build. Notification signals
-// (SIGWINCH, SIGPIPE, SIGIO, alarm()) are never sent.
+// POSIX numbers, so Unix programs build. Of the notification signals only
+// SIGWINCH is sent, by terminal when its grid changes; SIGPIPE, SIGIO and
+// alarm() are never sent.
 
 #define SIGHUP 1
 #define SIGINT 2
