@@ -441,7 +441,6 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
   for (;;) {
     lock_release(&kpoll->lock);
     task_legacy_switch();
-    __asm__("cli");
     lock_acquire(&kpoll->lock);
 
     err = kpoll_final(kpoll, events, nevents, &c);

@@ -58,8 +58,8 @@ asm_syscall_handler:
 ; rsp must point at a struct syscall_arguments (kernel/syscall.h) and
 ; rax hold the value userland sees.
 syscall_restore_and_sysret:
-	; An IRQ after the swapgs or pop rsp would run on the user's GS or stack.
-	cli
+	; IF is 0 here, as everywhere in the kernel outside its idle sti/hlt, so
+	; no IRQ can land after the swapgs or pop rsp on the user's GS or stack.
 	pop rbx
 	pop rcx
 	pop rdx
@@ -88,7 +88,6 @@ syscall_restore_and_sysret:
 ; task_first_run() (kernel/task.c).
 global syscall_return_to_user
 syscall_return_to_user:
-	cli
 	mov rsp, rdi
 	mov rax, rsi
 	jmp syscall_restore_and_sysret
@@ -529,7 +528,6 @@ interrupt_stub:
 
 ; rsp must point at a struct cpu_status (kernel/arch/amd64/idt.h).
 interrupt_restore_and_iret:
-	cli
 	test byte [rsp + FRAME_CS], 3
 	jz .to_kernel
 	swapgs
@@ -543,7 +541,6 @@ interrupt_restore_and_iret:
 ; Enters userland through the struct cpu_status at rdi.
 global interrupt_return_to_user
 interrupt_return_to_user:
-	cli
 	mov rsp, rdi
 	jmp interrupt_restore_and_iret
 

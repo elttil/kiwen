@@ -173,7 +173,6 @@ static void int_apic_clock(struct cpu_status *r) {
     apic_need_resched[core_id_get()] = true;
     return;
   }
-  __asm__("cli");
   task_legacy_switch();
 }
 
@@ -183,7 +182,6 @@ static void int_apic_reschedule(struct cpu_status *r) {
     apic_need_resched[core_id_get()] = true;
     return;
   }
-  __asm__("cli");
   task_legacy_switch();
 }
 

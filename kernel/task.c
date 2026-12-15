@@ -1395,7 +1395,6 @@ void syscall_return_to_user(struct syscall_arguments *frame, u64 result)
     __attribute__((noreturn));
 
 __attribute__((noreturn)) static void task_first_run(void) {
-  __asm__("cli");
   task_release_predecessor();
 
   struct task *me = get_current_task();
