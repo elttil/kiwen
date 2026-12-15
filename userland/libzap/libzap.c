@@ -107,9 +107,11 @@ err_t zap_open(struct zap_ctx *ctx, const char *path, int flags,
     return ERROR_GENERIC_TODO;
   }
 
+  err_t e;
   struct zap_request *request = malloc(sizeof(struct zap_request));
   if (!request) {
-    return ERROR_NO_MEMORY;
+    e = ERROR_NO_MEMORY;
+    goto err_zap_open;
   }
   memset(request, 0, sizeof(*request));
   request->ctx = user_ctx;
@@ -118,11 +120,15 @@ err_t zap_open(struct zap_ctx *ctx, const char *path, int flags,
   request->req.open.connection = connection;
   request->callback = callback;
 
-  err_t err = zap_submit(ctx, reply, request);
-  if (ERROR_SUCCESS != err) {
-    free(request);
+  if (ERROR_SUCCESS != (e = zap_submit(ctx, reply, request))) {
+    goto err_zap_open;
   }
-  return err;
+  return ERROR_SUCCESS;
+err_zap_open:
+  free(request);
+  sa_close(reply);
+  sa_close(connection);
+  return e;
 }
 
 err_t zap_read(struct zap_ctx *ctx, int fd, size_t count,
@@ -133,9 +139,11 @@ err_t zap_read(struct zap_ctx *ctx, int fd, size_t count,
     return ERROR_GENERIC_TODO;
   }
 
+  err_t e;
   struct zap_request *request = malloc(sizeof(struct zap_request));
   if (!request) {
-    return ERROR_NO_MEMORY;
+    e = ERROR_NO_MEMORY;
+    goto err_zap_read;
   }
   memset(request, 0, sizeof(*request));
   request->ctx = user_ctx;
@@ -144,11 +152,14 @@ err_t zap_read(struct zap_ctx *ctx, int fd, size_t count,
   request->req.read.fd = fd;
   request->callback = callback;
 
-  err_t err = zap_submit(ctx, reply, request);
-  if (ERROR_SUCCESS != err) {
-    free(request);
+  if (ERROR_SUCCESS != (e = zap_submit(ctx, reply, request))) {
+    goto err_zap_read;
   }
-  return err;
+  return ERROR_SUCCESS;
+err_zap_read:
+  free(request);
+  sa_close(reply);
+  return e;
 }
 
 err_t zap_pread(struct zap_ctx *ctx, int fd, size_t count, size_t offset,
@@ -159,9 +170,11 @@ err_t zap_pread(struct zap_ctx *ctx, int fd, size_t count, size_t offset,
     return ERROR_GENERIC_TODO;
   }
 
+  err_t e;
   struct zap_request *request = malloc(sizeof(struct zap_request));
   if (!request) {
-    return ERROR_NO_MEMORY;
+    e = ERROR_NO_MEMORY;
+    goto err_zap_pread;
   }
   memset(request, 0, sizeof(*request));
   request->ctx = user_ctx;
@@ -171,11 +184,14 @@ err_t zap_pread(struct zap_ctx *ctx, int fd, size_t count, size_t offset,
   request->req.read.offset = offset;
   request->callback = callback;
 
-  err_t err = zap_submit(ctx, reply, request);
-  if (ERROR_SUCCESS != err) {
-    free(request);
+  if (ERROR_SUCCESS != (e = zap_submit(ctx, reply, request))) {
+    goto err_zap_pread;
   }
-  return err;
+  return ERROR_SUCCESS;
+err_zap_pread:
+  free(request);
+  sa_close(reply);
+  return e;
 }
 
 err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
@@ -186,9 +202,11 @@ err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
     return ERROR_GENERIC_TODO;
   }
 
+  err_t e;
   struct zap_request *request = malloc(sizeof(struct zap_request));
   if (!request) {
-    return ERROR_NO_MEMORY;
+    e = ERROR_NO_MEMORY;
+    goto err_zap_write;
   }
   memset(request, 0, sizeof(*request));
   request->ctx = user_ctx;
@@ -197,11 +215,14 @@ err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
   request->req.write.fd = fd;
   request->callback = callback;
 
-  err_t err = zap_submit(ctx, reply, request);
-  if (ERROR_SUCCESS != err) {
-    free(request);
+  if (ERROR_SUCCESS != (e = zap_submit(ctx, reply, request))) {
+    goto err_zap_write;
   }
-  return err;
+  return ERROR_SUCCESS;
+err_zap_write:
+  free(request);
+  sa_close(reply);
+  return e;
 }
 
 err_t zap_pwrite(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
@@ -213,9 +234,11 @@ err_t zap_pwrite(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
     return ERROR_GENERIC_TODO;
   }
 
+  err_t e;
   struct zap_request *request = malloc(sizeof(struct zap_request));
   if (!request) {
-    return ERROR_NO_MEMORY;
+    e = ERROR_NO_MEMORY;
+    goto err_zap_pwrite;
   }
   memset(request, 0, sizeof(*request));
   request->ctx = user_ctx;
@@ -225,11 +248,14 @@ err_t zap_pwrite(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
   request->req.write.offset = offset;
   request->callback = callback;
 
-  err_t err = zap_submit(ctx, reply, request);
-  if (ERROR_SUCCESS != err) {
-    free(request);
+  if (ERROR_SUCCESS != (e = zap_submit(ctx, reply, request))) {
+    goto err_zap_pwrite;
   }
-  return err;
+  return ERROR_SUCCESS;
+err_zap_pwrite:
+  free(request);
+  sa_close(reply);
+  return e;
 }
 
 #define ZAP_BUFFER_UNIT 256
@@ -295,28 +321,39 @@ err_t zap_buffer_attach(struct zap_ctx *ctx, struct zap_buffer *buffer, int fd,
                         void (*callback)(err_t status,
                                          struct zap_request *request),
                         void *user_ctx) {
+  err_t e;
+  int reply;
   struct zap_buffer *attached = calloc(1, sizeof(*attached));
   struct zap_request *request = malloc(sizeof(struct zap_request));
-  int reply;
-  err_t e = (attached && request) ? ERROR_SUCCESS : ERROR_NO_MEMORY;
-  if (ERROR_SUCCESS == e) {
-    e = fs_attach_async(fd, buffer->pool->memory, buffer->pool->size, &reply);
+  if (!attached) {
+    e = ERROR_NO_MEMORY;
+    goto err_zap_buffer_attach;
   }
-  if (ERROR_SUCCESS == e) {
-    attached->pool = buffer->pool;
-    memset(request, 0, sizeof(*request));
-    request->ctx = user_ctx;
-    request->reply_od = reply;
-    request->type = ZAP_REQUEST_ATTACH;
-    request->req.attach.fd = fd;
-    request->req.attach.buffer = attached;
-    request->callback = callback;
-    e = zap_submit(ctx, reply, request);
+  if (!request) {
+    e = ERROR_NO_MEMORY;
+    goto err_zap_buffer_attach;
   }
-  if (ERROR_SUCCESS != e) {
-    free(attached);
-    free(request);
+  if (ERROR_SUCCESS != (e = fs_attach_async(fd, buffer->pool->memory,
+                                            buffer->pool->size, &reply))) {
+    goto err_zap_buffer_attach;
   }
+  attached->pool = buffer->pool;
+  memset(request, 0, sizeof(*request));
+  request->ctx = user_ctx;
+  request->reply_od = reply;
+  request->type = ZAP_REQUEST_ATTACH;
+  request->req.attach.fd = fd;
+  request->req.attach.buffer = attached;
+  request->callback = callback;
+  if (ERROR_SUCCESS != (e = zap_submit(ctx, reply, request))) {
+    goto err_zap_buffer_attach_reply;
+  }
+  return ERROR_SUCCESS;
+err_zap_buffer_attach_reply:
+  sa_close(reply);
+err_zap_buffer_attach:
+  free(attached);
+  free(request);
   return e;
 }
 
@@ -395,14 +432,18 @@ static err_t submit_send(struct zap_ctx *ctx, const struct zap_request *proto) {
   }
   struct zap_request *request = malloc(sizeof(struct zap_request));
   if (!request) {
-    return ERROR_NO_MEMORY;
+    e = ERROR_NO_MEMORY;
+    goto err_submit_send;
   }
   *request = *proto;
   request->reply_od = reply;
-  e = zap_submit(ctx, reply, request);
-  if (ERROR_SUCCESS != e) {
-    free(request);
+  if (ERROR_SUCCESS != (e = zap_submit(ctx, reply, request))) {
+    goto err_submit_send;
   }
+  return ERROR_SUCCESS;
+err_submit_send:
+  free(request);
+  sa_close(reply);
   return e;
 }
 
