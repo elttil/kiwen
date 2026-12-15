@@ -41,9 +41,9 @@ skip_null:
 	pop rbp
 	pop rbx
 
-    sti
- 
-    ret
+	; No sti: the kernel runs with IF=0, and the return to ring 3 (sysret
+	; or iretq) restores the task's IF.
+	ret
 
 global jump_usermode
 jump_usermode:

@@ -1161,6 +1161,7 @@ void task_thread_exit(u8 code) {
     // timer tick.
     __asm__("sti");
     __asm__("hlt");
+    __asm__("cli");
     ticket_lock_acquire(&task_list_lock);
   }
 
@@ -1379,7 +1380,6 @@ static struct syscall_arguments *task_user_frame(struct task *task) {
 void syscall_return_to_user(struct syscall_arguments *frame, u64 result)
     __attribute__((noreturn));
 
-// switch_to_task() returns here with interrupts on; both exits expect off.
 __attribute__((noreturn)) static void task_first_run(void) {
   __asm__("cli");
   task_release_predecessor();

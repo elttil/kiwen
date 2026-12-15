@@ -58,8 +58,7 @@ asm_syscall_handler:
 ; rsp must point at a struct syscall_arguments (kernel/syscall.h) and
 ; rax hold the value userland sees.
 syscall_restore_and_sysret:
-	; Callers can arrive with IF set (switch_to_task ends in sti), and an
-	; IRQ after the swapgs or pop rsp would run on the user's GS or stack.
+	; An IRQ after the swapgs or pop rsp would run on the user's GS or stack.
 	cli
 	pop rbx
 	pop rcx
@@ -530,7 +529,6 @@ interrupt_stub:
 
 ; rsp must point at a struct cpu_status (kernel/arch/amd64/idt.h).
 interrupt_restore_and_iret:
-	; interrupt_dispatch can return with IF set after a task switch
 	cli
 	test byte [rsp + FRAME_CS], 3
 	jz .to_kernel
