@@ -118,6 +118,11 @@ struct gfx_window {
 // asked for and the compositor has no keyboard or pointer.
 WARN_UNUSED err_t gfx_window_open(int want, struct gfx_window *out);
 
+// gfx_window_open() for a window that is always `width` x `height`: it asks
+// the compositor for that as both its smallest and its largest size.
+WARN_UNUSED err_t gfx_window_open_fixed(int want, u32 width, u32 height,
+                                        struct gfx_window *out);
+
 // gfx_window_open(), ignoring argv.
 WARN_UNUSED err_t gfx_window_open_argv(int argc, char **argv, int want,
                                        struct gfx_window *out);

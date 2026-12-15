@@ -102,6 +102,9 @@ struct surface {
   int32_t workspace; // the one it is on, once configured
   bool floating;
   struct wl_list floating_link;
+  // From xdg_toplevel.set_min_size and set_max_size, inside the border. 0 is
+  // no limit.
+  int32_t min_width, min_height, max_width, max_height;
   // The tile or floating rectangle, border included. The size is 0 until
   // arrange() has run.
   int32_t x, y;
@@ -666,6 +669,8 @@ static void surface_hold_buffer(struct surface *s, struct wl_resource *buffer) {
   wl_resource_add_destroy_listener(buffer, &s->buffer_destroy);
 }
 
+static void fixed_float(struct surface *s);
+
 static void surface_commit(struct wl_client *client,
                            struct wl_resource *resource) {
   (void)client;
@@ -712,6 +717,7 @@ static void surface_commit(struct wl_client *client,
       layout_dirty = true;
       focus_set(s);
     }
+    fixed_float(s);
   }
 }
 
@@ -818,6 +824,10 @@ static void toplevel_resource_destroy(struct wl_resource *resource) {
   s->configured = false;
   s->frame_width = 0;
   s->frame_height = 0;
+  s->min_width = 0;
+  s->min_height = 0;
+  s->max_width = 0;
+  s->max_height = 0;
   damage_screen();
   layout_dirty = true;
 }
@@ -876,13 +886,44 @@ static void toplevel_resize(struct wl_client *client,
   (void)edges;
 }
 
-static void toplevel_set_size_limit(struct wl_client *client,
-                                    struct wl_resource *resource, int32_t width,
-                                    int32_t height) {
+static bool size_limit_valid(struct wl_resource *resource, int32_t width,
+                             int32_t height) {
+  if (width < 0 || height < 0) {
+    wl_resource_post_error(resource, XDG_TOPLEVEL_ERROR_INVALID_SIZE,
+                           "a size limit of %dx%d", width, height);
+    return false;
+  }
+  return true;
+}
+
+static void toplevel_set_max_size(struct wl_client *client,
+                                  struct wl_resource *resource, int32_t width,
+                                  int32_t height) {
   (void)client;
-  (void)resource;
-  (void)width;
-  (void)height;
+  struct surface *s = wl_resource_get_user_data(resource);
+  if (!s) {
+    return;
+  }
+  if (!size_limit_valid(resource, width, height)) {
+    return;
+  }
+  s->max_width = width;
+  s->max_height = height;
+}
+
+static void toplevel_set_min_size(struct wl_client *client,
+                                  struct wl_resource *resource, int32_t width,
+                                  int32_t height) {
+  (void)client;
+  struct surface *s = wl_resource_get_user_data(resource);
+  if (!s) {
+    return;
+  }
+  if (!size_limit_valid(resource, width, height)) {
+    return;
+  }
+  s->min_width = width;
+  s->min_height = height;
 }
 
 static void toplevel_set_state(struct wl_client *client,
@@ -907,8 +948,8 @@ static const struct xdg_toplevel_interface toplevel_impl = {
     .show_window_menu = toplevel_show_window_menu,
     .move = toplevel_move,
     .resize = toplevel_resize,
-    .set_max_size = toplevel_set_size_limit,
-    .set_min_size = toplevel_set_size_limit,
+    .set_max_size = toplevel_set_max_size,
+    .set_min_size = toplevel_set_min_size,
     .set_maximized = toplevel_set_state,
     .unset_maximized = toplevel_set_state,
     .set_fullscreen = toplevel_set_fullscreen,
@@ -2385,6 +2426,35 @@ static void pointer_warp(int32_t x, int32_t y) {
   if (pointer_in_frame) {
     damage_add(rect_at(pointer_x, pointer_y, POINTER_WIDTH, POINTER_HEIGHT));
   }
+}
+
+// A toplevel whose smallest and largest sizes are the same floats at that
+// size in the middle of the screen, above the other windows.
+static void fixed_float(struct surface *s) {
+  if (0 == s->max_width || 0 == s->max_height) {
+    return;
+  }
+  if (s->min_width != s->max_width || s->min_height != s->max_height) {
+    return;
+  }
+  int32_t width = s->max_width + 2 * border;
+  int32_t height = s->max_height + 2 * border;
+  if (s->floating) {
+    if (width == s->frame_width && height == s->frame_height) {
+      return;
+    }
+    wl_list_remove(&s->floating_link);
+  } else {
+    s->floating = true;
+    layout_dirty = true;
+  }
+  wl_list_insert(&floating_windows, &s->floating_link);
+  int32_t out_width, out_height;
+  output_size(&out_width, &out_height);
+  surface_place(s, (out_width - width) / 2, (out_height - height) / 2, width,
+                height);
+  focus_set(s);
+  damage_screen();
 }
 
 static bool grab_start(enum grab_kind kind, uint32_t button) {

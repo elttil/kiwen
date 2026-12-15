@@ -882,7 +882,8 @@ static void window_forget(struct gfx_window *w, bool tell) {
   w->surface = NULL;
 }
 
-err_t gfx_window_open(int want, struct gfx_window *out) {
+static err_t window_open(int want, u32 width, u32 height,
+                         struct gfx_window *out) {
   init_window(out, want);
   err_t e;
   if (!display) {
@@ -920,6 +921,10 @@ err_t gfx_window_open(int want, struct gfx_window *out) {
   xdg_surface_add_listener(out->xdg_surface, &xdg_surface_listener, out);
   out->toplevel = xdg_surface_get_toplevel(out->xdg_surface);
   xdg_toplevel_add_listener(out->toplevel, &toplevel_listener, out);
+  if (0 != width) {
+    xdg_toplevel_set_min_size(out->toplevel, (i32)width, (i32)height);
+    xdg_toplevel_set_max_size(out->toplevel, (i32)width, (i32)height);
+  }
   out->open = true;
   // A commit with no buffer asks for the first configure.
   wl_surface_commit(out->surface);
@@ -942,6 +947,15 @@ err_connection:
     connection_close();
   }
   return e;
+}
+
+err_t gfx_window_open(int want, struct gfx_window *out) {
+  return window_open(want, 0, 0, out);
+}
+
+err_t gfx_window_open_fixed(int want, u32 width, u32 height,
+                            struct gfx_window *out) {
+  return window_open(want, width, height, out);
 }
 
 err_t gfx_window_open_argv(int argc, char **argv, int want,
