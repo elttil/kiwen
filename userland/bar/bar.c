@@ -528,8 +528,10 @@ static bool dispatch(int kpoll_od) {
     timeout_ms += (i32)(59 - t.tv_sec % 60) * 1000;
   }
   // Before the first configure nothing paints, so the clock can't catch up.
+  // 1, not 0: kpoll() that does not wait reports no events, and the release
+  // of a buffer to paint into would never be read.
   if (configured && clock_unit(t.tv_sec) != clock_shown) {
-    timeout_ms = 0;
+    timeout_ms = 1;
   }
   struct kevent ev;
   memset(&ev, 0, sizeof(ev));
