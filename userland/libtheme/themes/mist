@@ -1,0 +1,72 @@
+# Mist: cool greys and a rose accent from a misty lake under trees.
+# Wallpaper: Camille Corot (1796-1875), Souvenir de Mortefontaine,
+# 1864. Public domain; the file, with the
+# painting's details in its metadata, is userland/libtheme/wallpapers/
+# camille-corot-souvenir-de-mortefontaine-1864.jpg.
+# Installed as /share/themes/mist/theme; the one in use is /share/theme. A
+# key left out takes the value of the key it falls back to in
+# userland/libtheme/theme.c. Colours are #rrggbb, lengths are pixels.
+
+color.bg      = #18191a
+color.surface = #202123
+color.overlay = #3c3d40
+color.fg      = #dcdee2
+color.dim     = #8e8f93
+color.accent  = #c9786d
+
+font      = OpenMono-Regular.ttf
+font.size = 16
+
+desktop   = #18191a
+wallpaper = /share/wallpapers/camille-corot-souvenir-de-mortefontaine-1864.jpg
+
+window.gap.inner      = 12
+window.gap.outer      = 12
+window.border         = 2
+window.radius         = 12
+window.shadow         = 10
+window.shadow.opacity = 50
+window.dim            = 18
+window.border.focus   = #b97168
+window.border.normal  = #36373a
+
+bar.margin      = 12
+bar.radius      = 12
+bar.font.size   = 14
+bar.padding.x   = 8
+bar.padding.y   = 5
+bar.spacing     = 4
+bar.pill.radius = 8
+bar.border      = 0
+bar.bg          = #18191a
+bar.fg          = #a8aaae
+bar.empty.fg    = #8e8f93
+bar.time.fg     = #dcdee2
+bar.current.bg  = #c9786d
+bar.current.fg  = #18191a
+bar.occupied.bg = #3c3d40
+bar.occupied.fg = #dcdee2
+
+terminal.padding  = 20
+terminal.line.gap = 4
+terminal.bg       = #18191a
+terminal.fg       = #dcdee2
+terminal.cursor   = #c9786d
+terminal.color0   = #515357
+terminal.color1   = #c96b66
+terminal.color2   = #93ad8a
+terminal.color3   = #cdb27a
+terminal.color4   = #8ba3b9
+terminal.color5   = #b893ad
+terminal.color6   = #86aeb0
+terminal.color7   = #dcdee2
+terminal.color8   = #7c7e83
+terminal.color9   = #dc827c
+terminal.color10  = #a8c29e
+terminal.color11  = #dcc58e
+terminal.color12  = #a1b7cc
+terminal.color13  = #cba7c0
+terminal.color14  = #9cc3c4
+terminal.color15  = #f2f3f5
+
+ui.control.hot = #4a4b4f

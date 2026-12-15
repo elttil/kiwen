@@ -56,6 +56,13 @@ mkdir -p sysroot/share/fonts
 cp thirdparty/fonts/Iosevka-Regular.ttf thirdparty/fonts/LiberationMono-Regular.ttf \
   thirdparty/fonts/OpenMono-Regular.ttf sysroot/share/fonts/
 cp userland/libtheme/theme sysroot/share/theme
+for theme in userland/libtheme/themes/*; do
+  name="$(basename "$theme")"
+  mkdir -p "sysroot/share/themes/$name"
+  cp "$theme" "sysroot/share/themes/$name/theme"
+done
+mkdir -p sysroot/share/wallpapers
+cp userland/libtheme/wallpapers/*.jpg sysroot/share/wallpapers/
 # The wallpaper unit shows it. It is not in the repository.
 if [ -f example_desktops/wallpaper.jpg ]; then
   cp example_desktops/wallpaper.jpg sysroot/share/

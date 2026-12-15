@@ -1,0 +1,71 @@
+# Abode: dark olive and a gold accent from a monastery at sunset.
+# Wallpaper: Isaac Levitan (1860-1900), Quiet Abode, 1890. Public domain; the file, with the
+# painting's details in its metadata, is userland/libtheme/wallpapers/
+# isaac-levitan-quiet-abode-1890.jpg.
+# Installed as /share/themes/abode/theme; the one in use is /share/theme. A
+# key left out takes the value of the key it falls back to in
+# userland/libtheme/theme.c. Colours are #rrggbb, lengths are pixels.
+
+color.bg      = #191a10
+color.surface = #212217
+color.overlay = #3e3c2a
+color.fg      = #ece0c4
+color.dim     = #9c8f6f
+color.accent  = #d4a24e
+
+font      = OpenMono-Regular.ttf
+font.size = 16
+
+desktop   = #191a10
+wallpaper = /share/wallpapers/isaac-levitan-quiet-abode-1890.jpg
+
+window.gap.inner      = 12
+window.gap.outer      = 12
+window.border         = 2
+window.radius         = 12
+window.shadow         = 10
+window.shadow.opacity = 50
+window.dim            = 18
+window.border.focus   = #c4974a
+window.border.normal  = #38372a
+
+bar.margin      = 12
+bar.radius      = 12
+bar.font.size   = 14
+bar.padding.x   = 8
+bar.padding.y   = 5
+bar.spacing     = 4
+bar.pill.radius = 8
+bar.border      = 0
+bar.bg          = #191a10
+bar.fg          = #b3a684
+bar.empty.fg    = #978b6c
+bar.time.fg     = #ece0c4
+bar.current.bg  = #d4a24e
+bar.current.fg  = #191a10
+bar.occupied.bg = #3e3c2a
+bar.occupied.fg = #ece0c4
+
+terminal.padding  = 20
+terminal.line.gap = 4
+terminal.bg       = #191a10
+terminal.fg       = #ece0c4
+terminal.cursor   = #d4a24e
+terminal.color0   = #5c5a45
+terminal.color1   = #c8654e
+terminal.color2   = #9cb36a
+terminal.color3   = #d9b25a
+terminal.color4   = #86a3b5
+terminal.color5   = #bf8fa2
+terminal.color6   = #86b2a2
+terminal.color7   = #ece0c4
+terminal.color8   = #827e63
+terminal.color9   = #dc7b62
+terminal.color10  = #b2c77f
+terminal.color11  = #e8c672
+terminal.color12  = #9db9ca
+terminal.color13  = #d2a5b6
+terminal.color14  = #9dc8b8
+terminal.color15  = #f6efdc
+
+ui.control.hot = #4b4834

@@ -1,0 +1,72 @@
+# Ember: dark umber and an ember-orange accent from a night fire.
+# Wallpaper: Howard Alpheus Streight (1836-1912), Forest Fire at
+# Night, 1891. Public domain; the file, with the
+# painting's details in its metadata, is userland/libtheme/wallpapers/
+# howard-alpheus-streight-forest-fire-at-night-1891.jpg.
+# Installed as /share/themes/ember/theme; the one in use is /share/theme. A
+# key left out takes the value of the key it falls back to in
+# userland/libtheme/theme.c. Colours are #rrggbb, lengths are pixels.
+
+color.bg      = #16110d
+color.surface = #1e1712
+color.overlay = #473628
+color.fg      = #e0d2bc
+color.dim     = #8a7560
+color.accent  = #d27a42
+
+font      = OpenMono-Regular.ttf
+font.size = 16
+
+desktop   = #16110d
+wallpaper = /share/wallpapers/howard-alpheus-streight-forest-fire-at-night-1891.jpg
+
+window.gap.inner      = 12
+window.gap.outer      = 12
+window.border         = 2
+window.radius         = 12
+window.shadow         = 10
+window.shadow.opacity = 50
+window.dim            = 18
+window.border.focus   = #c46a35
+window.border.normal  = #574434
+
+bar.margin      = 12
+bar.radius      = 12
+bar.font.size   = 14
+bar.padding.x   = 8
+bar.padding.y   = 5
+bar.spacing     = 4
+bar.pill.radius = 8
+bar.border      = 0
+bar.bg          = #16110d
+bar.fg          = #ab9780
+bar.empty.fg    = #8f7a66
+bar.time.fg     = #e0d2bc
+bar.current.bg  = #d27a42
+bar.current.fg  = #16110d
+bar.occupied.bg = #473628
+bar.occupied.fg = #e0d2bc
+
+terminal.padding  = 20
+terminal.line.gap = 4
+terminal.bg       = #16110d
+terminal.fg       = #e0d2bc
+terminal.cursor   = #d27a42
+terminal.color0   = #6a5848
+terminal.color1   = #cc4b42
+terminal.color2   = #a3a565
+terminal.color3   = #d9a055
+terminal.color4   = #8a9aa8
+terminal.color5   = #a8788a
+terminal.color6   = #7fa39a
+terminal.color7   = #e0d2bc
+terminal.color8   = #87725e
+terminal.color9   = #e0665a
+terminal.color10  = #b4b472
+terminal.color11  = #ecba70
+terminal.color12  = #a4b4c2
+terminal.color13  = #c08fa2
+terminal.color14  = #98bdb3
+terminal.color15  = #f2e8d8
+
+ui.control.hot = #4b3b2d
