@@ -31,6 +31,12 @@ struct frame {
 // The one window everything is drawn into.
 bool output_open(void);
 
+// Follows THEME_PATH from here on: before the theme is first read, or a
+// change in between is missed.
+void platform_theme_watch(void);
+// THEME_PATH changed since the last call.
+bool platform_theme_changed(void);
+
 // A key going down or up. `code` is the key's Linux input event code, which
 // is where it sits on the keyboard (the A key is 30), not what it types. It
 // is below OUTPUT_KEY_CODES.

@@ -20,6 +20,7 @@
 #include "../libfsserver/fsserver.h"
 #include "../libgfx/gfx_client.h"
 #include "../libtheme/theme.h"
+#include "../libtheme/theme_watch.h"
 #include "../libui/ui.h"
 
 #define LOG(fmt, ...) logmsg("terminal", fmt, ##__VA_ARGS__)
@@ -1328,6 +1329,61 @@ static void window_unwatch(void) {
   watched_count = 0;
 }
 
+// The watch on THEME_PATH, -1 for none.
+static int theme_od = -1;
+static bool theme_ready = false;
+
+static void on_theme_ready(int od) {
+  (void)od;
+  theme_ready = true;
+}
+
+static void theme_watch_arm(void) {
+  if (-1 == theme_od) {
+    return;
+  }
+  if (!fs_server_watch_od(theme_od, on_theme_ready)) {
+    LOG("could not wait for %s to change\n", THEME_PATH);
+  }
+}
+
+static bool theme_read(struct theme *out, struct theme_msgs *msgs) {
+  bool read = theme_load(THEME_PATH, out, msgs);
+  for (int i = 0; i < msgs->count; i++) {
+    LOG("theme: %s\n", msgs->line[i]);
+  }
+  if (msgs->dropped > 0) {
+    LOG("theme: %d more problems in %s\n", msgs->dropped, THEME_PATH);
+  }
+  return read;
+}
+
+// Cells keep palette indices, so the whole screen takes the new colours.
+static void theme_reload(void) {
+  bool changed;
+  err_t e;
+  if (ERROR_SUCCESS != (e = theme_watch_take(theme_od, &changed))) {
+    LOG("stopped following %s: %s (%d)\n", THEME_PATH, error_name(e), e);
+    sa_close(theme_od);
+    theme_od = -1;
+  }
+  if (!changed) {
+    return;
+  }
+  struct theme_msgs msgs;
+  struct theme next;
+  // A file missing in the middle of a save keeps the theme there was.
+  if (!theme_read(&next, &msgs)) {
+    return;
+  }
+  theme = next;
+  pad = theme.terminal_padding;
+  palette_init();
+  term_font_open();
+  term_fit_grid();
+  dirty = true;
+}
+
 // A held key repeats with no new input, so the window can set a deadline.
 static i32 term_wait_ms(void) {
   i32 window_ms = gfx_wait_ms(&win);
@@ -1416,8 +1472,12 @@ static void term_puts(const char *s) {
 
 int main(void) {
   LOG("started\n");
+  err_t e;
+  if (ERROR_SUCCESS != (e = theme_watch(&theme_od))) {
+    LOG("not following %s: %s (%d)\n", THEME_PATH, error_name(e), e);
+  }
   struct theme_msgs msgs;
-  theme_load(THEME_PATH, &theme, &msgs);
+  theme_read(&theme, &msgs);
   pad = theme.terminal_padding;
 
   err_t err = gfx_window_open(GFX_WANT_KEYBOARD, &win);
@@ -1434,7 +1494,6 @@ int main(void) {
     line_blank(i);
   }
   for (int i = 0; i < msgs.count; i++) {
-    LOG("theme: %s\n", msgs.line[i]);
     term_puts("theme: ");
     term_puts(msgs.line[i]);
     term_puts("\n");
@@ -1443,7 +1502,6 @@ int main(void) {
     char line[64];
     snprintf(line, sizeof(line), "theme: %d more problems in %s\n",
              msgs.dropped, THEME_PATH);
-    LOG("%s", line);
     term_puts(line);
   }
 
@@ -1472,9 +1530,15 @@ int main(void) {
     if (!input_ready) {
       window_watch();
     }
+    theme_watch_arm();
     fs_server_wait(term_wait_ms());
     fs_server_dispatch();
     window_unwatch();
+    fs_server_unwatch_od(theme_od);
+    if (theme_ready) {
+      theme_ready = false;
+      theme_reload();
+    }
     u64 serviced_before = last_service;
     term_poll();
     if (last_service != serviced_before) {

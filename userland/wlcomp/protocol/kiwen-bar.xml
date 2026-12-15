@@ -19,7 +19,7 @@
       <entry name="role" value="0"
              summary="the wl_surface already has another role"/>
       <entry name="height" value="1"
-             summary="the height leaves no room for the bar itself"/>
+             summary="the height is not above 0"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -30,10 +30,10 @@
 
     <request name="get_bar_surface">
       <description summary="make a surface the bar">
-        Gives the surface the bar role, `height` pixels tall. The surface
-        reaches past the bar on every side by the theme's window.shadow
-        plus a third of it, room for shadows the client draws itself, and
-        `height` includes that room above and below. The surface that had the role
+        Gives the surface the bar role, the bar `height` pixels tall. The
+        surface reaches past the bar on every side by the theme's
+        window.shadow plus a third of it, room for shadows the client draws
+        itself; `height` does not include that room. The surface that had the role
         before is sent kiwen_bar_surface.closed and is no longer drawn. The
         new one is sent a configure and a workspaces.
       </description>
@@ -49,10 +49,20 @@
     <enum name="error">
       <entry name="workspace" value="0"
              summary="no workspace has that number"/>
+      <entry name="height" value="1"
+             summary="the height is not above 0"/>
     </enum>
 
     <request name="destroy" type="destructor">
       <description summary="stop being the bar"/>
+    </request>
+
+    <request name="set_height">
+      <description summary="change the bar's height">
+        As get_bar_surface's `height`. Answered with a configure. Ignored
+        once the surface was sent closed.
+      </description>
+      <arg name="height" type="int"/>
     </request>
 
     <request name="view">
@@ -66,7 +76,8 @@
       <description summary="the size to draw">
         The size of the surface: the bar, theme.bar_margin in from the
         output's edges, plus the shadow room around it. Sent when the role
-        is given and whenever the output changes size. The client answers
+        is given, after set_height, and whenever the output or the theme
+        changes. The client answers
         with a buffer of this size. A buffer with alpha is laid over what is
         drawn below it.
       </description>

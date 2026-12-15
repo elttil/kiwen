@@ -9,7 +9,7 @@ CFLAGS+=-I../../sysroot/usr/include/ -I$(WAYLAND)/include -I.
 LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/ -L$(WAYLAND)/lib
 LDLIBS=-lwayland-client -lffi -lm
 
-OBJ=wallpaper.o image_decoder.o kiwen-background-protocol.o
+OBJ=wallpaper.o image_decoder.o kiwen-background-protocol.o theme.o
 
 wallpaper: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS) $(LDLIBS)
@@ -20,6 +20,9 @@ wallpaper.o: kiwen-background-client-protocol.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 image_decoder.o: ../libimage/image_decoder.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+theme.o: ../libtheme/theme.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 kiwen-background-client-protocol.h: $(BACKGROUND)

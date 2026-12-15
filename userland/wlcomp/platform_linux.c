@@ -295,3 +295,11 @@ int platform_shared_file(const void *data, size_t size) {
   }
   return fd;
 }
+
+// TODO: follow THEME_PATH here too.
+void platform_theme_watch(void) {
+}
+
+bool platform_theme_changed(void) {
+  return false;
+}

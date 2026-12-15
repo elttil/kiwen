@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include "../libimage/image_decoder.h"
+#include "../libtheme/theme.h"
+#include "../libtheme/theme_watch.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/kpoll.h>
 #include <sys/mman.h>
 #include <sys/shm.h>
 #include <syscalls.h>
@@ -36,6 +39,7 @@ enum mode {
 };
 
 // The decoded image, 0xAARRGGBB, `stride` bytes from one row to the next.
+// NULL pixels: none, and --theme fills the screen with theme.desktop.
 struct image {
   const u8 *pixels;
   u32 width, height, stride;
@@ -66,12 +70,21 @@ static int32_t configured_width, configured_height;
 // Another surface became the background, or it was cleared.
 static bool closed;
 
+// --theme: the watch on THEME_PATH, -1 for none, and the last image tried.
+static int theme_od = -1;
+static struct theme theme;
+static char tried_path[THEME_WALLPAPER_MAX];
+
+// kevent identifiers.
+enum { WAIT_COMPOSITOR, WAIT_THEME };
+
 static void usage(void) {
   fprintf(stderr,
           "usage: wallpaper [--center|--maximize|--stretch|--tile|--zoom] "
-          "file|-i\n"
+          "file|-i|--theme\n"
           "       wallpaper --clear\n"
           "  -i, --stdin  read the file's path from the first line of stdin\n"
+          "  --theme      the theme's wallpaper, again whenever it changes\n"
           "  --clear      go back to the plain colour\n"
           "The default is --zoom. The program stays running while its "
           "wallpaper is shown.\n");
@@ -138,6 +151,14 @@ err_decode:
   sa_close(file_shm);
   image_decoder_close(&decoder);
   return false;
+}
+
+static void image_unload(struct image *im) {
+  if (!im->pixels) {
+    return;
+  }
+  UNUSED(sa_munmap((void *)im->pixels, (u64)im->height * im->stride));
+  im->pixels = NULL;
 }
 
 // Decodes `path` and keeps it mapped: every configure draws from it again.
@@ -427,17 +448,117 @@ static void buffer_destroy(struct buffer *b) {
   sa_munmap(b->map, b->bytes);
 }
 
+static bool theme_read(struct theme *out) {
+  struct theme_msgs msgs;
+  bool read = theme_load(THEME_PATH, out, &msgs);
+  for (int i = 0; i < msgs.count; i++) {
+    fprintf(stderr, "wallpaper: theme: %s\n", msgs.line[i]);
+  }
+  if (msgs.dropped > 0) {
+    fprintf(stderr, "wallpaper: theme: %d more problems in %s\n", msgs.dropped,
+            THEME_PATH);
+  }
+  return read;
+}
+
+static bool theme_take(int kpoll_od) {
+  bool changed;
+  err_t e;
+  if (ERROR_SUCCESS != (e = theme_watch_take(theme_od, &changed))) {
+    fprintf(stderr, "wallpaper: stopped following %s: %s (%d)\n", THEME_PATH,
+            error_name(e), e);
+    struct kevent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.od = theme_od;
+    ev.mod = KEVENT_DEL_OD;
+    ev.identifier = WAIT_THEME;
+    UNUSED(kpoll(kpoll_od, &ev, 1, NULL, 0));
+    sa_close(theme_od);
+    theme_od = -1;
+  }
+  return changed;
+}
+
+// True when what is drawn changed. Until an image decodes it is tried again
+// on every change, with theme.desktop shown meanwhile.
+static bool theme_reload(struct image *im) {
+  struct theme next;
+  // A file missing in the middle of a save keeps what is drawn.
+  if (!theme_read(&next)) {
+    return false;
+  }
+  theme = next;
+  if (im->pixels) {
+    if (0 == strcmp(theme.wallpaper, tried_path)) {
+      return false;
+    }
+  }
+  strcpy(tried_path, theme.wallpaper);
+  image_unload(im);
+  UNUSED(image_load(theme.wallpaper, im));
+  return true;
+}
+
+// wl_display_dispatch() that also wakes for a change to the theme.
+static bool dispatch(int kpoll_od, bool *out_theme_changed) {
+  *out_theme_changed = false;
+  for (; 0 != wl_display_prepare_read(display);) {
+    if (-1 == wl_display_dispatch_pending(display)) {
+      return false;
+    }
+  }
+  if (-1 == wl_display_flush(display)) {
+    // EAGAIN leaves the rest queued for the next flush.
+    if (EAGAIN != errno) {
+      wl_display_cancel_read(display);
+      return false;
+    }
+  }
+  struct kevent ev[2];
+  memset(ev, 0, sizeof(ev));
+  size_t n = 0;
+  err_t e;
+  if (ERROR_SUCCESS != (e = kpoll(kpoll_od, ev, 2, &n, -1))) {
+    wl_display_cancel_read(display);
+    fprintf(stderr, "wallpaper: kpoll failed: %s (%d)\n", error_name(e), e);
+    return false;
+  }
+  bool compositor = false;
+  for (size_t i = 0; i < n; i++) {
+    if (WAIT_THEME == ev[i].identifier) {
+      if (theme_take(kpoll_od)) {
+        *out_theme_changed = true;
+      }
+      continue;
+    }
+    compositor = true;
+  }
+  if (!compositor) {
+    wl_display_cancel_read(display);
+    return true;
+  }
+  if (-1 == wl_display_read_events(display)) {
+    return false;
+  }
+  if (-1 == wl_display_dispatch_pending(display)) {
+    return false;
+  }
+  return true;
+}
+
 // Shows `im` as the background until another surface takes over. Every
 // configure is answered with a new buffer of its size; the old one goes once
 // the new one is committed.
-static bool show(const struct image *im, enum mode mode) {
+static bool show(struct image *im, enum mode mode, int kpoll_od) {
   struct wl_surface *surface = wl_compositor_create_surface(compositor);
   struct kiwen_background_surface *role =
       kiwen_background_get_background_surface(background, surface);
   kiwen_background_surface_add_listener(role, &role_listener, NULL);
   struct buffer shown = {NULL, NULL, 0, 0, 0};
+  bool repaint = false;
   for (;;) {
-    if (-1 == wl_display_dispatch(display)) {
+    bool theme_changed;
+    if (!dispatch(kpoll_od, &theme_changed)) {
       fprintf(stderr, "wallpaper: lost the compositor: %s (errno %d)\n",
               strerror(errno), errno);
       goto err_show;
@@ -445,12 +566,22 @@ static bool show(const struct image *im, enum mode mode) {
     if (closed) {
       break;
     }
+    if (theme_changed) {
+      if (theme_reload(im)) {
+        repaint = true;
+      }
+    }
     if (!configured) {
       continue;
     }
-    if (configured_width == shown.width && configured_height == shown.height) {
-      continue;
+    if (!repaint) {
+      if (configured_width == shown.width) {
+        if (configured_height == shown.height) {
+          continue;
+        }
+      }
     }
+    repaint = false;
     if (configured_width <= 0 || configured_height <= 0) {
       fprintf(stderr, "wallpaper: the compositor asked for %dx%d\n",
               configured_width, configured_height);
@@ -461,7 +592,13 @@ static bool show(const struct image *im, enum mode mode) {
       goto err_show;
     }
     struct canvas c = {next.map, (u32)next.width, (u32)next.height};
-    paint(im, mode, &c);
+    if (im->pixels) {
+      paint(im, mode, &c);
+    } else {
+      for (size_t i = 0; i < (size_t)c.width * c.height; i++) {
+        c.pixels[i] = theme.desktop;
+      }
+    }
     wl_surface_attach(surface, next.buffer, 0, 0);
     wl_surface_damage(surface, 0, 0, INT32_MAX, INT32_MAX);
     wl_surface_commit(surface);
@@ -508,7 +645,12 @@ int main(int argc, char **argv) {
   const char *path = NULL;
   bool to_clear = false;
   bool from_stdin = false;
+  bool from_theme = false;
   for (int i = 1; i < argc; i++) {
+    if (0 == strcmp(argv[i], "--theme")) {
+      from_theme = true;
+      continue;
+    }
     if (0 == strcmp(argv[i], "-i") || 0 == strcmp(argv[i], "--stdin")) {
       from_stdin = true;
       continue;
@@ -561,24 +703,75 @@ int main(int argc, char **argv) {
     }
     path = stdin_path;
   }
+  if (from_theme) {
+    if (path) {
+      usage();
+      return 1;
+    }
+    err_t e;
+    if (ERROR_SUCCESS != (e = theme_watch(&theme_od))) {
+      fprintf(stderr, "wallpaper: not following %s: %s (%d)\n", THEME_PATH,
+              error_name(e), e);
+    }
+    theme_read(&theme);
+    strcpy(tried_path, theme.wallpaper);
+    path = tried_path;
+  }
   if (!path) {
     usage();
     return 1;
   }
 
   // Before connecting: a file that does not decode leaves the background as
-  // it was.
-  struct image im;
+  // it was. --theme takes the background anyway, so that it still hears of
+  // another client taking it over.
+  struct image im = {NULL, 0, 0, 0};
   if (!image_load(path, &im)) {
-    return 1;
+    if (!from_theme) {
+      return 1;
+    }
   }
   if (!connect_compositor()) {
     return 1;
   }
-  if (!show(&im, mode)) {
+  int kpoll_od;
+  err_t e;
+  if (ERROR_SUCCESS != (e = sa_kpoll_create(&kpoll_od))) {
+    fprintf(stderr, "wallpaper: kpoll_create failed: %s (%d)\n", error_name(e),
+            e);
     wl_display_disconnect(display);
     return 1;
   }
+  struct kevent ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.od = wl_display_get_fd(display);
+  ev.mod = KEVENT_ADD_OD;
+  ev.flags = KEVENT_CAN_READ;
+  ev.identifier = WAIT_COMPOSITOR;
+  if (ERROR_SUCCESS != (e = kpoll(kpoll_od, &ev, 1, NULL, 0))) {
+    fprintf(stderr, "wallpaper: watching the compositor failed: %s (%d)\n",
+            error_name(e), e);
+    goto err_main;
+  }
+  if (-1 != theme_od) {
+    memset(&ev, 0, sizeof(ev));
+    ev.od = theme_od;
+    ev.mod = KEVENT_ADD_OD;
+    ev.flags = KEVENT_CAN_READ;
+    ev.identifier = WAIT_THEME;
+    if (ERROR_SUCCESS != (e = kpoll(kpoll_od, &ev, 1, NULL, 0))) {
+      fprintf(stderr, "wallpaper: not following %s: %s (%d)\n", THEME_PATH,
+              error_name(e), e);
+    }
+  }
+  if (!show(&im, mode, kpoll_od)) {
+    goto err_main;
+  }
+  sa_close(kpoll_od);
   wl_display_disconnect(display);
   return 0;
+err_main:
+  sa_close(kpoll_od);
+  wl_display_disconnect(display);
+  return 1;
 }

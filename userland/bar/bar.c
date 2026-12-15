@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include "../libtheme/theme.h"
+#include "../libtheme/theme_watch.h"
 #include "../libui/shadow.h"
 #include "../libui/ui.h"
 
@@ -54,6 +55,9 @@ static bool closed;
 static bool dirty;
 
 static struct theme theme;
+// The watch on THEME_PATH, -1 for none, and whether it reported a change.
+static int theme_od = -1;
+static bool theme_changed;
 static int32_t pointer_x;
 // The width of one workspace's pill, and its height.
 static int32_t cell_width, cell_height;
@@ -509,8 +513,31 @@ static void paint(struct ui_ctx *ui, struct buffer *b) {
   ui_end(ui);
 }
 
-// Handles what the compositor sent, waiting for it at most until the clock
-// shows the wrong second or minute.
+// kevent identifiers.
+enum { WAIT_COMPOSITOR, WAIT_THEME };
+
+static void theme_take(int kpoll_od) {
+  bool changed;
+  err_t e;
+  if (ERROR_SUCCESS != (e = theme_watch_take(theme_od, &changed))) {
+    fprintf(stderr, "bar: stopped following %s: %s (%d)\n", THEME_PATH,
+            error_name(e), e);
+    struct kevent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.od = theme_od;
+    ev.mod = KEVENT_DEL_OD;
+    ev.identifier = WAIT_THEME;
+    UNUSED(kpoll(kpoll_od, &ev, 1, NULL, 0));
+    sa_close(theme_od);
+    theme_od = -1;
+  }
+  if (changed) {
+    theme_changed = true;
+  }
+}
+
+// Handles what the compositor sent and the theme's changes, waiting at most
+// until the clock shows the wrong second or minute.
 static bool dispatch(int kpoll_od) {
   for (; 0 != wl_display_prepare_read(display);) {
     if (-1 == wl_display_dispatch_pending(display)) {
@@ -533,16 +560,24 @@ static bool dispatch(int kpoll_od) {
   if (configured && clock_unit(t.tv_sec) != clock_shown) {
     timeout_ms = 1;
   }
-  struct kevent ev;
-  memset(&ev, 0, sizeof(ev));
+  struct kevent ev[2];
+  memset(ev, 0, sizeof(ev));
   size_t n = 0;
-  err_t e = kpoll(kpoll_od, &ev, 1, &n, timeout_ms);
-  if (ERROR_SUCCESS != e) {
+  err_t e;
+  if (ERROR_SUCCESS != (e = kpoll(kpoll_od, ev, 2, &n, timeout_ms))) {
     wl_display_cancel_read(display);
     fprintf(stderr, "bar: kpoll failed: %s (%d)\n", error_name(e), e);
     return false;
   }
-  if (0 == n) {
+  bool compositor = false;
+  for (size_t i = 0; i < n; i++) {
+    if (WAIT_THEME == ev[i].identifier) {
+      theme_take(kpoll_od);
+      continue;
+    }
+    compositor = true;
+  }
+  if (!compositor) {
     wl_display_cancel_read(display);
     if (clock_unit(now().tv_sec) != clock_shown) {
       dirty = true;
@@ -561,6 +596,41 @@ static bool dispatch(int kpoll_od) {
 // Draws the workspaces until another surface becomes the bar. Each redraw
 // goes into whichever of two buffers the compositor has released; a buffer
 // is made again only when a configure changes the size.
+static bool theme_read(struct theme *out);
+static int32_t layout(struct ui_ctx *ui);
+
+// The font is opened again only when the theme names another face or size,
+// and a face fontd lacks keeps the one there was.
+static void theme_reload(struct ui_ctx *ui) {
+  struct theme next;
+  // A file missing in the middle of a save keeps the theme there was.
+  if (!theme_read(&next)) {
+    return;
+  }
+  char font_was[THEME_FONT_MAX];
+  int32_t size_was = theme.bar_font_size;
+  strcpy(font_was, theme.font);
+  theme = next;
+  dirty = true;
+  if (0 == strcmp(font_was, theme.font)) {
+    if (size_was == theme.bar_font_size) {
+      return;
+    }
+  }
+  struct ui_font opened;
+  err_t e;
+  if (ERROR_SUCCESS !=
+      (e = ui_font_open_fontd(&opened, theme.font, theme.bar_font_size))) {
+    fprintf(stderr,
+            "bar: could not open %s at %dpx, keeping the old font: "
+            "%s (%d)\n",
+            theme.font, theme.bar_font_size, error_name(e), e);
+    return;
+  }
+  ui_font_close(ui->font);
+  *ui->font = opened;
+}
+
 static bool show(struct ui_ctx *ui, int32_t height, int kpoll_od) {
   struct wl_surface *surface = wl_compositor_create_surface(compositor);
   role = kiwen_bar_get_bar_surface(bar, surface, height);
@@ -577,6 +647,15 @@ static bool show(struct ui_ctx *ui, int32_t height, int kpoll_od) {
     }
     if (closed) {
       break;
+    }
+    if (theme_changed) {
+      theme_changed = false;
+      theme_reload(ui);
+      int32_t next = layout(ui);
+      if (next != height) {
+        height = next;
+        kiwen_bar_surface_set_height(role, height);
+      }
     }
     if (!configured) {
       continue;
@@ -627,9 +706,9 @@ err_show:
   return false;
 }
 
-int main(void) {
+static bool theme_read(struct theme *out) {
   struct theme_msgs msgs;
-  theme_load(THEME_PATH, &theme, &msgs);
+  bool read = theme_load(THEME_PATH, out, &msgs);
   for (int i = 0; i < msgs.count; i++) {
     fprintf(stderr, "bar: theme: %s\n", msgs.line[i]);
   }
@@ -637,8 +716,33 @@ int main(void) {
     fprintf(stderr, "bar: theme: %d more problems in %s\n", msgs.dropped,
             THEME_PATH);
   }
-  struct ui_font font;
+  return read;
+}
+
+// The pills and the text's baseline from the theme and the font, and the
+// bar's height without the shadow room.
+static int32_t layout(struct ui_ctx *ui) {
+  // A pill is the digits' height plus padding, and no narrower than tall.
+  int ink_top, ink_bottom;
+  ui_text_ink(ui, "0123456789", &ink_top, &ink_bottom);
+  cell_height = ink_bottom - ink_top + 2 * theme.bar_padding_y;
+  cell_width = ui_text_width(ui, "1") + 2 * theme.bar_padding_x;
+  if (cell_width < cell_height) {
+    cell_width = cell_height;
+  }
+  int inset = theme.bar_border + theme.bar_spacing;
+  text_y = room() + inset + theme.bar_padding_y - ink_top;
+  return cell_height + 2 * inset;
+}
+
+int main(void) {
   err_t e;
+  if (ERROR_SUCCESS != (e = theme_watch(&theme_od))) {
+    fprintf(stderr, "bar: not following %s: %s (%d)\n", THEME_PATH,
+            error_name(e), e);
+  }
+  theme_read(&theme);
+  struct ui_font font;
   if (ERROR_SUCCESS !=
       (e = ui_font_open_fontd(&font, theme.font, theme.bar_font_size))) {
     fprintf(stderr, "bar: could not open %s at %dpx: %s (%d)\n", theme.font,
@@ -649,17 +753,7 @@ int main(void) {
                                NULL};
   struct ui_ctx ui;
   ui_init(&ui, backend, &font);
-  // A pill is the digits' height plus padding, and no narrower than tall.
-  int ink_top, ink_bottom;
-  ui_text_ink(&ui, "0123456789", &ink_top, &ink_bottom);
-  cell_height = ink_bottom - ink_top + 2 * theme.bar_padding_y;
-  cell_width = ui_text_width(&ui, "1") + 2 * theme.bar_padding_x;
-  if (cell_width < cell_height) {
-    cell_width = cell_height;
-  }
-  int inset = theme.bar_border + theme.bar_spacing;
-  text_y = room() + inset + theme.bar_padding_y - ink_top;
-  int32_t height = cell_height + 2 * inset + 2 * room();
+  int32_t height = layout(&ui);
 
   int kpoll_od;
   if (ERROR_SUCCESS != (e = sa_kpoll_create(&kpoll_od))) {
@@ -676,11 +770,23 @@ int main(void) {
   ev.od = wl_display_get_fd(display);
   ev.mod = KEVENT_ADD_OD;
   ev.flags = KEVENT_CAN_READ;
+  ev.identifier = WAIT_COMPOSITOR;
   if (ERROR_SUCCESS != (e = kpoll(kpoll_od, &ev, 1, NULL, 0))) {
     fprintf(stderr, "bar: watching the compositor failed: %s (%d)\n",
             error_name(e), e);
     wl_display_disconnect(display);
     goto err_main;
+  }
+  if (-1 != theme_od) {
+    memset(&ev, 0, sizeof(ev));
+    ev.od = theme_od;
+    ev.mod = KEVENT_ADD_OD;
+    ev.flags = KEVENT_CAN_READ;
+    ev.identifier = WAIT_THEME;
+    if (ERROR_SUCCESS != (e = kpoll(kpoll_od, &ev, 1, NULL, 0))) {
+      fprintf(stderr, "bar: not following %s: %s (%d)\n", THEME_PATH,
+              error_name(e), e);
+    }
   }
   if (!show(&ui, height, kpoll_od)) {
     wl_display_disconnect(display);

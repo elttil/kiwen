@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include "../libimage/image_decoder.h"
 #include "../libtheme/theme.h"
+#include "../libtheme/theme_watch.h"
 #include "../libui/ui_window.h"
 
 #include <dirent.h>
@@ -983,6 +984,65 @@ static void usage(void) {
                   "(testing)\n");
 }
 
+// The watch on THEME_PATH, -1 for none.
+static int theme_od = -1;
+
+static bool theme_read(struct theme *theme) {
+  struct theme_msgs msgs;
+  bool read = theme_load(THEME_PATH, theme, &msgs);
+  for (int i = 0; i < msgs.count; i++) {
+    LOG("theme: %s\n", msgs.line[i]);
+  }
+  if (msgs.dropped > 0) {
+    LOG("theme: %d more problems in %s\n", msgs.dropped, THEME_PATH);
+  }
+  return read;
+}
+
+// THEME_PATH changed since the last call.
+static bool theme_poll(void) {
+  if (-1 == theme_od) {
+    return false;
+  }
+  bool changed;
+  err_t e;
+  if (ERROR_SUCCESS != (e = theme_watch_take(theme_od, &changed))) {
+    LOG("stopped following %s: %s (%d)\n", THEME_PATH, error_name(e), e);
+    sa_close(theme_od);
+    theme_od = -1;
+  }
+  return changed;
+}
+
+// A face that does not open keeps the one there was.
+static void theme_reload(struct theme *theme, struct ui_font *font) {
+  struct theme next;
+  // A file missing in the middle of a save keeps the theme there was.
+  if (!theme_read(&next)) {
+    return;
+  }
+  char font_was[THEME_FONT_MAX];
+  int32_t size_was = theme->font_size;
+  strcpy(font_was, theme->font);
+  *theme = next;
+  ui_style_from_theme(theme);
+  if (0 == strcmp(font_was, theme->font)) {
+    if (size_was == theme->font_size) {
+      return;
+    }
+  }
+  struct ui_font opened;
+  err_t e;
+  if (ERROR_SUCCESS !=
+      (e = ui_font_open(&opened, theme->font, theme->font_size))) {
+    LOG("could not open %s at %dpx, keeping the old font: %s (%d)\n",
+        theme->font, theme->font_size, error_name(e), e);
+    return;
+  }
+  ui_font_close(font);
+  *font = opened;
+}
+
 int main(int argc, char **argv) {
   struct ui_window_opts opts = {
       .width = SIV_DEFAULT_W, .height = SIV_DEFAULT_H, .title = "siv"};
@@ -1036,15 +1096,11 @@ int main(int argc, char **argv) {
     return 1;
   }
   gfx_set_target_fps(&win.win, SIV_FPS);
+  if (ERROR_SUCCESS != (e = theme_watch(&theme_od))) {
+    LOG("not following %s: %s (%d)\n", THEME_PATH, error_name(e), e);
+  }
   struct theme theme;
-  struct theme_msgs msgs;
-  theme_load(THEME_PATH, &theme, &msgs);
-  for (int m = 0; m < msgs.count; m++) {
-    LOG("theme: %s\n", msgs.line[m]);
-  }
-  if (msgs.dropped > 0) {
-    LOG("theme: %d more problems in %s\n", msgs.dropped, THEME_PATH);
-  }
+  theme_read(&theme);
   ui_style_from_theme(&theme);
   struct ui_font font;
   if (ERROR_SUCCESS != (e = ui_font_open(&font, theme.font, theme.font_size))) {
@@ -1060,6 +1116,10 @@ int main(int argc, char **argv) {
 
   bool running = true;
   while (running && ui_begin(&ui)) {
+    if (theme_poll()) {
+      theme_reload(&theme, &font);
+      ui_style.window_bg = SIV_BG;
+    }
     frame_no++;
     starts_this_frame = 0;
     if (ui.mouse_x != pointer_x || ui.mouse_y != pointer_y) {

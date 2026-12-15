@@ -1,4 +1,4 @@
-exec     = /bin/wallpaper /share/wallpaper.jpg
+exec     = /bin/wallpaper --theme
 requires = wayland as /wayland
 requires = root:/ as / ro
 memory   = root

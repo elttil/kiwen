@@ -14,6 +14,7 @@
 #include <typedefs.h>
 #include <unistd.h>
 
+#include "../libtheme/theme_watch.h"
 #include "platform.h"
 
 // Where wl_display_connect() looks when WAYLAND_DISPLAY is unset.
@@ -487,4 +488,27 @@ int platform_shared_file(const void *data, size_t size) {
     return -1;
   }
   return od;
+}
+
+static int theme_od = -1;
+
+void platform_theme_watch(void) {
+  err_t e;
+  if (ERROR_SUCCESS != (e = theme_watch(&theme_od))) {
+    LOG("not following %s: %s (%d)\n", THEME_PATH, error_name(e), e);
+  }
+}
+
+bool platform_theme_changed(void) {
+  if (-1 == theme_od) {
+    return false;
+  }
+  bool changed;
+  err_t e;
+  if (ERROR_SUCCESS != (e = theme_watch_take(theme_od, &changed))) {
+    LOG("stopped following %s: %s (%d)\n", THEME_PATH, error_name(e), e);
+    sa_close(theme_od);
+    theme_od = -1;
+  }
+  return changed;
 }

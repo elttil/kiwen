@@ -1639,6 +1639,10 @@ static void frame_draw(const struct frame *f, struct rect clip,
 }
 
 static void corner_build(struct corner *c, int32_t radius, int32_t thickness) {
+  free(c->outer);
+  free(c->inner);
+  c->outer = NULL;
+  c->inner = NULL;
   c->radius = radius;
   if (0 == radius) {
     return;
@@ -2099,8 +2103,26 @@ static void bar_role_view(struct wl_client *client,
   workspace_view((int32_t)workspace);
 }
 
+static void bar_role_set_height(struct wl_client *client,
+                                struct wl_resource *resource, int32_t height) {
+  (void)client;
+  if (!wl_resource_get_user_data(resource)) {
+    return;
+  }
+  if (height <= 0) {
+    wl_resource_post_error(resource, KIWEN_BAR_SURFACE_ERROR_HEIGHT,
+                           "a bar %d pixels tall", height);
+    return;
+  }
+  bar_height = height;
+  bar_send_configure();
+  layout_dirty = true;
+  damage_screen();
+}
+
 static const struct kiwen_bar_surface_interface bar_role_impl = {
     .destroy = bar_role_destroy,
+    .set_height = bar_role_set_height,
     .view = bar_role_view,
 };
 
@@ -2129,12 +2151,9 @@ static void bar_get_surface(struct wl_client *client,
                            "the wl_surface is already the bar");
     return;
   }
-  // The height includes the shadow room above and below.
-  if (height <= 2 * shadow_room(theme.window_shadow)) {
+  if (height <= 0) {
     wl_resource_post_error(resource, KIWEN_BAR_ERROR_HEIGHT,
-                           "a bar %d pixels tall, with %d of shadow room on "
-                           "each side",
-                           height, shadow_room(theme.window_shadow));
+                           "a bar %d pixels tall", height);
     return;
   }
   struct wl_resource *role =
@@ -2151,7 +2170,7 @@ static void bar_get_surface(struct wl_client *client,
   }
   s->bar_role = role;
   bar = s;
-  bar_height = height - 2 * shadow_room(theme.window_shadow);
+  bar_height = height;
   bar_send_configure();
   bar_send_workspaces();
   layout_dirty = true;
@@ -2616,6 +2635,8 @@ static void floating_clamp(void) {
   }
 }
 
+static void theme_reload(void);
+
 static int frame_tick(void *data) {
   (void)data;
   // Reaps the programs spawn() started that have exited since.
@@ -2626,6 +2647,9 @@ static int frame_tick(void *data) {
   if (!output_poll(&events)) {
     wl_display_terminate(display);
     return 0;
+  }
+  if (platform_theme_changed()) {
+    theme_reload();
   }
   if (events.resized) {
     floating_clamp();
@@ -2740,23 +2764,67 @@ static int frame_tick(void *data) {
   return 0;
 }
 
-static void theme_read(void) {
+static bool theme_read(struct theme *out) {
   struct theme_msgs msgs;
-  theme_load(THEME_PATH, &theme, &msgs);
+  bool read = theme_load(THEME_PATH, out, &msgs);
   for (int i = 0; i < msgs.count; i++) {
     LOG("theme: %s\n", msgs.line[i]);
   }
   if (msgs.dropped > 0) {
     LOG("theme: %d more problems in %s\n", msgs.dropped, THEME_PATH);
   }
+  return read;
+}
+
+static void theme_apply(void) {
   border = theme.window_border;
   corner_build(&window_corner, theme.window_radius, border);
+}
+
+// Every window is told the size inside its border again: a thicker or
+// thinner border changes it even where the frame stays.
+static void frames_reconfigure(void) {
+  struct surface *s;
+  wl_list_for_each(s, &surfaces, link) {
+    if (!s->toplevel) {
+      continue;
+    }
+    if (0 == s->frame_width) {
+      continue;
+    }
+    int32_t width = s->frame_width;
+    int32_t height = s->frame_height;
+    s->frame_width = 0;
+    s->frame_height = 0;
+    surface_place(s, s->x, s->y, width, height);
+  }
+}
+
+// A file missing in the middle of a save keeps the theme there was.
+static void theme_reload(void) {
+  struct theme next;
+  if (!theme_read(&next)) {
+    return;
+  }
+  theme = next;
+  int32_t border_was = border;
+  theme_apply();
+  if (border != border_was) {
+    frames_reconfigure();
+  }
+  if (bar) {
+    bar_send_configure();
+  }
+  layout_dirty = true;
+  damage_screen();
 }
 
 // wlcomp [program...]: each program is started as a client, with no arguments.
 int main(int argc, char **argv) {
   linear_init();
-  theme_read();
+  platform_theme_watch();
+  theme_read(&theme);
+  theme_apply();
   wl_list_init(&surfaces);
   wl_list_init(&floating_windows);
   wl_list_init(&outputs);
