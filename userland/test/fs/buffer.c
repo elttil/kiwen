@@ -26,16 +26,16 @@ static u8 *buffer_new(int *out_shm) {
 
 static err_t read_buf(int fd, u64 buffer, size_t at, size_t count,
                       size_t offset, size_t *out_n) {
-  u64 request_id;
-  err_t e = pread_buf_async(fd, buffer, at, count, offset, &request_id);
-  return (ERROR_SUCCESS != e) ? e : pread_buf_result(request_id, out_n);
+  int reply_od;
+  err_t e = pread_buf_async(fd, buffer, at, count, offset, &reply_od);
+  return (ERROR_SUCCESS != e) ? e : pread_buf_result(reply_od, out_n);
 }
 
 static err_t write_buf(int fd, u64 buffer, size_t at, size_t count,
                        size_t offset, size_t *out_n) {
-  u64 request_id;
-  err_t e = pwrite_buf_async(fd, buffer, at, count, offset, &request_id);
-  return (ERROR_SUCCESS != e) ? e : pwrite_buf_result(request_id, out_n);
+  int reply_od;
+  err_t e = pwrite_buf_async(fd, buffer, at, count, offset, &reply_od);
+  return (ERROR_SUCCESS != e) ? e : pwrite_buf_result(reply_od, out_n);
 }
 
 TEST(buffer_read_matches_file) {

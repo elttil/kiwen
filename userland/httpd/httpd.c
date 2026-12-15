@@ -60,7 +60,6 @@ struct http_request {
   // Each read is answered on its own one-shot reply od, so kpoll watches
   // pending_reply, never `socket`.
   bool read_pending;
-  u64 pending_request_id;
   int pending_reply;
 
   // Temporary diagnostic
@@ -141,8 +140,8 @@ static bool send_file_chunk(int out_fd, int in_fd, size_t count,
 // False: treat the connection as closed.
 bool request_arm_read(struct http_request *request, int kpoll_od) {
   u64 diag_t0 = uptime_ms();
-  u64 request_id;
-  int rc = read_async(request->socket, 4096, &request_id);
+  int reply;
+  int rc = read_async(request->socket, 4096, &reply);
   u64 diag_t1 = uptime_ms();
   if (diag_t1 - diag_t0 > 3) {
     DIAG_LOG("TIMING read_async(socket=%d) submit took %lums -> rc=%d\n",
@@ -152,13 +151,7 @@ bool request_arm_read(struct http_request *request, int kpoll_od) {
     request->read_pending = false;
     return false;
   }
-  int reply = async_fs_pending_od(request_id);
-  if (-1 == reply) {
-    request->read_pending = false;
-    return false;
-  }
   request->read_pending = true;
-  request->pending_request_id = request_id;
   request->pending_reply = reply;
   request->diag_read_armed_at_ms = diag_t1;
 
@@ -192,38 +185,37 @@ bool request_reinit(struct http_request *request, int kpoll_od) {
 }
 
 // False: accepting has stopped.
-static bool listener_arm_accept(int listener, int kpoll_od,
-                                u64 *out_request_id) {
+static bool listener_arm_accept(int listener, int kpoll_od, int *out_reply_od) {
   err_t e;
   struct net_ctl ctl = {.op = NET_CTL_ACCEPT};
-  u64 request_id;
+  int reply_od;
   if (ERROR_SUCCESS !=
-      (e = fs_control_async(listener, &ctl, sizeof(ctl), &request_id))) {
+      (e = fs_control_async(listener, &ctl, sizeof(ctl), &reply_od))) {
     printf("accept on od %d failed: %s (%d)\n", listener, error_name(e), e);
     return false;
   }
 
   struct kevent ev;
   memset(&ev, 0, sizeof(ev));
-  ev.od = async_fs_pending_od(request_id);
+  ev.od = reply_od;
   ev.object_type = TYPE_LISTEN_SOCKET;
   ev.mod = KEVENT_ADD_ONESHOT_OD;
   ev.flags = KEVENT_CAN_READ;
   if (ERROR_SUCCESS != (e = kpoll(kpoll_od, &ev, 1, NULL, 0))) {
     printf("kpoll(ADD_ONESHOT_OD, accept reply=%d) failed: %s (%d)\n", ev.od,
            error_name(e), e);
-    async_fs_cancel(request_id);
+    sa_close(reply_od);
     return false;
   }
-  *out_request_id = request_id;
+  *out_reply_od = reply_od;
   return true;
 }
 
-void httpd_handle_incoming(int listener, int kpoll_od, u64 *accept_request_id) {
+void httpd_handle_incoming(int listener, int kpoll_od, int *accept_reply_od) {
   struct net_addr peer;
   size_t peer_len = 0;
   int connfd = -1;
-  err_t status = fs_control_result(*accept_request_id, &peer, sizeof(peer),
+  err_t status = fs_control_result(*accept_reply_od, &peer, sizeof(peer),
                                    &peer_len, &connfd);
   bool keep = ERROR_SUCCESS == status || ERROR_CONNECTION_ABORTED == status ||
               ERROR_CONNECTION_RESET == status;
@@ -231,7 +223,7 @@ void httpd_handle_incoming(int listener, int kpoll_od, u64 *accept_request_id) {
     printf("accept on od %d failed: %s (%d)\n", listener, error_name(status),
            status);
   }
-  if (keep && !listener_arm_accept(listener, kpoll_od, accept_request_id)) {
+  if (keep && !listener_arm_accept(listener, kpoll_od, accept_reply_od)) {
     keep = false;
   }
   if (!keep) {
@@ -363,8 +355,7 @@ void httpd_handle_client(int kpoll_od, int od, void *data,
 
     char buffer[4096];
     u64 diag_t0 = uptime_ms();
-    ssize_t rc = pread_result(request->pending_request_id, buffer,
-                             sizeof(buffer));
+    ssize_t rc = pread_result(request->pending_reply, buffer, sizeof(buffer));
     u64 diag_t1 = uptime_ms();
     if (diag_t1 - diag_t0 > 3 ||
         diag_t1 - request->diag_read_armed_at_ms > 10) {
@@ -565,8 +556,8 @@ void httpd_loop(int listener) {
     printf("kpoll_create() failed: %s (errno %d)\n", strerror(errno), errno);
   }
 
-  u64 accept_request_id;
-  if (!listener_arm_accept(listener, kpoll_od, &accept_request_id)) {
+  int accept_reply_od;
+  if (!listener_arm_accept(listener, kpoll_od, &accept_reply_od)) {
     return;
   }
 
@@ -622,7 +613,7 @@ void httpd_loop(int listener) {
       u64 diag_d0 = uptime_ms();
       switch (events[i].object_type) {
       case TYPE_LISTEN_SOCKET:
-        httpd_handle_incoming(listener, kpoll_od, &accept_request_id);
+        httpd_handle_incoming(listener, kpoll_od, &accept_reply_od);
         break;
       case TYPE_LISTEN_CLIENT:
         httpd_handle_client(kpoll_od, events[i].od, events[i].object,

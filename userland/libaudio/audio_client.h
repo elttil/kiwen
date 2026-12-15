@@ -33,8 +33,9 @@ WARN_UNUSED bool audio_stream_alive(const struct audio_stream *s);
 // others while the daemon may still be starting or never arrive. Call the
 // poll half once per loop pass; *out_ready stays false while in flight.
 WARN_UNUSED err_t audio_stream_open_async(const char *service_path,
-                                          u64 *out_request_id);
-WARN_UNUSED err_t audio_stream_open_poll(u64 request_id,
+                                          int *out_reply_od,
+                                          int *out_connection);
+WARN_UNUSED err_t audio_stream_open_poll(int reply_od, int connection,
                                          struct audio_stream *out,
                                          bool *out_ready);
 

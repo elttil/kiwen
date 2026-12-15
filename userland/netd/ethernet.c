@@ -46,7 +46,6 @@ void ethernet_handle_frame(const u8 *frame, size_t len) {
 struct nic_tx {
   bool in_use;
   int od; // the reply channel
-  u64 request_id;
 };
 static struct nic_tx nic_tx[NIC_TX_SLOTS];
 
@@ -58,7 +57,7 @@ static void nic_tx_reap(int od) {
     if (nic_tx[i].od != od) {
       continue;
     }
-    ssize_t n = write_result(nic_tx[i].request_id);
+    ssize_t n = write_result(nic_tx[i].od);
     if (-1 == n) {
       LOG("nic_tx_reap: write_result failed: %s (errno %d)\n", strerror(errno),
           errno);
@@ -78,20 +77,14 @@ static int nic_tx_free(void) {
 }
 
 // False when the reply will never be collected: entry `i` stays free.
-static bool nic_tx_watch(int i, u64 request_id) {
-  int pending = async_fs_pending_od(request_id);
-  if (-1 == pending) {
-    LOG("ethernet: no reply od right after sending\n");
-    return false;
-  }
+static bool nic_tx_watch(int i, int pending) {
   if (!fs_server_watch_od(pending, nic_tx_reap)) {
     // Leaks this TX's reply channel: unlike the RX watch, not fatal.
     LOG("ethernet: fs_server_watch_od failed for TX reap, leaking pending=%d\n",
         pending);
     return false;
   }
-  nic_tx[i] =
-      (struct nic_tx){.in_use = true, .od = pending, .request_id = request_id};
+  nic_tx[i] = (struct nic_tx){.in_use = true, .od = pending};
   return true;
 }
 
@@ -125,18 +118,18 @@ void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
       (unsigned long)total);
 #endif
 
-  u64 request_id;
+  int reply_od;
   if (nic_buffer_base) {
-    err_t e = pwrite_buf_async(nic, nic_buffer, at, total, 0, &request_id);
+    err_t e = pwrite_buf_async(nic, nic_buffer, at, total, 0, &reply_od);
     if (ERROR_SUCCESS != e) {
       LOG("ethernet_send: pwrite_buf_async() failed: %s (%d)\n", error_name(e),
           e);
       return;
     }
-  } else if (-1 == write_async(nic, frame, total, &request_id)) {
+  } else if (-1 == write_async(nic, frame, total, &reply_od)) {
     LOG("ethernet_send: write_async() failed: %s (errno %d)\n", strerror(errno),
         errno);
     return;
   }
-  (void)nic_tx_watch(i, request_id);
+  (void)nic_tx_watch(i, reply_od);
 }

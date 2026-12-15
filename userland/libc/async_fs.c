@@ -51,103 +51,6 @@ static void perf_record(struct perf_counter *c, u64 elapsed_cycles) {
 static struct perf_counter fs_read_once_perf = {.label = "fs_read_once"};
 static struct perf_counter fs_write_once_perf = {.label = "fs_write_once"};
 
-// A request holds its slot from submission until its *_result() call.
-#define PENDING_MAX_ENTRIES 1024
-
-struct pending_entry {
-  bool in_use;
-  u64 request_id;
-  int reply_fd; // private one-shot reply channel, not the connection
-
-  // An open's own end of the connection it offered, or -1.
-  int kept_writer;
-};
-
-static struct pending_entry pending[PENDING_MAX_ENTRIES];
-static volatile int pending_lock;
-static u64 next_request_id = 1;
-
-static u64 new_request_id(void) {
-  return __atomic_fetch_add(&next_request_id, 1, __ATOMIC_RELAXED);
-}
-
-void __async_fs_fork_lock(void) {
-  __lock(&pending_lock);
-}
-
-void __async_fs_fork_unlock(void) {
-  __unlock(&pending_lock);
-}
-
-static bool pending_remember(u64 request_id, int reply_fd, int kept_writer) {
-  bool remembered = false;
-  __lock(&pending_lock);
-  for (int i = 0; i < PENDING_MAX_ENTRIES; i++) {
-    if (!pending[i].in_use) {
-      pending[i].in_use = true;
-      pending[i].request_id = request_id;
-      pending[i].reply_fd = reply_fd;
-      pending[i].kept_writer = kept_writer;
-      remembered = true;
-      break;
-    }
-  }
-  __unlock(&pending_lock);
-  return remembered;
-}
-
-// Taken, not just read, so a request_id is collected at most once. A
-// kept writer nobody asks for is closed.
-static bool pending_take_ex(u64 request_id, int *out_reply_fd,
-                            int *out_kept_writer) {
-  int kept_writer = -1;
-  bool taken = false;
-  __lock(&pending_lock);
-  for (int i = 0; i < PENDING_MAX_ENTRIES; i++) {
-    if (pending[i].in_use && pending[i].request_id == request_id) {
-      *out_reply_fd = pending[i].reply_fd;
-      kept_writer = pending[i].kept_writer;
-      pending[i].in_use = false;
-      taken = true;
-      break;
-    }
-  }
-  __unlock(&pending_lock);
-  if (out_kept_writer) {
-    if (taken) {
-      *out_kept_writer = kept_writer;
-    }
-  } else {
-    sa_close(kept_writer);
-  }
-  return taken;
-}
-
-int async_fs_pending_od(u64 request_id) {
-  int od = -1;
-  __lock(&pending_lock);
-  for (int i = 0; i < PENDING_MAX_ENTRIES; i++) {
-    if (pending[i].in_use && pending[i].request_id == request_id) {
-      od = pending[i].reply_fd;
-      break;
-    }
-  }
-  __unlock(&pending_lock);
-  return od;
-}
-
-static int pending_peek_fd(u64 request_id) {
-  int od = async_fs_pending_od(request_id);
-  if (-1 == od) {
-    errno = EINVAL;
-  }
-  return od;
-}
-
-static bool pending_take(u64 request_id, int *out_reply_fd) {
-  return pending_take_ex(request_id, out_reply_fd, NULL);
-}
-
 #define FS_REPLY_TIMEOUT_MS 5000
 
 // One pair per thread (~32KB each). Each live range is one call, and no
@@ -247,30 +150,19 @@ static err_t request_channel(int connection, int *reader, int *writer) {
 }
 
 // A connection may be shared by other clients, so a reply never comes back on
-// it: each request carries a private one-shot reply channel.
+// it: each request carries a private one-shot reply channel, and the reader
+// of that channel is how the caller names the request from then on.
 // `supplied` (-1 for none) travels after the reply channel and stays the
-// caller's to close. `kept_writer` (-1 for none) passes to the pending
-// entry on success only.
+// caller's to close.
 static err_t send_request_status_ex(int fd, struct fs_request *req,
-                                    u64 *out_request_id, int supplied,
-                                    int kept_writer) {
-  req->request_id = new_request_id();
-
-  int reply_reader;
-  TRY(sa_ipc_call(fd, req, fs_request_wire_size(req), &supplied,
-                  (-1 == supplied) ? 0 : 1, &reply_reader,
-                  TIMEOUT_IPC_DEFAULT));
-
-  if (!pending_remember(req->request_id, reply_reader, kept_writer)) {
-    close(reply_reader);
-    return ERROR_NO_MEMORY;
-  }
-  *out_request_id = req->request_id;
-  return ERROR_SUCCESS;
+                                    int *out_reply_od, int supplied) {
+  return sa_ipc_call(fd, req, fs_request_wire_size(req), &supplied,
+                     (-1 == supplied) ? 0 : 1, out_reply_od,
+                     TIMEOUT_IPC_DEFAULT);
 }
 
-static int send_request(int fd, struct fs_request *req, u64 *out_request_id) {
-  err_t e = send_request_status_ex(fd, req, out_request_id, -1, -1);
+static int send_request(int fd, struct fs_request *req, int *out_reply_od) {
+  err_t e = send_request_status_ex(fd, req, out_reply_od, -1);
   if (ERROR_SUCCESS != e) {
     errno = error_to_errno(e);
     return -1;
@@ -291,35 +183,25 @@ static int connection_from_reply(int attached, int *kept) {
 
 // Test and collect are one call: acting on a separate, stale "ready" would
 // block in the collect.
-int open_result_poll(u64 request_id, int *out_fd) {
-  int reply_fd = pending_peek_fd(request_id);
-  if (-1 == reply_fd) {
-    errno = EINVAL;
-    return -1;
-  }
-
+int open_result_poll(int reply_od, int connection, int *out_fd) {
   // Zero: an empty channel returns ERROR_READ_WOULD_BLOCK instead of parking.
   u64 recv_len = 0, recv_count = 0;
   int recv_fd;
-  err_t err = sa_ipc_recv(reply_fd, &g_reply, sizeof(g_reply), &recv_len,
+  err_t err = sa_ipc_recv(reply_od, &g_reply, sizeof(g_reply), &recv_len,
                           &recv_fd, 1, &recv_count, 0);
   if (ERROR_READ_WOULD_BLOCK == err) {
-    return 0; // still in flight, pending entry untouched
+    return 0; // still in flight, both ods stay the caller's
   }
   int got_fd = (ERROR_SUCCESS == err && recv_count > 0) ? (int)recv_fd : -1;
 
   // Anything else is final: retire the request whatever the answer.
-  int taken_fd;
-  int kept = -1;
-  if (pending_take_ex(request_id, &taken_fd, &kept)) {
-    close(taken_fd);
-  }
+  close(reply_od);
+  int kept = connection;
 
   *out_fd = -1;
   if (ERROR_SUCCESS != err) {
     errno = error_to_errno(err);
-  } else if (recv_len < FS_REPLY_HEADER_SIZE ||
-             g_reply.request_id != request_id) {
+  } else if (recv_len < FS_REPLY_HEADER_SIZE) {
     errno = EIO;
   } else if (ERROR_SUCCESS != g_reply.status) {
     errno = error_to_errno(g_reply.status);
@@ -333,23 +215,18 @@ int open_result_poll(u64 request_id, int *out_fd) {
   return 1;
 }
 
-static err_t recv_reply(u64 request_id, struct fs_reply *reply,
+static err_t recv_reply(int reply_od, struct fs_reply *reply,
                         int *attached_fd) {
-  int reply_fd;
-  if (!pending_take(request_id, &reply_fd)) {
-    return ERROR_INVALID_ARGUMENT;
-  }
-  err_t err = recv_reply_with_timeout(reply_fd, reply, attached_fd);
-  close(reply_fd); // one-shot - discard either way
+  err_t err = recv_reply_with_timeout(reply_od, reply, attached_fd);
+  close(reply_od); // one-shot - discard either way
   if (ERROR_SUCCESS != err) {
     return err;
   }
-  sa_assert_check(reply->request_id == request_id);
   return reply->status;
 }
 
 static err_t send_open(int fd, const char *path, int flags, int offered_reader,
-                       int kept_writer, u64 *out_request_id) {
+                       int *out_reply_od) {
   if (strlen(path) >= FS_PATH_MAX) {
     return ERROR_INVALID_ARGUMENT;
   }
@@ -357,30 +234,33 @@ static err_t send_open(int fd, const char *path, int flags, int offered_reader,
   g_req.op = FS_OP_OPEN;
   g_req.arg = (u64)flags;
   strlcpy(g_req.path, path, sizeof(g_req.path));
-  return send_request_status_ex(fd, &g_req, out_request_id, offered_reader, kept_writer);
+  return send_request_status_ex(fd, &g_req, out_reply_od, offered_reader);
 }
 
 // The connection is created here, on our own allocator, and offered to the
 // server; a server that answers with an od of its own makes it unused.
 err_t open_async_on_status(int fd, const char *path, int flags,
-                           u64 *out_request_id) {
+                           int *out_reply_od, int *out_connection) {
   int reader, writer;
   TRY(request_channel(fd, &reader, &writer));
-  err_t e = send_open(fd, path, flags, reader, writer, out_request_id);
+  err_t e = send_open(fd, path, flags, reader, out_reply_od);
   close(reader);
   if (ERROR_SUCCESS != e) {
     close(writer);
+    return e;
   }
-  return e;
+  *out_connection = writer;
+  return ERROR_SUCCESS;
 }
 
 err_t open_async_on_offering(int fd, const char *path, int flags,
-                             int connection_reader, u64 *out_request_id) {
-  return send_open(fd, path, flags, connection_reader, -1, out_request_id);
+                             int connection_reader, int *out_reply_od) {
+  return send_open(fd, path, flags, connection_reader, out_reply_od);
 }
 
-int open_async_on(int fd, const char *path, int flags, u64 *out_request_id) {
-  err_t e = open_async_on_status(fd, path, flags, out_request_id);
+int open_async_on(int fd, const char *path, int flags, int *out_reply_od,
+                  int *out_connection) {
+  err_t e = open_async_on_status(fd, path, flags, out_reply_od, out_connection);
   if (ERROR_SUCCESS != e) {
     errno = error_to_errno(e);
     return -1;
@@ -388,7 +268,8 @@ int open_async_on(int fd, const char *path, int flags, u64 *out_request_id) {
   return 0;
 }
 
-err_t open_async_status(const char *path, int flags, u64 *out_request_id) {
+err_t open_async_status(const char *path, int flags, int *out_reply_od,
+                        int *out_connection) {
   char absolute[PATH_MAX];
   int conn_fd;
   const char *remainder;
@@ -396,10 +277,12 @@ err_t open_async_status(const char *path, int flags, u64 *out_request_id) {
                                &remainder)) {
     return ENAMETOOLONG == errno ? ERROR_INVALID_ARGUMENT : ERROR_NO_FILE;
   }
-  return open_async_on_status(conn_fd, remainder, flags, out_request_id);
+  return open_async_on_status(conn_fd, remainder, flags, out_reply_od,
+                              out_connection);
 }
 
-int open_async(const char *path, int flags, u64 *out_request_id) {
+int open_async(const char *path, int flags, int *out_reply_od,
+               int *out_connection) {
   char absolute[PATH_MAX];
   int conn_fd;
   const char *remainder;
@@ -407,20 +290,15 @@ int open_async(const char *path, int flags, u64 *out_request_id) {
                                &remainder)) {
     return -1;
   }
-  return open_async_on(conn_fd, remainder, flags, out_request_id);
+  return open_async_on(conn_fd, remainder, flags, out_reply_od, out_connection);
 }
 
-err_t open_result_status(u64 request_id, int *out_fd) {
-  int reply_fd;
-  int kept = -1;
-  if (!pending_take_ex(request_id, &reply_fd, &kept)) {
-    return ERROR_INVALID_ARGUMENT;
-  }
+err_t open_result_status(int reply_od, int connection, int *out_fd) {
+  int kept = connection;
   int attached_fd = -1;
-  err_t status = recv_reply_with_timeout(reply_fd, &g_reply, &attached_fd);
-  close(reply_fd);
+  err_t status = recv_reply_with_timeout(reply_od, &g_reply, &attached_fd);
+  close(reply_od);
   if (ERROR_SUCCESS == status) {
-    sa_assert_check(g_reply.request_id == request_id);
     status = g_reply.status;
   }
   if (ERROR_SUCCESS == status) {
@@ -432,9 +310,9 @@ err_t open_result_status(u64 request_id, int *out_fd) {
   return status;
 }
 
-int open_result(u64 request_id) {
+int open_result(int reply_od, int connection) {
   int fd;
-  err_t status = open_result_status(request_id, &fd);
+  err_t status = open_result_status(reply_od, connection, &fd);
   if (ERROR_SUCCESS != status) {
     errno = error_to_errno(status);
     return -1;
@@ -442,18 +320,18 @@ int open_result(u64 request_id) {
   return fd;
 }
 
-int pread_async(int fd, size_t count, size_t offset, u64 *out_request_id) {
+int pread_async(int fd, size_t count, size_t offset, int *out_reply_od) {
   memset(&g_req, 0, sizeof(g_req));
   g_req.op = FS_OP_READ;
   g_req.arg = count;
   g_req.offset = offset;
 
-  return send_request(fd, &g_req, out_request_id);
+  return send_request(fd, &g_req, out_reply_od);
 }
 
-err_t pread_result_status(u64 request_id, void *buf, size_t count,
-                         size_t *out_n) {
-  err_t status = recv_reply(request_id, &g_reply, NULL);
+err_t pread_result_status(int reply_od, void *buf, size_t count,
+                          size_t *out_n) {
+  err_t status = recv_reply(reply_od, &g_reply, NULL);
   if (ERROR_SUCCESS != status) {
     return status;
   }
@@ -470,9 +348,9 @@ err_t pread_result_status(u64 request_id, void *buf, size_t count,
   return ERROR_SUCCESS;
 }
 
-ssize_t pread_result(u64 request_id, void *buf, size_t count) {
+ssize_t pread_result(int reply_od, void *buf, size_t count) {
   size_t n;
-  err_t status = pread_result_status(request_id, buf, count, &n);
+  err_t status = pread_result_status(reply_od, buf, count, &n);
   // POSIX read() reports EOF as 0, not -1.
   if (ERROR_IPC_CHANNEL_CLOSED == status) {
     return 0;
@@ -484,29 +362,20 @@ ssize_t pread_result(u64 request_id, void *buf, size_t count) {
   return (ssize_t)n;
 }
 
-int pread_result_poll(u64 request_id, void *buf, size_t count,
-                      size_t *out_n) {
-  int reply_fd = pending_peek_fd(request_id);
-  if (-1 == reply_fd) {
-    errno = EINVAL;
-    return -1;
-  }
+int pread_result_poll(int reply_od, void *buf, size_t count, size_t *out_n) {
   u64 recv_len = 0;
-  err_t err = sa_ipc_recv(reply_fd, &g_reply, sizeof(g_reply), &recv_len, NULL,
+  err_t err = sa_ipc_recv(reply_od, &g_reply, sizeof(g_reply), &recv_len, NULL,
                           0, NULL, 0);
   if (ERROR_READ_WOULD_BLOCK == err) {
     return 0;
   }
-  int taken_fd;
-  if (pending_take(request_id, &taken_fd)) {
-    close(taken_fd);
-  }
+  close(reply_od);
   *out_n = 0;
   if (ERROR_SUCCESS != err) {
     errno = error_to_errno(err);
     return 1;
   }
-  if (recv_len < FS_REPLY_HEADER_SIZE || g_reply.request_id != request_id) {
+  if (recv_len < FS_REPLY_HEADER_SIZE) {
     errno = EIO;
     return 1;
   }
@@ -522,25 +391,17 @@ int pread_result_poll(u64 request_id, void *buf, size_t count,
   return 1;
 }
 
-void async_fs_cancel(u64 request_id) {
-  int reply_fd;
-  if (pending_take(request_id, &reply_fd)) {
-    close(reply_fd);
-  }
+int read_async(int fd, size_t count, int *out_reply_od) {
+  return pread_async(fd, count, FS_OFFSET_CURSOR, out_reply_od);
 }
 
-int read_async(int fd, size_t count, u64 *out_request_id) {
-  return pread_async(fd, count, FS_OFFSET_CURSOR, out_request_id);
+err_t read_result_status(int reply_od, void *buf, size_t count, size_t *out_n) {
+  return pread_result_status(reply_od, buf, count, out_n);
 }
 
-err_t read_result_status(u64 request_id, void *buf, size_t count,
-                        size_t *out_n) {
-  return pread_result_status(request_id, buf, count, out_n);
-}
-
-ssize_t read_result(u64 request_id, void *buf, size_t count) {
+ssize_t read_result(int reply_od, void *buf, size_t count) {
   size_t n;
-  err_t status = read_result_status(request_id, buf, count, &n);
+  err_t status = read_result_status(reply_od, buf, count, &n);
   // POSIX read() reports EOF as 0, not -1.
   if (ERROR_IPC_CHANNEL_CLOSED == status) {
     return 0;
@@ -553,24 +414,24 @@ ssize_t read_result(u64 request_id, void *buf, size_t count) {
 }
 
 err_t fs_attach_async(int connection, int shm, size_t length,
-                      u64 *out_request_id) {
+                      int *out_reply_od) {
   memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_ATTACH;
   g_req.arg = length;
-  return send_request_status_ex(connection, &g_req, out_request_id, shm, -1);
+  return send_request_status_ex(connection, &g_req, out_reply_od, shm);
 }
 
-err_t fs_attach_result(u64 request_id, u64 *out_buffer) {
-  TRY(recv_reply(request_id, &g_reply, NULL));
+err_t fs_attach_result(int reply_od, u64 *out_buffer) {
+  TRY(recv_reply(reply_od, &g_reply, NULL));
   *out_buffer = g_reply.handle;
   return ERROR_SUCCESS;
 }
 
 err_t fs_attach_once(int connection, int shm, size_t length,
                      u64 *out_buffer) {
-  u64 request_id;
-  TRY(fs_attach_async(connection, shm, length, &request_id));
-  return fs_attach_result(request_id, out_buffer);
+  int reply_od;
+  TRY(fs_attach_async(connection, shm, length, &reply_od));
+  return fs_attach_result(reply_od, out_buffer);
 }
 
 err_t fs_get_buf_once(int connection, int allocator, size_t length,
@@ -578,10 +439,10 @@ err_t fs_get_buf_once(int connection, int allocator, size_t length,
   memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_GET_BUF;
   g_req.arg = length;
-  u64 request_id;
-  TRY(send_request_status_ex(connection, &g_req, &request_id, allocator, -1));
+  int reply_od;
+  TRY(send_request_status_ex(connection, &g_req, &reply_od, allocator));
   int od = -1;
-  TRY(recv_reply(request_id, &g_reply, &od));
+  TRY(recv_reply(reply_od, &g_reply, &od));
   if (-1 == od) {
     return ERROR_GENERIC_TODO;
   }
@@ -590,59 +451,59 @@ err_t fs_get_buf_once(int connection, int allocator, size_t length,
   return ERROR_SUCCESS;
 }
 
-err_t fs_detach_async(int connection, u64 buffer, u64 *out_request_id) {
+err_t fs_detach_async(int connection, u64 buffer, int *out_reply_od) {
   memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_DETACH;
   g_req.handle = buffer;
-  return send_request_status_ex(connection, &g_req, out_request_id, -1, -1);
+  return send_request_status_ex(connection, &g_req, out_reply_od, -1);
 }
 
 err_t fs_detach_once(int connection, u64 buffer) {
-  u64 request_id;
-  TRY(fs_detach_async(connection, buffer, &request_id));
-  return recv_reply(request_id, &g_reply, NULL);
+  int reply_od;
+  TRY(fs_detach_async(connection, buffer, &reply_od));
+  return recv_reply(reply_od, &g_reply, NULL);
 }
 
 static err_t buffer_request(int connection, int op, u64 buffer,
                             size_t buffer_offset, size_t count, size_t offset,
-                            u64 *out_request_id) {
+                            int *out_reply_od) {
   memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = op;
   g_req.handle = buffer;
   g_req.arg = count;
   g_req.offset = offset;
   g_req.buffer_offset = buffer_offset;
-  return send_request_status_ex(connection, &g_req, out_request_id, -1, -1);
+  return send_request_status_ex(connection, &g_req, out_reply_od, -1);
 }
 
-static err_t buffer_result(u64 request_id, size_t *out_n) {
-  TRY(recv_reply(request_id, &g_reply, NULL));
+static err_t buffer_result(int reply_od, size_t *out_n) {
+  TRY(recv_reply(reply_od, &g_reply, NULL));
   *out_n = g_reply.length;
   return ERROR_SUCCESS;
 }
 
 err_t pread_buf_async(int connection, u64 buffer, size_t buffer_offset,
-                      size_t count, size_t offset, u64 *out_request_id) {
+                      size_t count, size_t offset, int *out_reply_od) {
   return buffer_request(connection, FS_OP_READ_BUF, buffer, buffer_offset,
-                        count, offset, out_request_id);
+                        count, offset, out_reply_od);
 }
 
-err_t pread_buf_result(u64 request_id, size_t *out_n) {
-  return buffer_result(request_id, out_n);
+err_t pread_buf_result(int reply_od, size_t *out_n) {
+  return buffer_result(reply_od, out_n);
 }
 
 err_t pwrite_buf_async(int connection, u64 buffer, size_t buffer_offset,
-                       size_t count, size_t offset, u64 *out_request_id) {
+                       size_t count, size_t offset, int *out_reply_od) {
   return buffer_request(connection, FS_OP_WRITE_BUF, buffer, buffer_offset,
-                        count, offset, out_request_id);
+                        count, offset, out_reply_od);
 }
 
-err_t pwrite_buf_result(u64 request_id, size_t *out_n) {
-  return buffer_result(request_id, out_n);
+err_t pwrite_buf_result(int reply_od, size_t *out_n) {
+  return buffer_result(reply_od, out_n);
 }
 
 int pwrite_async(int fd, const void *buf, size_t count, size_t offset,
-                 u64 *out_request_id) {
+                 int *out_reply_od) {
   if (count > FS_DATA_MAX) {
     count = FS_DATA_MAX;
   }
@@ -653,11 +514,11 @@ int pwrite_async(int fd, const void *buf, size_t count, size_t offset,
   g_req.offset = offset;
   memcpy(g_req.data, buf, count);
 
-  return send_request(fd, &g_req, out_request_id);
+  return send_request(fd, &g_req, out_reply_od);
 }
 
-err_t pwrite_result_status(u64 request_id, size_t *out_n) {
-  err_t status = recv_reply(request_id, &g_reply, NULL);
+err_t pwrite_result_status(int reply_od, size_t *out_n) {
+  err_t status = recv_reply(reply_od, &g_reply, NULL);
   if (ERROR_SUCCESS != status) {
     return status;
   }
@@ -665,9 +526,9 @@ err_t pwrite_result_status(u64 request_id, size_t *out_n) {
   return ERROR_SUCCESS;
 }
 
-ssize_t pwrite_result(u64 request_id) {
+ssize_t pwrite_result(int reply_od) {
   size_t n;
-  err_t status = pwrite_result_status(request_id, &n);
+  err_t status = pwrite_result_status(reply_od, &n);
   if (ERROR_SUCCESS != status) {
     errno = error_to_errno(status);
     return -1;
@@ -675,17 +536,17 @@ ssize_t pwrite_result(u64 request_id) {
   return (ssize_t)n;
 }
 
-int write_async(int fd, const void *buf, size_t count, u64 *out_request_id) {
-  return pwrite_async(fd, buf, count, FS_OFFSET_CURSOR, out_request_id);
+int write_async(int fd, const void *buf, size_t count, int *out_reply_od) {
+  return pwrite_async(fd, buf, count, FS_OFFSET_CURSOR, out_reply_od);
 }
 
-err_t write_result_status(u64 request_id, size_t *out_n) {
-  return pwrite_result_status(request_id, out_n);
+err_t write_result_status(int reply_od, size_t *out_n) {
+  return pwrite_result_status(reply_od, out_n);
 }
 
-ssize_t write_result(u64 request_id) {
+ssize_t write_result(int reply_od) {
   size_t n;
-  err_t status = write_result_status(request_id, &n);
+  err_t status = write_result_status(reply_od, &n);
   if (ERROR_SUCCESS != status) {
     errno = error_to_errno(status);
     return -1;
@@ -712,7 +573,6 @@ static err_t fs_write_once_impl(int fd, const void *buf, size_t count,
   }
 
   memset(&g_req, 0, sizeof(g_req));
-  g_req.request_id = new_request_id();
   g_req.op = FS_OP_WRITE;
   g_req.arg = count;
   g_req.offset = offset;
@@ -721,9 +581,6 @@ static err_t fs_write_once_impl(int fd, const void *buf, size_t count,
   u64 reply_len;
   TRY(fs_call(fd, TIMEOUT_IPC_FOREVER, &reply_len));
   if (reply_len < FS_REPLY_HEADER_SIZE) {
-    return ERROR_GENERIC_TODO;
-  }
-  if (g_reply.request_id != g_req.request_id) {
     return ERROR_GENERIC_TODO;
   }
   TRY(g_reply.status);
@@ -739,7 +596,6 @@ static err_t fs_read_once_impl(int fd, void *buf, size_t count, size_t offset,
   }
 
   memset(&g_req, 0, sizeof(g_req));
-  g_req.request_id = new_request_id();
   g_req.op = FS_OP_READ;
   g_req.arg = count;
   g_req.offset = offset;
@@ -747,9 +603,6 @@ static err_t fs_read_once_impl(int fd, void *buf, size_t count, size_t offset,
   u64 reply_len;
   TRY(fs_call(fd, TIMEOUT_IPC_FOREVER, &reply_len));
   if (reply_len < FS_REPLY_HEADER_SIZE) {
-    return ERROR_GENERIC_TODO;
-  }
-  if (g_reply.request_id != g_req.request_id) {
     return ERROR_GENERIC_TODO;
   }
   TRY(g_reply.status);
@@ -789,7 +642,6 @@ err_t fs_control_once(int fd, const void *in, size_t in_len, void *out,
   }
 
   memset(&g_req, 0, sizeof(g_req));
-  g_req.request_id = new_request_id();
   g_req.op = FS_OP_CTL;
   g_req.arg = in_len;
   if (in_len) {
@@ -798,7 +650,7 @@ err_t fs_control_once(int fd, const void *in, size_t in_len, void *out,
 
   u64 reply_len;
   TRY(fs_call(fd, FS_REPLY_TIMEOUT_MS, &reply_len));
-  if (reply_len < FS_REPLY_HEADER_SIZE || g_reply.request_id != g_req.request_id) {
+  if (reply_len < FS_REPLY_HEADER_SIZE) {
     return ERROR_GENERIC_TODO;
   }
   TRY(g_reply.status);
@@ -826,11 +678,8 @@ static void control_request(const void *in, size_t in_len) {
 }
 
 // Unpacks g_reply; takes `attached`.
-static err_t control_answer(err_t err, u64 request_id, int attached, void *out,
-                            size_t out_max, size_t *out_len, int *out_fd) {
-  if (ERROR_SUCCESS == err && g_reply.request_id != request_id) {
-    err = ERROR_GENERIC_TODO;
-  }
+static err_t control_answer(err_t err, int attached, void *out, size_t out_max,
+                            size_t *out_len, int *out_fd) {
   if (ERROR_SUCCESS == err) {
     err = g_reply.status;
   }
@@ -862,7 +711,6 @@ static err_t control_call(int fd, const void *in, size_t in_len, void *out,
     return ERROR_INVALID_ARGUMENT;
   }
   control_request(in, in_len);
-  g_req.request_id = new_request_id();
 
   int reply_reader;
   TRY(sa_ipc_call(fd, &g_req, fs_request_wire_size(&g_req), NULL, 0,
@@ -871,8 +719,7 @@ static err_t control_call(int fd, const void *in, size_t in_len, void *out,
   int attached = -1;
   err_t err = recv_reply_within(reply_reader, &g_reply, &attached, timeout);
   close(reply_reader);
-  return control_answer(err, g_req.request_id, attached, out, out_max, out_len,
-                        out_fd);
+  return control_answer(err, attached, out, out_max, out_len, out_fd);
 }
 
 err_t fs_control_once_with_fd(int fd, const void *in, size_t in_len,
@@ -889,32 +736,26 @@ err_t fs_control_parked(int fd, const void *in, size_t in_len, void *out,
 }
 
 err_t fs_control_async(int fd, const void *in, size_t in_len,
-                       u64 *out_request_id) {
+                       int *out_reply_od) {
   if (in_len > FS_DATA_MAX) {
     return ERROR_INVALID_ARGUMENT;
   }
   control_request(in, in_len);
-  return send_request_status_ex(fd, &g_req, out_request_id, -1, -1);
+  return send_request_status_ex(fd, &g_req, out_reply_od, -1);
 }
 
-err_t fs_control_result(u64 request_id, void *out, size_t out_max,
+err_t fs_control_result(int reply_od, void *out, size_t out_max,
                         size_t *out_len, int *out_fd) {
   *out_fd = -1;
-  int reply_fd;
-  if (!pending_take(request_id, &reply_fd)) {
-    return ERROR_INVALID_ARGUMENT;
-  }
   int attached = -1;
   err_t err =
-      recv_reply_within(reply_fd, &g_reply, &attached, TIMEOUT_IPC_FOREVER);
-  close(reply_fd);
-  return control_answer(err, request_id, attached, out, out_max, out_len,
-                        out_fd);
+      recv_reply_within(reply_od, &g_reply, &attached, TIMEOUT_IPC_FOREVER);
+  close(reply_od);
+  return control_answer(err, attached, out, out_max, out_len, out_fd);
 }
 
 err_t fs_setfl_once(int fd, int flags) {
   memset(&g_req, 0, sizeof(g_req));
-  g_req.request_id = new_request_id();
   g_req.op = FS_OP_SETFL;
   g_req.arg = (u64)(flags & O_NONBLOCK);
 
@@ -923,24 +764,19 @@ err_t fs_setfl_once(int fd, int flags) {
   if (reply_len < FS_REPLY_HEADER_SIZE) {
     return ERROR_GENERIC_TODO;
   }
-  if (g_reply.request_id != g_req.request_id) {
-    return ERROR_GENERIC_TODO;
-  }
   return g_reply.status;
 }
 
 err_t fs_getdents_once(int fd, u64 cookie, void *buf, size_t size,
                        size_t *out_len) {
   memset(&g_req, 0, sizeof(g_req));
-  g_req.request_id = new_request_id();
   g_req.op = FS_OP_GETDENT;
   g_req.arg = size;
   g_req.offset = cookie;
 
   u64 reply_len;
   TRY(fs_call(fd, FS_REPLY_TIMEOUT_MS, &reply_len));
-  if (reply_len < FS_REPLY_HEADER_SIZE ||
-      g_reply.request_id != g_req.request_id) {
+  if (reply_len < FS_REPLY_HEADER_SIZE) {
     return ERROR_GENERIC_TODO;
   }
   TRY(g_reply.status);
@@ -968,7 +804,6 @@ static err_t fs_path_op_once(int fd, int op, const char *path, u64 arg) {
     return ERROR_INVALID_ARGUMENT;
   }
   memset(&g_req, 0, sizeof(g_req));
-  g_req.request_id = new_request_id();
   g_req.op = op;
   g_req.arg = arg;
   strlcpy(g_req.path, path, FS_PATH_MAX);
@@ -976,9 +811,6 @@ static err_t fs_path_op_once(int fd, int op, const char *path, u64 arg) {
   u64 reply_len;
   TRY(fs_call(fd, FS_REPLY_TIMEOUT_MS, &reply_len));
   if (reply_len < FS_REPLY_HEADER_SIZE) {
-    return ERROR_GENERIC_TODO;
-  }
-  if (g_reply.request_id != g_req.request_id) {
     return ERROR_GENERIC_TODO;
   }
   return g_reply.status;
@@ -1001,15 +833,13 @@ err_t fs_rename_once(int fd, const char *from, const char *to) {
     return ERROR_INVALID_ARGUMENT;
   }
   memset(&g_req, 0, sizeof(g_req));
-  g_req.request_id = new_request_id();
   g_req.op = FS_OP_RENAME;
   strlcpy(g_req.path, from, FS_PATH_MAX);
   strlcpy((char *)g_req.data + FS_PATH_MAX, to, FS_PATH_MAX);
 
   u64 reply_len;
   TRY(fs_call(fd, FS_REPLY_TIMEOUT_MS, &reply_len));
-  if (reply_len < FS_REPLY_HEADER_SIZE ||
-      g_reply.request_id != g_req.request_id) {
+  if (reply_len < FS_REPLY_HEADER_SIZE) {
     return ERROR_GENERIC_TODO;
   }
   return g_reply.status;
@@ -1017,14 +847,12 @@ err_t fs_rename_once(int fd, const char *from, const char *to) {
 
 err_t fs_truncate_once(int fd, u64 length) {
   memset(&g_req, 0, sizeof(g_req));
-  g_req.request_id = new_request_id();
   g_req.op = FS_OP_TRUNCATE;
   g_req.offset = length;
 
   u64 reply_len;
   TRY(fs_call(fd, FS_REPLY_TIMEOUT_MS, &reply_len));
-  if (reply_len < FS_REPLY_HEADER_SIZE ||
-      g_reply.request_id != g_req.request_id) {
+  if (reply_len < FS_REPLY_HEADER_SIZE) {
     return ERROR_GENERIC_TODO;
   }
   return g_reply.status;
@@ -1032,7 +860,6 @@ err_t fs_truncate_once(int fd, u64 length) {
 
 err_t fs_sync_once(int fd) {
   memset(&g_req, 0, sizeof(g_req));
-  g_req.request_id = new_request_id();
   g_req.op = FS_OP_SYNC;
 
   u64 reply_len;
@@ -1040,23 +867,16 @@ err_t fs_sync_once(int fd) {
   if (reply_len < FS_REPLY_HEADER_SIZE) {
     return ERROR_GENERIC_TODO;
   }
-  if (g_reply.request_id != g_req.request_id) {
-    return ERROR_GENERIC_TODO;
-  }
   return g_reply.status;
 }
 
 err_t fs_stat_once(int fd, struct stat *out) {
   memset(&g_req, 0, sizeof(g_req));
-  g_req.request_id = new_request_id();
   g_req.op = FS_OP_STAT;
 
   u64 reply_len;
   TRY(fs_call(fd, FS_REPLY_TIMEOUT_MS, &reply_len));
   if (reply_len < FS_REPLY_HEADER_SIZE) {
-    return ERROR_GENERIC_TODO;
-  }
-  if (g_reply.request_id != g_req.request_id) {
     return ERROR_GENERIC_TODO;
   }
   TRY(g_reply.status);
@@ -1071,15 +891,13 @@ err_t fs_stat_once(int fd, struct stat *out) {
 
 err_t fs_seek_once(int fd, i64 offset, int whence, u64 *out_position) {
   memset(&g_req, 0, sizeof(g_req));
-  g_req.request_id = new_request_id();
   g_req.op = FS_OP_SEEK;
   g_req.arg = (u64)whence;
   g_req.offset = (u64)offset;
 
   u64 reply_len;
   TRY(fs_call(fd, FS_REPLY_TIMEOUT_MS, &reply_len));
-  if (reply_len < FS_REPLY_HEADER_SIZE ||
-      g_reply.request_id != g_req.request_id) {
+  if (reply_len < FS_REPLY_HEADER_SIZE) {
     return ERROR_GENERIC_TODO;
   }
   TRY(g_reply.status);

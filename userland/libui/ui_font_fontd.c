@@ -12,18 +12,20 @@
 err_t ui_font_open_fontd(struct ui_font *f, const char *face, int px) {
   char path[128];
   snprintf(path, sizeof(path), "/ipc/font/%s/%d", face, px);
-  u64 req;
+  int req;
+  int connection;
   int ctl;
   err_t e;
-  if (ERROR_SUCCESS != (e = open_async_status(path, O_RDWR, &req)) ||
-      ERROR_SUCCESS != (e = open_result_status(req, &ctl))) {
+  if (ERROR_SUCCESS !=
+          (e = open_async_status(path, O_RDWR, &req, &connection)) ||
+      ERROR_SUCCESS != (e = open_result_status(req, connection, &ctl))) {
     return e;
   }
 
   int atlas_od;
-  if (ERROR_SUCCESS !=
-          (e = open_async_on_status(ctl, "atlas", O_RDONLY, &req)) ||
-      ERROR_SUCCESS != (e = open_result_status(req, &atlas_od))) {
+  if (ERROR_SUCCESS != (e = open_async_on_status(ctl, "atlas", O_RDONLY, &req,
+                                                 &connection)) ||
+      ERROR_SUCCESS != (e = open_result_status(req, connection, &atlas_od))) {
     close(ctl);
     return e;
   }

@@ -9,8 +9,6 @@
 void __stdio_fork_lock(void);
 void __stdio_fork_parent(void);
 void __stdio_fork_child(void);
-void __async_fs_fork_lock(void);
-void __async_fs_fork_unlock(void);
 void __malloc_fork_lock(void);
 void __malloc_fork_unlock(void);
 void __mount_table_fork_lock(void);
@@ -26,7 +24,6 @@ void __cloexec_fork_unlock(void);
 static err_t fork_locked(pid_t *pid, int *out_child, int allocator,
                          int handle_allocator) {
   __stdio_fork_lock();
-  __async_fs_fork_lock();
   __malloc_fork_lock();
   __mount_table_fork_lock();
   __pthread_live_fork_lock();
@@ -37,7 +34,6 @@ static err_t fork_locked(pid_t *pid, int *out_child, int allocator,
   __pthread_live_fork_unlock();
   __mount_table_fork_unlock();
   __malloc_fork_unlock();
-  __async_fs_fork_unlock();
   if (ERROR_SUCCESS == e && 0 == *pid) {
     __pthread_fork_child();
     __stdio_fork_child();

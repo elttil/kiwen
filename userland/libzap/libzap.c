@@ -99,14 +99,11 @@ static err_t zap_submit(struct zap_ctx *ctx, int reply,
 }
 
 err_t zap_open(struct zap_ctx *ctx, const char *path, int flags,
-              void (*callback)(err_t status, struct zap_request *request),
-              void *user_ctx) {
-  u64 request_id;
-  if (-1 == open_async(path, flags, &request_id)) {
-    return ERROR_GENERIC_TODO;
-  }
-  int reply = async_fs_pending_od(request_id);
-  if (-1 == reply) {
+               void (*callback)(err_t status, struct zap_request *request),
+               void *user_ctx) {
+  int reply;
+  int connection;
+  if (-1 == open_async(path, flags, &reply, &connection)) {
     return ERROR_GENERIC_TODO;
   }
 
@@ -116,8 +113,9 @@ err_t zap_open(struct zap_ctx *ctx, const char *path, int flags,
   }
   memset(request, 0, sizeof(*request));
   request->ctx = user_ctx;
-  request->request_id = request_id;
+  request->reply_od = reply;
   request->type = ZAP_REQUEST_OPEN;
+  request->req.open.connection = connection;
   request->callback = callback;
 
   err_t err = zap_submit(ctx, reply, request);
@@ -128,14 +126,10 @@ err_t zap_open(struct zap_ctx *ctx, const char *path, int flags,
 }
 
 err_t zap_read(struct zap_ctx *ctx, int fd, size_t count,
-              void (*callback)(err_t status, struct zap_request *request),
-              void *user_ctx) {
-  u64 request_id;
-  if (-1 == read_async(fd, count, &request_id)) {
-    return ERROR_GENERIC_TODO;
-  }
-  int reply = async_fs_pending_od(request_id);
-  if (-1 == reply) {
+               void (*callback)(err_t status, struct zap_request *request),
+               void *user_ctx) {
+  int reply;
+  if (-1 == read_async(fd, count, &reply)) {
     return ERROR_GENERIC_TODO;
   }
 
@@ -145,7 +139,7 @@ err_t zap_read(struct zap_ctx *ctx, int fd, size_t count,
   }
   memset(request, 0, sizeof(*request));
   request->ctx = user_ctx;
-  request->request_id = request_id;
+  request->reply_od = reply;
   request->type = ZAP_REQUEST_READ;
   request->req.read.fd = fd;
   request->callback = callback;
@@ -158,14 +152,10 @@ err_t zap_read(struct zap_ctx *ctx, int fd, size_t count,
 }
 
 err_t zap_pread(struct zap_ctx *ctx, int fd, size_t count, size_t offset,
-               void (*callback)(err_t status, struct zap_request *request),
-               void *user_ctx) {
-  u64 request_id;
-  if (-1 == pread_async(fd, count, offset, &request_id)) {
-    return ERROR_GENERIC_TODO;
-  }
-  int reply = async_fs_pending_od(request_id);
-  if (-1 == reply) {
+                void (*callback)(err_t status, struct zap_request *request),
+                void *user_ctx) {
+  int reply;
+  if (-1 == pread_async(fd, count, offset, &reply)) {
     return ERROR_GENERIC_TODO;
   }
 
@@ -175,7 +165,7 @@ err_t zap_pread(struct zap_ctx *ctx, int fd, size_t count, size_t offset,
   }
   memset(request, 0, sizeof(*request));
   request->ctx = user_ctx;
-  request->request_id = request_id;
+  request->reply_od = reply;
   request->type = ZAP_REQUEST_PREAD;
   request->req.read.fd = fd;
   request->req.read.offset = offset;
@@ -189,14 +179,10 @@ err_t zap_pread(struct zap_ctx *ctx, int fd, size_t count, size_t offset,
 }
 
 err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
-               void (*callback)(err_t status, struct zap_request *request),
-               void *user_ctx) {
-  u64 request_id;
-  if (-1 == write_async(fd, buf, count, &request_id)) {
-    return ERROR_GENERIC_TODO;
-  }
-  int reply = async_fs_pending_od(request_id);
-  if (-1 == reply) {
+                void (*callback)(err_t status, struct zap_request *request),
+                void *user_ctx) {
+  int reply;
+  if (-1 == write_async(fd, buf, count, &reply)) {
     return ERROR_GENERIC_TODO;
   }
 
@@ -206,7 +192,7 @@ err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
   }
   memset(request, 0, sizeof(*request));
   request->ctx = user_ctx;
-  request->request_id = request_id;
+  request->reply_od = reply;
   request->type = ZAP_REQUEST_WRITE;
   request->req.write.fd = fd;
   request->callback = callback;
@@ -219,15 +205,11 @@ err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
 }
 
 err_t zap_pwrite(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
-                size_t offset,
-                void (*callback)(err_t status, struct zap_request *request),
-                void *user_ctx) {
-  u64 request_id;
-  if (-1 == pwrite_async(fd, buf, count, offset, &request_id)) {
-    return ERROR_GENERIC_TODO;
-  }
-  int reply = async_fs_pending_od(request_id);
-  if (-1 == reply) {
+                 size_t offset,
+                 void (*callback)(err_t status, struct zap_request *request),
+                 void *user_ctx) {
+  int reply;
+  if (-1 == pwrite_async(fd, buf, count, offset, &reply)) {
     return ERROR_GENERIC_TODO;
   }
 
@@ -237,7 +219,7 @@ err_t zap_pwrite(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
   }
   memset(request, 0, sizeof(*request));
   request->ctx = user_ctx;
-  request->request_id = request_id;
+  request->reply_od = reply;
   request->type = ZAP_REQUEST_PWRITE;
   request->req.write.fd = fd;
   request->req.write.offset = offset;
@@ -315,21 +297,16 @@ err_t zap_buffer_attach(struct zap_ctx *ctx, struct zap_buffer *buffer, int fd,
                         void *user_ctx) {
   struct zap_buffer *attached = calloc(1, sizeof(*attached));
   struct zap_request *request = malloc(sizeof(struct zap_request));
-  u64 request_id;
+  int reply;
   err_t e = (attached && request) ? ERROR_SUCCESS : ERROR_NO_MEMORY;
   if (ERROR_SUCCESS == e) {
-    e = fs_attach_async(fd, buffer->pool->memory, buffer->pool->size,
-                        &request_id);
-  }
-  int reply = (ERROR_SUCCESS == e) ? async_fs_pending_od(request_id) : -1;
-  if (ERROR_SUCCESS == e && -1 == reply) {
-    e = ERROR_GENERIC_TODO;
+    e = fs_attach_async(fd, buffer->pool->memory, buffer->pool->size, &reply);
   }
   if (ERROR_SUCCESS == e) {
     attached->pool = buffer->pool;
     memset(request, 0, sizeof(*request));
     request->ctx = user_ctx;
-    request->request_id = request_id;
+    request->reply_od = reply;
     request->type = ZAP_REQUEST_ATTACH;
     request->req.attach.fd = fd;
     request->req.attach.buffer = attached;
@@ -407,25 +384,21 @@ static err_t submit_send(struct zap_ctx *ctx, const struct zap_request *proto) {
   const struct zap_request_submit *s = &proto->req.submit;
   size_t at = (size_t)((u8 *)s->data - s->buffer->pool->base) + s->length;
   size_t count = s->count - s->length;
-  u64 request_id;
+  int reply;
   err_t e = (ZAP_REQUEST_SUBMIT_WRITE == proto->type)
                 ? pwrite_buf_async(s->fd, s->buffer->handle, at, count,
-                                   s->offset, &request_id)
+                                   s->offset, &reply)
                 : pread_buf_async(s->fd, s->buffer->handle, at, count,
-                                  s->offset, &request_id);
+                                  s->offset, &reply);
   if (ERROR_SUCCESS != e) {
     return e;
-  }
-  int reply = async_fs_pending_od(request_id);
-  if (-1 == reply) {
-    return ERROR_GENERIC_TODO;
   }
   struct zap_request *request = malloc(sizeof(struct zap_request));
   if (!request) {
     return ERROR_NO_MEMORY;
   }
   *request = *proto;
-  request->request_id = request_id;
+  request->reply_od = reply;
   e = zap_submit(ctx, reply, request);
   if (ERROR_SUCCESS != e) {
     free(request);
@@ -588,17 +561,13 @@ static err_t zap_accept_arm(struct zap_accept_ctx *actx) {
   err_t e;
   struct net_ctl ctl = {.op = NET_CTL_ACCEPT};
   if (ERROR_SUCCESS != (e = fs_control_async(actx->listener, &ctl, sizeof(ctl),
-                                             &request->request_id))) {
+                                             &request->reply_od))) {
     free(request);
     return e;
   }
-  int reply = async_fs_pending_od(request->request_id);
-  if (-1 == reply) {
-    free(request);
-    return ERROR_GENERIC_TODO;
-  }
-  if (ERROR_SUCCESS != (e = zap_submit(actx->zap, reply, request))) {
-    async_fs_cancel(request->request_id);
+  if (ERROR_SUCCESS !=
+      (e = zap_submit(actx->zap, request->reply_od, request))) {
+    sa_close(request->reply_od);
     free(request);
     return e;
   }
@@ -672,43 +641,44 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
   switch (request.type) {
   case ZAP_REQUEST_OPEN: {
     int fd = -1;
-    status = open_result_status(request.request_id, &fd);
+    status =
+        open_result_status(request.reply_od, request.req.open.connection, &fd);
     request.req.open.fd = fd;
     break;
   }
   case ZAP_REQUEST_READ:
     n = 0;
-    status = read_result_status(request.request_id, zap_read_scratch,
-                                 sizeof(zap_read_scratch), &n);
+    status = read_result_status(request.reply_od, zap_read_scratch,
+                                sizeof(zap_read_scratch), &n);
     request.req.read.buffer = zap_read_scratch;
     request.req.read.buffer_length = n;
     break;
   case ZAP_REQUEST_PREAD:
     n = 0;
-    status = pread_result_status(request.request_id, zap_read_scratch,
+    status = pread_result_status(request.reply_od, zap_read_scratch,
                                  sizeof(zap_read_scratch), &n);
     request.req.read.buffer = zap_read_scratch;
     request.req.read.buffer_length = n;
     break;
   case ZAP_REQUEST_WRITE:
     n = 0;
-    status = write_result_status(request.request_id, &n);
+    status = write_result_status(request.reply_od, &n);
     request.req.write.amount_written = n;
     break;
   case ZAP_REQUEST_PWRITE:
     n = 0;
-    status = pwrite_result_status(request.request_id, &n);
+    status = pwrite_result_status(request.reply_od, &n);
     request.req.write.amount_written = n;
     break;
   case ZAP_REQUEST_SUBMIT_READ:
     n = 0;
-    status = pread_buf_result(request.request_id, &n);
+    status = pread_buf_result(request.reply_od, &n);
     request.req.submit.length = n;
     break;
   case ZAP_REQUEST_SUBMIT_WRITE: {
     struct zap_request_submit *s = &request.req.submit;
     n = 0;
-    status = pwrite_buf_result(request.request_id, &n);
+    status = pwrite_buf_result(request.reply_od, &n);
     s->length += n;
     if (ERROR_SUCCESS == status && n > 0 && s->length < s->count) {
       status = submit_send(ctx, &request);
@@ -722,7 +692,7 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
   }
   case ZAP_REQUEST_ATTACH: {
     struct zap_buffer *attached = request.req.attach.buffer;
-    status = fs_attach_result(request.request_id, &attached->handle);
+    status = fs_attach_result(request.reply_od, &attached->handle);
     if (ERROR_SUCCESS == status) {
       attached->pool->buffers++;
     } else {
@@ -735,8 +705,7 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
     struct net_addr peer;
     int fd = -1;
     n = 0;
-    status =
-        fs_control_result(request.request_id, &peer, sizeof(peer), &n, &fd);
+    status = fs_control_result(request.reply_od, &peer, sizeof(peer), &n, &fd);
     if (ERROR_SUCCESS == status && (-1 == fd || sizeof(peer) != n)) {
       close(fd);
       fd = -1;

@@ -332,10 +332,11 @@ static bool source_open(struct sv name, int door, struct sv path, int flags,
         SV_FMT_ARG(path));
     return false;
   }
-  u64 request_id;
+  int reply_od;
+  int connection;
   err_t e;
   if (ERROR_SUCCESS !=
-      (e = open_async_on_status(door, c_path, flags, &request_id))) {
+      (e = open_async_on_status(door, c_path, flags, &reply_od, &connection))) {
     LOG("'" SV_FMT ":" SV_FMT "': open failed: %s (%d)\n", SV_FMT_ARG(name),
         SV_FMT_ARG(path), error_name(e), e);
     return false;
@@ -343,10 +344,11 @@ static bool source_open(struct sv name, int door, struct sv path, int flags,
   u64 deadline = uptime_ms() + SOURCE_OPEN_TIMEOUT_MS;
   for (;;) {
     int od;
-    int done = open_result_poll(request_id, &od);
+    int done = open_result_poll(reply_od, connection, &od);
     if (0 == done) {
       if (uptime_ms() >= deadline) {
-        async_fs_cancel(request_id);
+        UNUSED(sa_close(reply_od));
+        UNUSED(sa_close(connection));
         LOG("'" SV_FMT ":" SV_FMT "': no answer in %d ms\n", SV_FMT_ARG(name),
             SV_FMT_ARG(path), SOURCE_OPEN_TIMEOUT_MS);
         return false;
@@ -354,7 +356,7 @@ static bool source_open(struct sv name, int door, struct sv path, int flags,
       msleep(1);
       continue;
     }
-    if (-1 == done || -1 == od) {
+    if (-1 == od) {
       LOG("'" SV_FMT ":" SV_FMT "': open failed: %s (errno %d)\n",
           SV_FMT_ARG(name), SV_FMT_ARG(path), strerror(errno), errno);
       return false;

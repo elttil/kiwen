@@ -452,8 +452,8 @@ static void ahcid_pump_read_queue(void) {
            (--read_queue_count) * sizeof(read_queue[0]));
 
     if (!ahci_issue_ncq_read(tag, next.lba, next.sector_count)) {
-      LOG("ahci_issue_ncq_read failed for request_id=%lu\n",
-         (unsigned long)next.request->request_id);
+      LOG("ahci_issue_ncq_read failed for reply_od=%d\n",
+          next.request->reply_od);
       fs_server_complete(next.request, ERROR_GENERIC_TODO);
       continue;
     }
@@ -482,8 +482,8 @@ static u32 ahcid_complete_done_tags(const char *via) {
     ncq_slots[tag].in_use = false;
     u8 *src = (u8 *)ncq_buf[tag].virt + done.sector_offset;
     #if AHCID_DIAG_LOGGING
-    LOG("DIAG ahcid completion tag=%u request_id=%lu via=%s\n", tag,
-        (unsigned long)done.request->request_id, via);
+    LOG("DIAG ahcid completion tag=%u reply_od=%d via=%s\n", tag,
+        done.request->reply_od, via);
     #endif
     // An attached buffer gets the bytes; a plain read is answered from the
     // slot, which stays untouched until the completion returns.
@@ -519,10 +519,10 @@ static void ahcid_on_irq(int od) {
       }
       struct ncq_slot done = ncq_slots[tag];
       ncq_slots[tag].in_use = false;
-      LOG("AHCI NCQ read failed (request_id=%lu) is=%x tfd=%x serr=%x "
-         "lba=%u sector_count=%u\n",
-         (unsigned long)done.request->request_id, is, active_port->tfd,
-         active_port->serr, done.lba, done.sector_count);
+      LOG("AHCI NCQ read failed (reply_od=%d) is=%x tfd=%x serr=%x "
+          "lba=%u sector_count=%u\n",
+          done.request->reply_od, is, active_port->tfd, active_port->serr,
+          done.lba, done.sector_count);
       fs_server_complete(done.request, ERROR_GENERIC_TODO);
     }
     // A stale PxSACT bit would make its tag look outstanding forever.
@@ -563,8 +563,8 @@ static void ahcid_poll(void) {
       continue;
     }
     ncq_slots[tag].overdue_logged = true;
-    LOG("NCQ tag=%u request_id=%lu outstanding %lums, hardware still busy\n",
-        tag, (unsigned long)ncq_slots[tag].request->request_id,
+    LOG("NCQ tag=%u reply_od=%d outstanding %lums, hardware still busy\n", tag,
+        ncq_slots[tag].request->reply_od,
         (unsigned long)(now - ncq_slots[tag].issued_at_ms));
   }
 }
@@ -591,8 +591,8 @@ static err_t ahcid_read(struct fs_server_request *r) {
     }
   }
   #if AHCID_DIAG_LOGGING
-  LOG("DIAG ahcid_read request_id=%lu read_queue_count=%d busy_slots=%d\n",
-     (unsigned long)r->request_id, read_queue_count, busy);
+  LOG("DIAG ahcid_read reply_od=%d read_queue_count=%d busy_slots=%d\n",
+      r->reply_od, read_queue_count, busy);
   #endif
 
   u32 lba = (u32)(offset / SECTOR_SIZE);
@@ -607,8 +607,7 @@ static err_t ahcid_read(struct fs_server_request *r) {
     count = READ_SLOT_SECTORS * SECTOR_SIZE - sector_offset;
   }
   if (read_queue_count >= AHCID_READ_QUEUE_MAX) {
-    LOG("read queue full, rejecting request_id=%lu\n",
-       (unsigned long)r->request_id);
+    LOG("read queue full, rejecting reply_od=%d\n", r->reply_od);
     return ERROR_GENERIC_TODO;
   }
   read_queue[read_queue_count++] = (struct pending_read){

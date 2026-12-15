@@ -71,7 +71,6 @@ struct fs_server_entry {
 
   // POLL only.
   int poll_connection;
-  u64 poll_request_id;
   u32 poll_events;
 };
 
@@ -418,10 +417,8 @@ static bool reply_send(int reply_od, const void *reply, size_t length,
 }
 
 // A reply without data or an od, for a request no op sees. Closes reply_od.
-static void reply_status(u64 request_id, int reply_od, err_t status,
-                         u64 length) {
+static void reply_status(int reply_od, err_t status, u64 length) {
   memset(&g_answer, 0, FS_REPLY_HEADER_SIZE);
-  g_answer.request_id = request_id;
   g_answer.status = status;
   g_answer.length = length;
   reply_send(reply_od, &g_answer, FS_REPLY_HEADER_SIZE, -1);
@@ -441,21 +438,19 @@ static void polls_answer(int connection, u32 ready) {
       continue;
     }
     int reply = e->od;
-    u64 request_id = e->poll_request_id;
     remove_entry(reply);
-    reply_status(request_id, reply, ERROR_SUCCESS, revents);
+    reply_status(reply, ERROR_SUCCESS, revents);
   }
 }
 
 // False means nothing was parked, and the caller still owns `reply`.
-static bool poll_park(int connection, u64 request_id, int reply, u32 events) {
+static bool poll_park(int connection, int reply, u32 events) {
   struct fs_server_entry *e =
       add_entry(reply, FS_SERVER_ENTRY_POLL, NULL, 0, NULL, O_RDWR, NULL, 0);
   if (!e) {
     return false;
   }
   e->poll_connection = connection;
-  e->poll_request_id = request_id;
   e->poll_events = events;
   return true;
 }
@@ -710,7 +705,6 @@ bool fs_server_complete(struct fs_server_request *r, err_t status) {
   size_t data_len = 0;
   int attached = r->handoff;
   memset(reply, 0, FS_REPLY_HEADER_SIZE);
-  reply->request_id = r->request_id;
   reply->status = status;
   reply->handle = r->handle;
   switch (r->op) {
@@ -1288,7 +1282,7 @@ static void handle_poll(struct fs_server_request *r, struct fs_request *req) {
   u32 revents = client_ready(r->conn) & (events | FS_POLL_HUP | FS_POLL_ERR);
   if (0 == revents && (req->arg & FS_POLL_WAIT)) {
     // The parked poll owns reply_od from here on.
-    if (poll_park(r->connection, r->request_id, r->reply_od, events)) {
+    if (poll_park(r->connection, r->reply_od, events)) {
       request_free(r);
       return;
     }
@@ -1468,7 +1462,7 @@ static bool try_handle_one(struct fs_server_entry *conn, u64 timeout) {
   struct fs_server_request *r = request_new();
   if (!r) {
     sa_close(supplied);
-    reply_status(req->request_id, reply_od, ERROR_NO_MEMORY, 0);
+    reply_status(reply_od, ERROR_NO_MEMORY, 0);
     return true;
   }
   *r = (struct fs_server_request){
@@ -1477,7 +1471,6 @@ static bool try_handle_one(struct fs_server_entry *conn, u64 timeout) {
       .handoff = -1,
       .server = -1,
       .op = req->op,
-      .request_id = req->request_id,
       .reply_od = reply_od,
       .conn = conn,
   };

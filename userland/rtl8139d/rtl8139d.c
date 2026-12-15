@@ -304,9 +304,9 @@ static err_t rtl8139d_read(struct fs_server_request *r) {
   }
   if (rx_pending) {
     // One parked read at a time; a second would overwrite the first's state.
-    LOG("rtl8139d_read: request_id=%lu REJECTED already pending (existing "
-        "request_id=%lu)\n",
-        (unsigned long)r->request_id, (unsigned long)rx_pending->request_id);
+    LOG("rtl8139d_read: reply_od=%d REJECTED already pending (existing "
+        "reply_od=%d)\n",
+        r->reply_od, rx_pending->reply_od);
     return ERROR_GENERIC_TODO;
   }
   rx_pending = r;

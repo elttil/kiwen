@@ -18,12 +18,13 @@ static void stream_reset(struct audio_stream *s) {
 
 static err_t finish_open(int ctl, struct audio_stream *out) {
   stream_reset(out);
-  u64 request_id;
-  if (-1 == open_async_on(ctl, "region", O_RDWR, &request_id)) {
+  int reply_od;
+  int connection;
+  if (-1 == open_async_on(ctl, "region", O_RDWR, &reply_od, &connection)) {
     close(ctl);
     return ERROR_NO_FILE;
   }
-  int region_od = open_result(request_id);
+  int region_od = open_result(reply_od, connection);
   if (-1 == region_od) {
     close(ctl);
     return ERROR_NO_FILE;
@@ -63,24 +64,22 @@ err_t audio_stream_open(const char *service_path, struct audio_stream *out) {
   return finish_open(ctl, out);
 }
 
-err_t audio_stream_open_async(const char *service_path, u64 *out_request_id) {
+err_t audio_stream_open_async(const char *service_path, int *out_reply_od,
+                              int *out_connection) {
   char path[128];
   snprintf(path, sizeof(path), "%s/stream", service_path);
-  if (-1 == open_async(path, O_RDWR, out_request_id)) {
+  if (-1 == open_async(path, O_RDWR, out_reply_od, out_connection)) {
     return ERROR_NO_FILE;
   }
   return ERROR_SUCCESS;
 }
 
-err_t audio_stream_open_poll(u64 request_id, struct audio_stream *out,
-                             bool *out_ready) {
+err_t audio_stream_open_poll(int reply_od, int connection,
+                             struct audio_stream *out, bool *out_ready) {
   stream_reset(out);
   *out_ready = false;
   int ctl = -1;
-  int ready = open_result_poll(request_id, &ctl);
-  if (-1 == ready) {
-    return ERROR_INVALID_ARGUMENT;
-  }
+  int ready = open_result_poll(reply_od, connection, &ctl);
   if (0 == ready) {
     return ERROR_SUCCESS;
   }
@@ -94,11 +93,12 @@ err_t audio_stream_open_poll(u64 request_id, struct audio_stream *out,
 
 err_t audio_stream_open_on(int service, struct audio_stream *out) {
   stream_reset(out);
-  u64 request_id;
-  if (-1 == open_async_on(service, "stream", O_RDWR, &request_id)) {
+  int reply_od;
+  int connection;
+  if (-1 == open_async_on(service, "stream", O_RDWR, &reply_od, &connection)) {
     return ERROR_NO_FILE;
   }
-  int ctl = open_result(request_id);
+  int ctl = open_result(reply_od, connection);
   if (-1 == ctl) {
     return ERROR_NO_FILE;
   }

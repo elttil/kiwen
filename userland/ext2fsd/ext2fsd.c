@@ -121,13 +121,13 @@ static bool sda_read(void *buf, size_t length, size_t offset) {
   u8 *p = buf;
   while (length > 0) {
     size_t chunk = length > FS_DATA_MAX ? FS_DATA_MAX : length;
-    u64 request_id;
-    if (-1 == pread_async(sda_fd, chunk, offset, &request_id)) {
+    int reply_od;
+    if (-1 == pread_async(sda_fd, chunk, offset, &reply_od)) {
       LOG("read at %lu failed: %s (errno %d)\n", (unsigned long)offset,
           strerror(errno), errno);
       return false;
     }
-    ssize_t n = pread_result(request_id, p, chunk);
+    ssize_t n = pread_result(reply_od, p, chunk);
     if (n < 0) {
       LOG("read at %lu failed: %s (errno %d)\n", (unsigned long)offset,
           strerror(errno), errno);
@@ -148,7 +148,7 @@ static bool sda_read(void *buf, size_t length, size_t offset) {
 // Cache-miss fetches are frequent enough that logging them perturbs timing.
 #define EXT2FSD_FETCH_DIAG_LOGGING 0
 
-// Request-lifecycle tracing (creation/completion keyed by request_id).
+// Request-lifecycle tracing (creation/completion keyed by reply od).
 #define EXT2FSD_DIAG_LOGGING 0
 // LRU, and every block read or written goes through it.
 #define BLOCK_CACHE_BYTES (4u << 20)
@@ -184,12 +184,12 @@ static int lru_tail = -1; // next to evict
 static bool superblock_dirty = false;
 
 // Uncollected writes. Their buffers are already copied; they are tracked
-// for errors, for durability, and because only *_result() frees async_fs's
-// pending slot.
+// for errors, for durability, and because only *_result() closes their
+// reply ods.
 #define WRITEBACK_MAX 32
 static struct {
   bool in_use;
-  u64 request_id;
+  int reply_od;
   u32 block_num;
   // Submission order, for FS_OP_SYNC.
   u64 seq;
@@ -200,8 +200,8 @@ static u64 writeback_seq;
 static bool sda_write(const void *buf, size_t length, size_t offset);
 static void pump(void);
 
-static void writeback_collect(u64 request_id, u32 block_num) {
-  if (pwrite_result(request_id) < 0) {
+static void writeback_collect(int reply_od, u32 block_num) {
+  if (pwrite_result(reply_od) < 0) {
     // Unrecoverable: the slot that held these bytes belongs to another
     // block by now.
     writeback_failures++;
@@ -215,13 +215,12 @@ static void ext2fsd_on_writeback_done(int od) {
     if (!writebacks[i].in_use) {
       continue;
     }
-    if (async_fs_pending_od(writebacks[i].request_id) != od) {
+    if (writebacks[i].reply_od != od) {
       continue;
     }
-    u64 request_id = writebacks[i].request_id;
     u32 block_num = writebacks[i].block_num;
     writebacks[i].in_use = false;
-    writeback_collect(request_id, block_num);
+    writeback_collect(od, block_num);
     break;
   }
   // A sync may have been waiting for it.
@@ -229,18 +228,17 @@ static void ext2fsd_on_writeback_done(int od) {
 }
 
 // Waits for every outstanding write to be acknowledged, releasing its
-// tracking slot and its async_fs pending slot.
+// tracking slot and its reply od.
 static void writeback_drain(void) {
   for (int i = 0; i < WRITEBACK_MAX; i++) {
     if (!writebacks[i].in_use) {
       continue;
     }
-    u64 request_id = writebacks[i].request_id;
+    int reply_od = writebacks[i].reply_od;
     u32 block_num = writebacks[i].block_num;
     writebacks[i].in_use = false;
-    int od = async_fs_pending_od(request_id);
-    fs_server_unwatch_od(od);
-    writeback_collect(request_id, block_num);
+    fs_server_unwatch_od(reply_od);
+    writeback_collect(reply_od, block_num);
   }
 }
 
@@ -273,9 +271,9 @@ static bool writeback_submit(u32 block_num, const void *data) {
     slot = 0;
   }
 
-  u64 request_id;
+  int reply_od;
   if (-1 == pwrite_async(sda_fd, data, block_byte_size,
-                         (size_t)block_num * block_byte_size, &request_id)) {
+                         (size_t)block_num * block_byte_size, &reply_od)) {
     if (!sda_write(data, block_byte_size,
                    (size_t)block_num * block_byte_size)) {
       writeback_failures++;
@@ -284,20 +282,15 @@ static bool writeback_submit(u32 block_num, const void *data) {
     return true;
   }
 
-  // Unwatched, the reply would never be collected and its pending slot
-  // would leak.
-  int pending_od = async_fs_pending_od(request_id);
-  if (-1 == pending_od) {
-    writeback_collect(request_id, block_num);
-    return true;
-  }
-  if (!fs_server_watch_od(pending_od, ext2fsd_on_writeback_done)) {
-    writeback_collect(request_id, block_num);
+  // Unwatched, the reply would never be collected and its reply od would
+  // leak.
+  if (!fs_server_watch_od(reply_od, ext2fsd_on_writeback_done)) {
+    writeback_collect(reply_od, block_num);
     return true;
   }
 
   writebacks[slot].in_use = true;
-  writebacks[slot].request_id = request_id;
+  writebacks[slot].reply_od = reply_od;
   writebacks[slot].block_num = block_num;
   writebacks[slot].seq = writeback_seq++;
   return true;
@@ -446,7 +439,7 @@ static struct {
   bool retired;
   u32 block_num;
   u32 count;
-  u64 request_id;
+  int reply_od;
   // Bit b: block block_num + b was given new contents after the fetch was
   // sent, so the fetched copy is older and must not be installed.
   u64 superseded[(256u << 10) / 1024 / 64];
@@ -485,12 +478,12 @@ static bool fetch_in_flight(u32 block_num) {
 
 static void fetch_collect(int i) {
   size_t n = 0;
-  err_t e = pread_buf_result(fetches[i].request_id, &n);
+  err_t e = pread_buf_result(fetches[i].reply_od, &n);
 #if EXT2FSD_FETCH_DIAG_LOGGING
-  LOG("DIAG fetch complete request_id=%lu block_num=%u count=%u n=%lu "
+  LOG("DIAG fetch complete reply_od=%d block_num=%u count=%u n=%lu "
       "status=%d\n",
-      (unsigned long)fetches[i].request_id, fetches[i].block_num,
-      fetches[i].count, (unsigned long)n, e);
+      fetches[i].reply_od, fetches[i].block_num, fetches[i].count,
+      (unsigned long)n, e);
 #endif
   fetches[i].in_use = false;
   // On failure, whoever still needs these blocks refetches on retry.
@@ -533,7 +526,7 @@ static void ext2fsd_on_block_fetch_ready(int od) {
     if (!fetches[i].in_use) {
       continue;
     }
-    if (async_fs_pending_od(fetches[i].request_id) == od) {
+    if (fetches[i].reply_od == od) {
       fetch_collect(i);
       break;
     }
@@ -565,30 +558,25 @@ static bool fetch_start(u32 block_num, u32 count) {
   if (-1 == slot) {
     return true;
   }
-  u64 request_id;
+  int reply_od;
   err_t e = pread_buf_async(sda_fd, sda_buffer, (size_t)slot * FETCH_SLOT_BYTES,
                             (size_t)count * block_byte_size,
-                            (size_t)block_num * block_byte_size, &request_id);
+                            (size_t)block_num * block_byte_size, &reply_od);
   if (ERROR_SUCCESS != e) {
     LOG("fetch of block %u failed: %s (%d)\n", block_num, error_name(e), e);
     return false;
   }
 #if EXT2FSD_FETCH_DIAG_LOGGING
-  LOG("DIAG fetch create request_id=%lu block_num=%u count=%u\n",
-      (unsigned long)request_id, block_num, count);
+  LOG("DIAG fetch create reply_od=%d block_num=%u count=%u\n", reply_od,
+      block_num, count);
 #endif
   fetches[slot].in_use = true;
   fetches[slot].block_num = block_num;
   fetches[slot].count = count;
-  fetches[slot].request_id = request_id;
+  fetches[slot].reply_od = reply_od;
   memset(fetches[slot].superseded, 0, sizeof(fetches[slot].superseded));
   // Unwatched, nothing would ever collect the reply or free the slot.
-  int pending_od = async_fs_pending_od(request_id);
-  if (-1 == pending_od) {
-    fetch_collect(slot);
-    return false;
-  }
-  if (!fs_server_watch_od(pending_od, ext2fsd_on_block_fetch_ready)) {
+  if (!fs_server_watch_od(reply_od, ext2fsd_on_block_fetch_ready)) {
     fetch_collect(slot);
     return false;
   }
@@ -2067,8 +2055,8 @@ static void pending_finish(struct pending *p, err_t status) {
     return;
   }
 #if EXT2FSD_DIAG_LOGGING
-  LOG("DIAG client request complete kind=%d request_id=%lu status=%d\n",
-      p->kind, (unsigned long)r->request_id, status);
+  LOG("DIAG client request complete kind=%d reply_od=%d status=%d\n", p->kind,
+      r->reply_od, status);
 #endif
   if (pending_is_io(p)) {
     r->length = p->done;
@@ -2844,8 +2832,7 @@ static err_t pending_queue(int kind, struct fs_server_request *r, u32 inode_num,
   p->start = start;
 #if EXT2FSD_DIAG_LOGGING
   if (r) {
-    LOG("DIAG client request create kind=%d request_id=%lu\n", kind,
-        (unsigned long)r->request_id);
+    LOG("DIAG client request create kind=%d reply_od=%d\n", kind, r->reply_od);
   }
 #endif
   pending_append(&queued, p);

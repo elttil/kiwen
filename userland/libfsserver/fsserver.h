@@ -77,7 +77,6 @@ struct fs_server_request {
 
   // libfsserver's own from here on.
   i32 op;
-  u64 request_id;
   // -1 for a request libfsserver makes itself and answers itself.
   int reply_od;
   struct fs_server_entry *conn;

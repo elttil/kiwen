@@ -675,7 +675,7 @@ TEST(queued_reads_at_the_position_do_not_overlap) {
   REQUIRE(make_pattern_file(path, 100, 11));
   int fd = open_ok(path, O_RDONLY);
 
-  u64 first, second;
+  int first, second;
   REQUIRE_POSIX(read_async(fd, 10, &first));
   REQUIRE_POSIX(read_async(fd, 10, &second));
   uint8_t buf[10];
@@ -688,9 +688,9 @@ TEST(queued_reads_at_the_position_do_not_overlap) {
   CHECK_EQ(lseek(fd, 0, SEEK_CUR), 20);
 
   // A request behind an abandoned read still gets its turn.
-  u64 abandoned;
+  int abandoned;
   REQUIRE_POSIX(read_async(fd, 10, &abandoned));
-  async_fs_cancel(abandoned);
+  sa_close(abandoned);
   CHECK_EQ(lseek(fd, 50, SEEK_SET), 50);
   CHECK_EQ(read(fd, buf, sizeof(buf)), 10);
   CHECK_MSG(-1 == pattern_find_mismatch(buf, 10, 11, 50),

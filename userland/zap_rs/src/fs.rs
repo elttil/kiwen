@@ -6,22 +6,15 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use crate::fsproto::{self, ERROR_SUCCESS, FS_OP_CTL, FS_OP_OPEN, FS_OP_READ, FS_OP_STAT, FS_OP_WRITE};
 use crate::reactor::Reactor;
 use crate::syscall;
 
-static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
-
-fn next_request_id() -> u64 {
-    NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed)
-}
-
 enum State {
     NotSubmitted,
-    Waiting { reply_reader: i32, request_id: u64, reg: u64 },
+    Waiting { reply_reader: i32, reg: u64 },
     Finished,
 }
 
@@ -58,7 +51,7 @@ enum Recv {
     Done(io::Result<(fsproto::ReplyHeader, Vec<u8>, Option<i32>)>),
 }
 
-fn recv_and_check(reply_reader: i32, request_id: u64) -> Recv {
+fn recv_and_check(reply_reader: i32) -> Recv {
     let mut buf = vec![0u8; fsproto::FS_REPLY_MAX_SIZE];
     let result = syscall::ipc_recv(reply_reader, &mut buf);
     if let Err(ref e) = result {
@@ -71,7 +64,7 @@ fn recv_and_check(reply_reader: i32, request_id: u64) -> Recv {
         Ok(received) => received,
         Err(e) => return Recv::Done(Err(e)),
     };
-    match check_reply(&buf[..received], request_id) {
+    match check_reply(&buf[..received]) {
         Ok(header) => Recv::Done(Ok((header, buf, attached))),
         Err(e) => {
             if let Some(od) = attached {
@@ -82,19 +75,13 @@ fn recv_and_check(reply_reader: i32, request_id: u64) -> Recv {
     }
 }
 
-fn check_reply(reply: &[u8], request_id: u64) -> io::Result<fsproto::ReplyHeader> {
+fn check_reply(reply: &[u8]) -> io::Result<fsproto::ReplyHeader> {
     let Some(header) = fsproto::parse_reply_header(reply) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{}-byte reply is shorter than its header", reply.len()),
         ));
     };
-    if header.request_id != request_id {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("reply to request {} while waiting on {request_id}", header.request_id),
-        ));
-    }
     if header.status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(header.status));
     }
@@ -170,9 +157,7 @@ impl Future for AsyncOpen {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<File>> {
         match &mut self.state {
             State::NotSubmitted => {
-                let request_id = next_request_id();
-                let wire =
-                    fsproto::build_request(request_id, FS_OP_OPEN, 0, self.flags as u64, 0, &self.path);
+                let wire = fsproto::build_request(FS_OP_OPEN, 0, self.flags as u64, 0, &self.path);
                 // The connection is ours, on our allocator; the server serves its reader end.
                 let (conn_reader, conn_writer) = match syscall::channel() {
                     Ok(pair) => pair,
@@ -186,7 +171,7 @@ impl Future for AsyncOpen {
                 match submitted {
                     Ok((reply_reader, reg)) => {
                         self.kept_writer = Some(conn_writer);
-                        self.state = State::Waiting { reply_reader, request_id, reg };
+                        self.state = State::Waiting { reply_reader, reg };
                         Poll::Pending
                     }
                     Err(e) => {
@@ -196,15 +181,15 @@ impl Future for AsyncOpen {
                     }
                 }
             }
-            State::Waiting { reply_reader, request_id, reg } => {
-                let (reply_reader, request_id, reg) = (*reply_reader, *request_id, *reg);
-                let recv = recv_and_check(reply_reader, request_id);
+            State::Waiting { reply_reader, reg } => {
+                let (reply_reader, reg) = (*reply_reader, *reg);
+                let recv = recv_and_check(reply_reader);
                 let Recv::Done(recv) = recv else {
                     // Spurious poll: re-arm and stay Waiting.
                     Reactor::current().forget(reg);
                     match Reactor::current().register_readable(reply_reader, cx.waker().clone()) {
                         Ok(reg) => {
-                            self.state = State::Waiting { reply_reader, request_id, reg };
+                            self.state = State::Waiting { reply_reader, reg };
                             return Poll::Pending;
                         }
                         Err(e) => {
@@ -319,11 +304,10 @@ impl Future for AsyncStat {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<Metadata>> {
         match &mut self.state {
             State::NotSubmitted => {
-                let request_id = next_request_id();
-                let wire = fsproto::build_request(request_id, FS_OP_STAT, 0, 0, 0, &[]);
+                let wire = fsproto::build_request(FS_OP_STAT, 0, 0, 0, &[]);
                 match submit(self.od, &wire, None, cx.waker().clone()) {
                     Ok((reply_reader, reg)) => {
-                        self.state = State::Waiting { reply_reader, request_id, reg };
+                        self.state = State::Waiting { reply_reader, reg };
                         Poll::Pending
                     }
                     Err(e) => {
@@ -332,15 +316,15 @@ impl Future for AsyncStat {
                     }
                 }
             }
-            State::Waiting { reply_reader, request_id, reg } => {
-                let (reply_reader, request_id, reg) = (*reply_reader, *request_id, *reg);
-                let recv = recv_and_check(reply_reader, request_id);
+            State::Waiting { reply_reader, reg } => {
+                let (reply_reader, reg) = (*reply_reader, *reg);
+                let recv = recv_and_check(reply_reader);
                 let Recv::Done(recv) = recv else {
                     // Spurious poll: re-arm and stay Waiting.
                     Reactor::current().forget(reg);
                     match Reactor::current().register_readable(reply_reader, cx.waker().clone()) {
                         Ok(reg) => {
-                            self.state = State::Waiting { reply_reader, request_id, reg };
+                            self.state = State::Waiting { reply_reader, reg };
                             return Poll::Pending;
                         }
                         Err(e) => {
@@ -388,12 +372,11 @@ impl<'a> Future for AsyncRead<'a> {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
         match &mut self.state {
             State::NotSubmitted => {
-                let request_id = next_request_id();
                 let count = self.buf.len();
-                let wire = fsproto::build_request(request_id, FS_OP_READ, 0, count as u64, self.offset, &[]);
+                let wire = fsproto::build_request(FS_OP_READ, 0, count as u64, self.offset, &[]);
                 match submit(self.od, &wire, None, cx.waker().clone()) {
                     Ok((reply_reader, reg)) => {
-                        self.state = State::Waiting { reply_reader, request_id, reg };
+                        self.state = State::Waiting { reply_reader, reg };
                         Poll::Pending
                     }
                     Err(e) => {
@@ -402,15 +385,15 @@ impl<'a> Future for AsyncRead<'a> {
                     }
                 }
             }
-            State::Waiting { reply_reader, request_id, reg } => {
-                let (reply_reader, request_id, reg) = (*reply_reader, *request_id, *reg);
-                let recv = recv_and_check(reply_reader, request_id);
+            State::Waiting { reply_reader, reg } => {
+                let (reply_reader, reg) = (*reply_reader, *reg);
+                let recv = recv_and_check(reply_reader);
                 let Recv::Done(recv) = recv else {
                     // Spurious poll: re-arm and stay Waiting.
                     Reactor::current().forget(reg);
                     match Reactor::current().register_readable(reply_reader, cx.waker().clone()) {
                         Ok(reg) => {
-                            self.state = State::Waiting { reply_reader, request_id, reg };
+                            self.state = State::Waiting { reply_reader, reg };
                             return Poll::Pending;
                         }
                         Err(e) => {
@@ -466,12 +449,10 @@ impl Future for AsyncCtl {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         match &mut self.state {
             State::NotSubmitted => {
-                let request_id = next_request_id();
-                let wire =
-                    fsproto::build_request(request_id, FS_OP_CTL, 0, self.request.len() as u64, 0, &self.request);
+                let wire = fsproto::build_request(FS_OP_CTL, 0, self.request.len() as u64, 0, &self.request);
                 match submit(self.od, &wire, None, cx.waker().clone()) {
                     Ok((reply_reader, reg)) => {
-                        self.state = State::Waiting { reply_reader, request_id, reg };
+                        self.state = State::Waiting { reply_reader, reg };
                         Poll::Pending
                     }
                     Err(e) => {
@@ -480,15 +461,15 @@ impl Future for AsyncCtl {
                     }
                 }
             }
-            State::Waiting { reply_reader, request_id, reg } => {
-                let (reply_reader, request_id, reg) = (*reply_reader, *request_id, *reg);
-                let recv = recv_and_check(reply_reader, request_id);
+            State::Waiting { reply_reader, reg } => {
+                let (reply_reader, reg) = (*reply_reader, *reg);
+                let recv = recv_and_check(reply_reader);
                 let Recv::Done(recv) = recv else {
                     // Spurious poll: re-arm and stay Waiting.
                     Reactor::current().forget(reg);
                     match Reactor::current().register_readable(reply_reader, cx.waker().clone()) {
                         Ok(reg) => {
-                            self.state = State::Waiting { reply_reader, request_id, reg };
+                            self.state = State::Waiting { reply_reader, reg };
                             return Poll::Pending;
                         }
                         Err(e) => {
@@ -534,12 +515,11 @@ impl<'a> Future for AsyncWrite<'a> {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
         match &mut self.state {
             State::NotSubmitted => {
-                let request_id = next_request_id();
                 let wire =
-                    fsproto::build_request(request_id, FS_OP_WRITE, 0, self.buf.len() as u64, self.offset, self.buf);
+                    fsproto::build_request(FS_OP_WRITE, 0, self.buf.len() as u64, self.offset, self.buf);
                 match submit(self.od, &wire, None, cx.waker().clone()) {
                     Ok((reply_reader, reg)) => {
-                        self.state = State::Waiting { reply_reader, request_id, reg };
+                        self.state = State::Waiting { reply_reader, reg };
                         Poll::Pending
                     }
                     Err(e) => {
@@ -548,15 +528,15 @@ impl<'a> Future for AsyncWrite<'a> {
                     }
                 }
             }
-            State::Waiting { reply_reader, request_id, reg } => {
-                let (reply_reader, request_id, reg) = (*reply_reader, *request_id, *reg);
-                let recv = recv_and_check(reply_reader, request_id);
+            State::Waiting { reply_reader, reg } => {
+                let (reply_reader, reg) = (*reply_reader, *reg);
+                let recv = recv_and_check(reply_reader);
                 let Recv::Done(recv) = recv else {
                     // Spurious poll: re-arm and stay Waiting.
                     Reactor::current().forget(reg);
                     match Reactor::current().register_readable(reply_reader, cx.waker().clone()) {
                         Ok(reg) => {
-                            self.state = State::Waiting { reply_reader, request_id, reg };
+                            self.state = State::Waiting { reply_reader, reg };
                             return Poll::Pending;
                         }
                         Err(e) => {

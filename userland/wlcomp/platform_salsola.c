@@ -23,7 +23,7 @@
 struct stream {
   int od;
   bool pending;
-  u64 request_id;
+  int reply_od;
   u32 have, pos;
   u8 buf[512];
 };
@@ -61,13 +61,14 @@ static bool take_mount(const char *path, int *out_od) {
 }
 
 static bool open_on(int od, const char *path, int *out_od) {
-  u64 request_id;
+  int reply_od;
+  int connection;
   err_t e;
-  if (-1 == open_async_on(od, path, O_RDWR, &request_id)) {
+  if (-1 == open_async_on(od, path, O_RDWR, &reply_od, &connection)) {
     LOG("could not ask for \"%s\"\n", path);
     return false;
   }
-  if (ERROR_SUCCESS != (e = open_result_status(request_id, out_od))) {
+  if (ERROR_SUCCESS != (e = open_result_status(reply_od, connection, out_od))) {
     LOG("could not open \"%s\": %s (%d)\n", path, error_name(e), e);
     return false;
   }
@@ -165,16 +166,16 @@ static bool stream_next(struct stream *s, void *out, size_t size) {
     s->pos = 0;
     if (s->pending) {
       size_t n = 0;
-      if (0 == pread_result_poll(s->request_id, s->buf, want, &n)) {
+      if (0 == pread_result_poll(s->reply_od, s->buf, want, &n)) {
         return false;
       }
       s->pending = false;
       s->have = (u32)n;
     }
-    if (-1 != read_async(s->od, want, &s->request_id)) {
+    if (-1 != read_async(s->od, want, &s->reply_od)) {
       s->pending = true;
       // The answer arrives on an od of its own.
-      keep_private(async_fs_pending_od(s->request_id));
+      keep_private(s->reply_od);
     }
     if (s->pos + size > s->have) {
       return false;
@@ -286,9 +287,9 @@ void output_end(struct rect changed) {
   memcpy(request.data, &damage, sizeof(damage));
   // The reply says nothing WM_EVENT_PRESENTED does not, and waiting for it
   // would hold us for as long as the host takes to show the frame.
-  u64 request_id;
-  if (-1 != write_async(ctl.od, &request, sizeof(request), &request_id)) {
-    async_fs_cancel(request_id);
+  int reply_od;
+  if (-1 != write_async(ctl.od, &request, sizeof(request), &reply_od)) {
+    sa_close(reply_od);
   }
 }
 

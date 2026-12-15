@@ -119,7 +119,7 @@ static bool face_want(struct face *f, size_t offset, size_t length) {
 #define FACE_FETCH_MAX 32
 
 struct face_run {
-  u64 request;
+  int request;
   bool sent;
   size_t start;
   size_t length;
@@ -140,7 +140,7 @@ static bool face_read_run(struct face *f, size_t start, size_t length) {
 static size_t face_read_buf(struct face *f, size_t start, size_t length) {
   size_t got = 0;
   while (got < length) {
-    u64 request;
+    int request;
     size_t n = 0;
     if (ERROR_SUCCESS != pread_buf_async(f->fd, f->buffer, start + got,
                                          length - got, start + got,

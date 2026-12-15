@@ -218,7 +218,6 @@ static WARN_UNUSED err_t serial_service(const void *request,
   const struct fs_request *req = request;
   struct fs_reply *rep = reply;
   memset(rep, 0, sizeof(*rep));
-  rep->request_id = req->request_id;
   // How many real bytes of rep->data this op populated. WRITE's
   // rep->length is a byte count, not a sign that rep->data holds
   // anything.

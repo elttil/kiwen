@@ -111,7 +111,7 @@ static void nic_buffer_get(void) {
       (unsigned long)(NIC_BUFFER_BYTES / 1024));
 }
 
-static u64 nic_read_request_id;
+static int nic_read_reply_od;
 
 // The outstanding NIC read's reply od, until its watch lands; -1 if none.
 // netd_poll() retries the watch: one dropped watch stops the pump for good.
@@ -129,25 +129,19 @@ static void arm_nic_watch(void) {
 }
 
 static void arm_nic_read(void) {
-  u64 request_id;
+  int reply_od;
   if (nic_buffer_base) {
-    err_t e = pread_buf_async(nic, nic_buffer, 0, nic_slot_bytes, 0,
-                              &request_id);
+    err_t e = pread_buf_async(nic, nic_buffer, 0, nic_slot_bytes, 0, &reply_od);
     if (ERROR_SUCCESS != e) {
       LOG("pread_buf_async(nic) failed: %s (%d)\n", error_name(e), e);
       return;
     }
-  } else if (-1 == pread_async(nic, FRAME_MAX, 0, &request_id)) {
+  } else if (-1 == pread_async(nic, FRAME_MAX, 0, &reply_od)) {
     LOG("pread_async(nic) failed: %s (errno %d)\n", strerror(errno), errno);
     return;
   }
-  nic_read_request_id = request_id;
-  int pending = async_fs_pending_od(request_id);
-  if (-1 == pending) {
-    LOG("async_fs_pending_od failed right after read_async\n");
-    return;
-  }
-  nic_pending_watch = pending;
+  nic_read_reply_od = reply_od;
+  nic_pending_watch = reply_od;
   arm_nic_watch();
 }
 
@@ -171,14 +165,14 @@ static void nic_on_frame_ready(int od) {
   }
   if (nic_buffer_base) {
     size_t n = 0;
-    err_t e = pread_buf_result(nic_read_request_id, &n);
+    err_t e = pread_buf_result(nic_read_reply_od, &n);
     if (ERROR_SUCCESS == e && 0 < n && n <= sizeof(frame)) {
       // Parsed from a private copy: the NIC can rewrite the slot at any time.
       memcpy(frame, nic_buffer_base, n);
       ethernet_handle_frame(frame, n);
     }
   } else {
-    ssize_t n = pread_result(nic_read_request_id, frame, sizeof(frame));
+    ssize_t n = pread_result(nic_read_reply_od, frame, sizeof(frame));
     if (n > 0) {
 #if NETD_HOP_LOGGING
       LOG("HOP netd<-rtl8139d: t=%lu len=%ld\n", (unsigned long)uptime_ms(),

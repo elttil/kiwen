@@ -185,11 +185,12 @@ TEST(sandbox_exec_of_missing_path_strips_nothing) {
 
 // Straight to the server: libc's mount table must not be what refuses these.
 static int open_beneath(int connection, const char *path, int flags) {
-  u64 request_id;
-  if (0 != open_async_on(connection, path, flags, &request_id)) {
+  int reply_od;
+  int offered;
+  if (0 != open_async_on(connection, path, flags, &reply_od, &offered)) {
     return -1;
   }
-  return open_result(request_id);
+  return open_result(reply_od, offered);
 }
 
 static bool refused(int od) {

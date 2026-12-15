@@ -24,7 +24,8 @@ enum {
 };
 
 struct zap_request_open {
-  int fd; // the freshly opened connection, on success.
+  int fd;         // the freshly opened connection, on success.
+  int connection; // the caller's end while the open is in flight.
 };
 
 struct zap_request_read {
@@ -65,7 +66,7 @@ struct zap_request_attach {
 
 struct zap_request {
   void *ctx;
-  u64 request_id;
+  int reply_od;
   int type;
   union {
     struct zap_request_open open;

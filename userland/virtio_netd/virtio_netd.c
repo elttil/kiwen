@@ -134,9 +134,9 @@ static err_t virtio_netd_read(struct fs_server_request *r) {
     return ERROR_COMPLETES_LATER;
   }
   if (rx_pending) {
-    LOG("virtio_netd_read: request_id=%lu REJECTED already pending "
-        "(existing request_id=%lu)\n",
-        (unsigned long)r->request_id, (unsigned long)rx_pending->request_id);
+    LOG("virtio_netd_read: reply_od=%d REJECTED already pending "
+        "(existing reply_od=%d)\n",
+        r->reply_od, rx_pending->reply_od);
     return ERROR_GENERIC_TODO;
   }
   // The device interrupts only while a read waits on an empty ring. Looked

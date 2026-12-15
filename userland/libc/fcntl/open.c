@@ -22,11 +22,12 @@ int open(const char *file, int flags, ...) {
     va_end(ap);
   }
 
-  u64 request_id;
-  if (0 != open_async(file, flags, &request_id)) {
+  int reply_od;
+  int connection;
+  if (0 != open_async(file, flags, &reply_od, &connection)) {
     return -1;
   }
-  int fd = open_result(request_id);
+  int fd = open_result(reply_od, connection);
   if (-1 == fd) {
     return -1;
   }

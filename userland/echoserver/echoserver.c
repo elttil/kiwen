@@ -23,7 +23,6 @@
 
 static int kpoll_od;
 static int listener_fd;
-static u64 accept_request_id;
 static int accept_reply = -1;
 
 struct client {
@@ -31,7 +30,6 @@ struct client {
   int fd; // the accepted TCP connection
 
   bool read_pending;
-  u64 pending_request_id;
   int pending_reply;
 };
 static struct client clients[MAX_CLIENTS];
@@ -79,18 +77,12 @@ static void close_client(struct client *c) {
 }
 
 static void arm_client_read(struct client *c) {
-  u64 request_id;
-  if (-1 == read_async(c->fd, CHUNK_MAX, &request_id)) {
-    close_client(c);
-    return;
-  }
-  int reply = async_fs_pending_od(request_id);
-  if (-1 == reply) {
+  int reply;
+  if (-1 == read_async(c->fd, CHUNK_MAX, &reply)) {
     close_client(c);
     return;
   }
   c->read_pending = true;
-  c->pending_request_id = request_id;
   c->pending_reply = reply;
   kpoll_add(reply, KEVENT_CAN_READ);
 }
@@ -100,7 +92,7 @@ static void on_client_readable(struct client *c) {
   c->read_pending = false;
 
   static u8 buf[CHUNK_MAX];
-  ssize_t n = pread_result(c->pending_request_id, buf, sizeof(buf));
+  ssize_t n = pread_result(c->pending_reply, buf, sizeof(buf));
   if (n <= 0) {
     close_client(c);
     return;
@@ -114,14 +106,13 @@ static void on_client_readable(struct client *c) {
 static bool arm_accept(void) {
   err_t e;
   struct net_ctl ctl = {.op = NET_CTL_ACCEPT};
-  if (ERROR_SUCCESS != (e = fs_control_async(listener_fd, &ctl, sizeof(ctl),
-                                             &accept_request_id))) {
+  if (ERROR_SUCCESS !=
+      (e = fs_control_async(listener_fd, &ctl, sizeof(ctl), &accept_reply))) {
     LOG("accept failed: %s (%d)\n", error_name(e), e);
     return false;
   }
-  accept_reply = async_fs_pending_od(accept_request_id);
   if (!kpoll_add(accept_reply, KEVENT_CAN_READ)) {
-    async_fs_cancel(accept_request_id);
+    sa_close(accept_reply);
     accept_reply = -1;
     return false;
   }
@@ -130,13 +121,13 @@ static bool arm_accept(void) {
 
 static void accept_new_connection(void) {
   kpoll_del(accept_reply);
-  accept_reply = -1;
 
   struct net_addr peer;
   size_t peer_len = 0;
   int fd = -1;
   err_t status =
-      fs_control_result(accept_request_id, &peer, sizeof(peer), &peer_len, &fd);
+      fs_control_result(accept_reply, &peer, sizeof(peer), &peer_len, &fd);
+  accept_reply = -1;
   bool keep = ERROR_SUCCESS == status || ERROR_CONNECTION_ABORTED == status ||
               ERROR_CONNECTION_RESET == status;
   if (ERROR_SUCCESS != status) {
