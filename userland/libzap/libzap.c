@@ -566,6 +566,7 @@ void zap_unwatch_fd(struct zap_ctx *ctx, int fd) {
       kpoll(ctx->kpoll_od, &ev, 1, NULL, 0);
 
       ctx->watches[i] = NULL;
+      watch->is_dead = true;
 
       // A later event in the current batch can still point at this watch.
       watch->pending_free_next = ctx->pending_free;
