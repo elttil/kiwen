@@ -43,11 +43,6 @@ static void spend_give(volatile u64 *spent, u64 amount) {
   sa_assert_check(was >= amount);
 }
 
-static bool alloc_fits(u64 want, u64 limit, u64 spent) {
-  u64 left = alloc_remaining(limit, spent);
-  return (ALLOC_NO_LIMIT == left) || (ALLOC_NO_LIMIT != want && want <= left);
-}
-
 WARN_UNUSED err_t alloc_charge_virtual(struct object *alloc, u64 bytes) {
   sa_assert_check(alloc);
   // Binds unlimited allocators too: it bounds ring-0 time, not memory.
@@ -144,29 +139,42 @@ static WARN_UNUSED err_t alloc_mint(struct object *parent, u64 tier,
       ALLOC_TIER_RESERVED == parent->as.allocator.tier) {
     return ERROR_INVALID_ARGUMENT;
   }
-  // Never widens: a child can only name what its parent still has.
-  if (!alloc_fits(virtual_limit, parent->as.allocator.virtual_limit,
-                  parent->as.allocator.virtual_spent)) {
-    return ERROR_NO_MEMORY;
+  // Never widens: a child can only name what its parent still has. Under the
+  // tree lock, so a reduce of `parent` either sees this charge or is seen.
+  lock_acquire(&alloc_tree_lock);
+  if (ALLOC_NO_LIMIT == virtual_limit) {
+    if (ALLOC_NO_LIMIT != parent->as.allocator.virtual_limit) {
+      goto err_alloc_mint_unlock;
+    }
   }
-  if (!alloc_fits(resident_limit, parent->as.allocator.resident_limit,
-                  parent->as.allocator.resident_spent)) {
-    return ERROR_NO_MEMORY;
+  if (ALLOC_NO_LIMIT == resident_limit) {
+    if (ALLOC_NO_LIMIT != parent->as.allocator.resident_limit) {
+      goto err_alloc_mint_unlock;
+    }
   }
+  // A spend, not a cut to the parent's limit: alloc_object_released() gives
+  // back only the child's unspent part. Taken before the child is allocated,
+  // so neither another mint nor the child's own allocation can pass the same
+  // check.
+  if (!spend_take(&parent->as.allocator.virtual_spent,
+                  parent->as.allocator.virtual_limit,
+                  alloc_mint_charge(virtual_limit))) {
+    goto err_alloc_mint_unlock;
+  }
+  if (!spend_take(&parent->as.allocator.resident_spent,
+                  parent->as.allocator.resident_limit,
+                  alloc_mint_charge(resident_limit))) {
+    goto err_alloc_mint_virtual;
+  }
+  lock_release(&alloc_tree_lock);
+
   struct object *child = object_allocate(parent, OBJECT_TYPE_ALLOCATOR);
   if (!child) {
-    return ERROR_NO_MEMORY;
+    goto err_alloc_mint_spend;
   }
   child->as.allocator.tier = (enum alloc_tier)tier;
   child->as.allocator.virtual_limit = virtual_limit;
   child->as.allocator.resident_limit = resident_limit;
-
-  // A spend, not a cut to the parent's limit: alloc_object_released() gives
-  // back only the child's unspent part.
-  atomic_fetch_add_u64(&parent->as.allocator.resident_spent,
-                       alloc_mint_charge(resident_limit));
-  atomic_fetch_add_u64(&parent->as.allocator.virtual_spent,
-                       alloc_mint_charge(virtual_limit));
 
   alloc_tree_link(parent, child);
 
@@ -179,6 +187,18 @@ static WARN_UNUSED err_t alloc_mint(struct object *parent, u64 tier,
   }
   *out = child;
   return ERROR_SUCCESS;
+err_alloc_mint_spend:
+  spend_give(&parent->as.allocator.resident_spent,
+             alloc_mint_charge(resident_limit));
+  spend_give(&parent->as.allocator.virtual_spent,
+             alloc_mint_charge(virtual_limit));
+  return ERROR_NO_MEMORY;
+err_alloc_mint_virtual:
+  spend_give(&parent->as.allocator.virtual_spent,
+             alloc_mint_charge(virtual_limit));
+err_alloc_mint_unlock:
+  lock_release(&alloc_tree_lock);
+  return ERROR_NO_MEMORY;
 }
 
 WARN_UNUSED err_t task_alloc_mint(int parent_od, u64 tier, u64 virtual_limit,
