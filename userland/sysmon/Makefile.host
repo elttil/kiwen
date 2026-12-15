@@ -2,7 +2,7 @@
 #
 #   make -f Makefile.host && ./sysmon-shot out.ppm
 #
-# host_include/ is a narrow view of the OS headers, as in settings.
+# host_include/ is a narrow view of the OS headers.
 SHOT_SRC = main_shot.c panel.c model.c ../libui/ui.c ../libui/ui_font_ttf.c \
            ../libui/backend_headless.c
 SHOT_DEPS = $(SHOT_SRC) panel.h model.h ../libui/ui.h \
