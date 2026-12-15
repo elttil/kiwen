@@ -614,7 +614,8 @@ void idt_init(void) {
     // The CPU checks a software interrupt's gate DPL: at 0, a ring-3 int3
     // raises #GP instead.
     handler_install(0x03, exception_fault, 3);
-    // IST1-4, set up in gdt_init()
+    // IST1-5, set up in gdt_init()
+    idt[0x01].ist = 5;
     idt[0x02].ist = 4;
     idt[0x08].ist = 1;
     idt[0x0D].ist = 2;

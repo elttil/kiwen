@@ -15,3 +15,4 @@ void *gdt_df_stack_top(void);
 void *gdt_gp_stack_top(void);
 void *gdt_pf_stack_top(void);
 void *gdt_nmi_stack_top(void);
+void *gdt_db_stack_top(void);

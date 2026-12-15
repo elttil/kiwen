@@ -215,7 +215,7 @@ isr%1:
 %endmacro
 
 ISR_NOERRCODE 0
-ISR_NOERRCODE 1
+ISR_PARANOID_NOERRCODE 1
 ISR_PARANOID_NOERRCODE 2
 ISR_NOERRCODE 3
 ISR_NOERRCODE 4
@@ -544,8 +544,9 @@ interrupt_return_to_user:
 	mov rsp, rdi
 	jmp interrupt_restore_and_iret
 
-; NMI, #DF and #GP can land in a swapgs window in ring 0, so CS cannot say
-; which GS is live; gdt_init() puts this core's GS base above their frames.
+; NMI, #DB, #DF and #GP can land in a swapgs window in ring 0, so CS cannot
+; say which GS is live; gdt_init() puts this core's GS base above their
+; frames.
 paranoid_stub:
 	cld
 	PUSH_REGS

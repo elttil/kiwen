@@ -89,6 +89,8 @@ static u8 gp_stack[MAX_CORES][GP_STACK_SIZE] __attribute__((aligned(16)));
 static u8 pf_stack[MAX_CORES][PF_STACK_SIZE] __attribute__((aligned(16)));
 #define NMI_STACK_SIZE (16 * 1024)
 static u8 nmi_stack[MAX_CORES][NMI_STACK_SIZE] __attribute__((aligned(16)));
+#define DB_STACK_SIZE (16 * 1024)
+static u8 db_stack[MAX_CORES][DB_STACK_SIZE] __attribute__((aligned(16)));
 
 // `index` is 1-7, as an IDT entry's ist field names it. Must be called after
 // write_tss(), which zeroes the TSS.
@@ -110,6 +112,10 @@ void *gdt_pf_stack_top(void) {
 
 void *gdt_nmi_stack_top(void) {
   return nmi_stack[core_id_get()] + sizeof(nmi_stack[0]);
+}
+
+void *gdt_db_stack_top(void) {
+  return db_stack[core_id_get()] + sizeof(db_stack[0]);
 }
 
 static void write_tss2(GDT_Entry *gdt_entry) {
@@ -175,6 +181,7 @@ void gdt_init(void) {
   void *pf_top = gdt_pf_stack_top();
   gdt_set_ist(3, (u64)pf_top);
   gdt_set_ist(4, paranoid_ist_top(gdt_nmi_stack_top(), core));
+  gdt_set_ist(5, paranoid_ist_top(gdt_db_stack_top(), core));
 
   gdtr[core].limit = (u16)(sizeof(gdt_entries[core]) - 1);
   gdtr[core].address = (u64)entries;
