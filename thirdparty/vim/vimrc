@@ -5,3 +5,20 @@ set noshelltemp
 
 " The terminal is dark and does not answer Vim's background query.
 set background=dark
+
+" TERM is xterm, whose terminfo says 8 colours; the terminal has 256.
+set t_Co=256
+
+let c_functions = 1
+syntax on
+colorscheme kiwen
+
+set number
+set cursorline cursorlineopt=number
+" The file name and position go in the ruler, on the command-line row, so
+" a lone window has no status line above an empty row. Split windows still
+" get status lines.
+set laststatus=1 ruler
+set rulerformat=%50(%=%f\ %m%r\ \ %l:%c\ \ %P%)
+" Spaced in from the window's edges, since it has no band behind it.
+set statusline=\ %f\ %m%r%=%l:%c\ \ %P\ 
