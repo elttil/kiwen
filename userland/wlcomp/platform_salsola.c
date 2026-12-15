@@ -5,8 +5,9 @@
 #include <error.h>
 #include <fcntl.h>
 #include <mount_table.h>
+#include <stdlib.h>
 #include <string.h>
-#include <sys/gfxproto.h>
+#include <sys/displayproto.h>
 #include <sys/inputproto.h>
 #include <sys/mman.h>
 #include <sys/shm.h>
@@ -31,18 +32,26 @@ struct stream {
   u8 buf[512];
 };
 
-// The screen's two buffers behind one header, shared with the display
-// driver.
-static struct gfx_frame_header *frame;
-// Holds the screen for this process while it is open.
-static int claim_od;
-// struct wm_request is written to the display driver and struct wm_event
-// read from it.
-static struct stream ctl;
+// struct display_request is sent to the display driver on it.
+static int display_od;
+// The screen's size.
+static struct display_info info;
+// A buffer the display driver handed out, mapped here.
+struct buffer {
+  u32 *pixels;
+  u32 index; // what the display driver calls it
+  u32 pitch;
+};
+static struct buffer buffers[2];
+// The place in buffers[] of the one presented last.
+static u32 front = 1;
+// The reply to the present not answered yet, -1 for none.
+static int present_reply = -1;
+// The display driver sends a struct display_event on it when the screen
+// changes.
+static int listener;
 // struct input_key and struct input_mouse from ps2d.
 static struct stream keyboard, mouse;
-// The frame_seq of the newest frame the display driver is done reading.
-static u32 presented_seq;
 // The mouse only says how far it moved; where the pointer is, is kept here.
 static int32_t pointer_x, pointer_y;
 static uint32_t buttons; // OUTPUT_BUTTON_* held now
@@ -63,21 +72,6 @@ static bool take_mount(const char *path, int *out_od) {
   return true;
 }
 
-static bool open_on(int od, const char *path, int *out_od) {
-  int reply_od;
-  int connection;
-  err_t e;
-  if (-1 == open_async_on(od, path, O_RDWR, &reply_od, &connection)) {
-    LOG("could not ask for \"%s\"\n", path);
-    return false;
-  }
-  if (ERROR_SUCCESS != (e = open_result_status(reply_od, connection, out_od))) {
-    LOG("could not open \"%s\": %s (%d)\n", path, error_name(e), e);
-    return false;
-  }
-  return true;
-}
-
 // Marks `od` close-on-exec: without it every program started from here
 // holds a copy.
 static bool keep_private(int od) {
@@ -89,37 +83,98 @@ static bool keep_private(int od) {
   return true;
 }
 
-// Maps the screen. The header is mapped alone first: it says how large the
-// whole mapping is.
-static bool frame_map(int frame_od) {
-  struct gfx_frame_header *header;
+// Sends `req` to the display driver and waits for its answer. *out_od is
+// the od attached to it; `out_od` is NULL when none is.
+static bool display_call(const struct display_request *req,
+                         struct display_reply *reply, int *out_od) {
+  int reply_od;
   err_t e;
-  if (ERROR_SUCCESS !=
-      (e = sa_mmap(NULL, GFX_FRAME_HEADER_SIZE, PROT_READ | PROT_WRITE,
-                   MAP_SHARED, frame_od, 0, (void **)&header))) {
-    LOG("mmap of the frame header failed: %s (%d)\n", error_name(e), e);
+  if (ERROR_SUCCESS != (e = sa_ipc_call(display_od, req, sizeof(*req), NULL, 0,
+                                        &reply_od, TIMEOUT_IPC_DEFAULT))) {
+    LOG("could not send request %u to the display driver: %s (%d)\n", req->type,
+        error_name(e), e);
     return false;
   }
-  u32 width = header->width;
-  u32 height = header->height;
-  u64 bytes = gfx_frame_bytes_pitched(header->pitch, height);
-  UNUSED(sa_munmap(header, GFX_FRAME_HEADER_SIZE));
-  if (ERROR_SUCCESS !=
-      (e = sa_mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, frame_od, 0,
-                   (void **)&frame))) {
-    LOG("mmap of the frame failed: %s (%d)\n", error_name(e), e);
+  int od = -1;
+  u64 length = 0;
+  u64 od_count = 0;
+  e = sa_ipc_recv(reply_od, reply, sizeof(*reply), &length, &od, 1, &od_count,
+                  TIMEOUT_IPC_FOREVER);
+  sa_close(reply_od);
+  if (ERROR_SUCCESS != e) {
+    LOG("no answer to request %u from the display driver: %s (%d)\n", req->type,
+        error_name(e), e);
     return false;
   }
-  if (!gfx_frame_valid(frame, width, height)) {
-    LOG("the display driver's frame header is not one this was built for\n");
+  if (sizeof(*reply) != length) {
+    LOG("the display driver answered request %u with %lu bytes\n", req->type,
+        (unsigned long)length);
+    sa_close(od);
     return false;
+  }
+  if (ERROR_SUCCESS != reply->status) {
+    LOG("the display driver refused request %u: %s (%d)\n", req->type,
+        error_name(reply->status), reply->status);
+    sa_close(od);
+    return false;
+  }
+  u64 expected = 0;
+  if (out_od) {
+    expected = 1;
+  }
+  if (expected != od_count) {
+    LOG("the display driver attached %lu ods to request %u\n",
+        (unsigned long)od_count, req->type);
+    sa_close(od);
+    return false;
+  }
+  if (out_od) {
+    *out_od = od;
   }
   return true;
 }
 
+// Asks the display driver for a buffer and maps it.
+static bool buffer_get(struct buffer *out) {
+  struct display_request req;
+  memset(&req, 0, sizeof(req));
+  req.type = DISPLAY_REQ_GET_BUFFER;
+  struct display_reply reply;
+  int od;
+  if (!display_call(&req, &reply, &od)) {
+    return false;
+  }
+  struct display_buffer *b = &reply.buffer;
+  if (b->pitch < info.width * sizeof(u32)) {
+    LOG("the display driver's buffer has %u-byte rows\n", b->pitch);
+    goto err_buffer_get;
+  }
+  if (0 != b->pitch % sizeof(u32)) {
+    LOG("the display driver's buffer has %u-byte rows\n", b->pitch);
+    goto err_buffer_get;
+  }
+  if (b->size < (u64)b->pitch * info.height) {
+    LOG("the display driver's buffer is %lu bytes\n", (unsigned long)b->size);
+    goto err_buffer_get;
+  }
+  err_t e;
+  if (ERROR_SUCCESS !=
+      (e = sa_mmap(NULL, b->size, PROT_READ | PROT_WRITE, MAP_SHARED, od, 0,
+                   (void **)&out->pixels))) {
+    LOG("mmap of a buffer failed: %s (%d)\n", error_name(e), e);
+    goto err_buffer_get;
+  }
+  sa_close(od);
+  out->index = b->index;
+  out->pitch = b->pitch;
+  return true;
+err_buffer_get:
+  sa_close(od);
+  return false;
+}
+
 bool output_open(void) {
-  int display, frame_od;
-  if (!take_mount("/ipc/display", &display)) {
+  if (!take_mount("/ipc/display", &display_od)) {
     return false;
   }
   if (!take_mount("/ipc/keyboard", &keyboard.od)) {
@@ -128,14 +183,7 @@ bool output_open(void) {
   if (!take_mount("/ipc/mouse", &mouse.od)) {
     return false;
   }
-  if (!open_on(display, "claim", &claim_od)) {
-    return false;
-  }
-  sa_close(display);
-  if (!open_on(claim_od, "ctl", &ctl.od)) {
-    return false;
-  }
-  if (!open_on(claim_od, "frame", &frame_od)) {
+  if (!keep_private(display_od)) {
     return false;
   }
   if (!keep_private(keyboard.od)) {
@@ -144,20 +192,85 @@ bool output_open(void) {
   if (!keep_private(mouse.od)) {
     return false;
   }
-  if (!keep_private(claim_od)) {
+
+  struct display_request req;
+  memset(&req, 0, sizeof(req));
+  req.type = DISPLAY_REQ_INFO;
+  struct display_reply reply;
+  if (!display_call(&req, &reply, NULL)) {
     return false;
   }
-  if (!keep_private(ctl.od)) {
+  info = reply.info;
+
+  memset(&req, 0, sizeof(req));
+  req.type = DISPLAY_REQ_LISTEN;
+  err_t e;
+  if (ERROR_SUCCESS != (e = sa_ipc_call(display_od, &req, sizeof(req), NULL, 0,
+                                        &listener, TIMEOUT_IPC_DEFAULT))) {
+    LOG("could not listen to the display driver: %s (%d)\n", error_name(e), e);
     return false;
   }
-  if (!frame_map(frame_od)) {
+  if (!keep_private(listener)) {
     return false;
   }
-  sa_close(frame_od);
-  presented_seq = frame->frame_seq;
-  pointer_x = (int32_t)frame->width / 2;
-  pointer_y = (int32_t)frame->height / 2;
+
+  for (u32 i = 0; i < 2; i++) {
+    if (!buffer_get(&buffers[i])) {
+      return false;
+    }
+  }
+  pointer_x = (int32_t)info.width / 2;
+  pointer_y = (int32_t)info.height / 2;
   return true;
+}
+
+// Takes the answer to the present in flight, if it is there yet.
+static bool present_poll(void) {
+  struct display_reply reply;
+  u64 length = 0;
+  err_t e = sa_ipc_recv(present_reply, &reply, sizeof(reply), &length, NULL, 0,
+                        NULL, 0);
+  if (ERROR_READ_WOULD_BLOCK == e) {
+    return true;
+  }
+  sa_close(present_reply);
+  present_reply = -1;
+  if (ERROR_SUCCESS != e) {
+    LOG("no answer to a present from the display driver: %s (%d)\n",
+        error_name(e), e);
+    return false;
+  }
+  if (sizeof(reply) != length) {
+    LOG("the display driver answered a present with %lu bytes\n",
+        (unsigned long)length);
+    return false;
+  }
+  if (ERROR_SUCCESS != reply.status) {
+    LOG("the display driver refused a present: %s (%d)\n",
+        error_name(reply.status), reply.status);
+    return false;
+  }
+  return true;
+}
+
+// False once the display driver changed the screen or went away.
+static bool listener_poll(void) {
+  struct display_event event;
+  u64 length = 0;
+  err_t e =
+      sa_ipc_recv(listener, &event, sizeof(event), &length, NULL, 0, NULL, 0);
+  if (ERROR_READ_WOULD_BLOCK == e) {
+    return true;
+  }
+  if (ERROR_SUCCESS != e) {
+    LOG("listening to the display driver failed: %s (%d)\n", error_name(e), e);
+    return false;
+  }
+  // TODO: on DISPLAY_EVENT_MODE, unmap and destroy the buffers, get new
+  // ones and set output_events.resized.
+  LOG("the display driver sent event %u, which this does not follow yet\n",
+      event.type);
+  return false;
 }
 
 // The next `size`-byte event of `s`, never waiting. False if there is none
@@ -194,10 +307,13 @@ bool output_poll(struct output_events *out) {
   out->num_keys = 0;
   out->num_pointer = 0;
   out->pointer_tail_is_motion = false;
-  // WM_EVENT_PRESENTED is the one event a display driver sends.
-  struct wm_event presented;
-  for (; stream_next(&ctl, &presented, sizeof(presented));) {
-    presented_seq = presented.a;
+  if (-1 != present_reply) {
+    if (!present_poll()) {
+      return false;
+    }
+  }
+  if (!listener_poll()) {
+    return false;
   }
   for (; out->num_keys < OUTPUT_MAX_KEYS;) {
     struct input_key key;
@@ -225,11 +341,11 @@ bool output_poll(struct output_events *out) {
     if (pointer_y < 0) {
       pointer_y = 0;
     }
-    if (pointer_x >= (int32_t)frame->width) {
-      pointer_x = (int32_t)frame->width - 1;
+    if (pointer_x >= (int32_t)info.width) {
+      pointer_x = (int32_t)info.width - 1;
     }
-    if (pointer_y >= (int32_t)frame->height) {
-      pointer_y = (int32_t)frame->height - 1;
+    if (pointer_y >= (int32_t)info.height) {
+      pointer_y = (int32_t)info.height - 1;
     }
     // INPUT_MOUSE_* and OUTPUT_BUTTON_* are the same bits.
     bool is_motion = moved.buttons == buttons;
@@ -240,11 +356,11 @@ bool output_poll(struct output_events *out) {
 }
 
 void output_warp_pointer(int32_t x, int32_t y) {
-  if (x >= (int32_t)frame->width) {
-    x = (int32_t)frame->width - 1;
+  if (x >= (int32_t)info.width) {
+    x = (int32_t)info.width - 1;
   }
-  if (y >= (int32_t)frame->height) {
-    y = (int32_t)frame->height - 1;
+  if (y >= (int32_t)info.height) {
+    y = (int32_t)info.height - 1;
   }
   if (x < 0) {
     x = 0;
@@ -256,43 +372,51 @@ void output_warp_pointer(int32_t x, int32_t y) {
   pointer_y = y;
 }
 
-// A display driver with GFX_FRAME_CURSOR could, but only as a square of one
+// A display driver with DISPLAY_INFO_CURSOR could, but only as a square of one
 // color.
 bool output_draws_pointer(void) {
   return false;
 }
 
 bool output_can_draw(void) {
-  return presented_seq == frame->frame_seq;
+  return -1 == present_reply;
 }
 
 void output_size(int32_t *out_width, int32_t *out_height) {
-  *out_width = (int32_t)frame->width;
-  *out_height = (int32_t)frame->height;
+  *out_width = (int32_t)info.width;
+  *out_height = (int32_t)info.height;
 }
 
 void output_begin(struct frame *out) {
-  out->pixels = gfx_back_buffer(frame);
-  out->width = (int32_t)frame->width;
-  out->height = (int32_t)frame->height;
-  out->stride = (int32_t)(frame->pitch / sizeof(u32));
+  struct buffer *back = &buffers[1 - front];
+  out->pixels = back->pixels;
+  out->width = (int32_t)info.width;
+  out->height = (int32_t)info.height;
+  out->stride = (int32_t)(back->pitch / sizeof(u32));
 }
 
 void output_end(struct rect changed) {
-  frame->front_index = 1 - (frame->front_index & 1);
-  // After the index: this is what publishes the frame.
-  frame->frame_seq++;
-  struct wm_request request;
-  memset(&request, 0, sizeof(request));
-  request.type = WM_REQ_PRESENT;
-  request.a = frame->frame_seq;
-  struct gfx_damage damage = {changed.x0, changed.y0, changed.x1, changed.y1};
-  memcpy(request.data, &damage, sizeof(damage));
-  // The reply says nothing WM_EVENT_PRESENTED does not, and waiting for it
-  // would hold us for as long as the host takes to show the frame.
-  int reply_od;
-  if (-1 != write_async(ctl.od, &request, sizeof(request), &reply_od)) {
-    sa_close(reply_od);
+  u32 back = 1 - front;
+  struct display_request req;
+  memset(&req, 0, sizeof(req));
+  req.type = DISPLAY_REQ_PRESENT;
+  req.present.index = buffers[back].index;
+  req.present.damage.x0 = changed.x0;
+  req.present.damage.y0 = changed.y0;
+  req.present.damage.x1 = changed.x1;
+  req.present.damage.y1 = changed.y1;
+  err_t e;
+  if (ERROR_SUCCESS != (e = sa_ipc_call(display_od, &req, sizeof(req), NULL, 0,
+                                        &present_reply, TIMEOUT_IPC_DEFAULT))) {
+    // The damage of every later present would be relative to a frame the
+    // display driver never got.
+    LOG("could not present: %s (%d)\n", error_name(e), e);
+    exit(1);
+  }
+  front = back;
+  // Answered once the buffer presented before is free.
+  if (!keep_private(present_reply)) {
+    exit(1);
   }
 }
 

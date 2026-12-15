@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include <log.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/irq.h>
 #include <sys/kpoll.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include "virtio_gpu.h"
 
@@ -254,6 +257,13 @@ static bool gpu_resource_flush(u32 id, struct virtio_gpu_rect r) {
   return gpu_command_nodata(&req, sizeof(req));
 }
 
+static bool gpu_resource_unref(u32 id) {
+  struct virtio_gpu_resource_unref req = {0};
+  req.hdr.type = VIRTIO_GPU_CMD_RESOURCE_UNREF;
+  req.resource_id = id;
+  return gpu_command_nodata(&req, sizeof(req));
+}
+
 static bool rect_empty(struct virtio_gpu_rect r) {
   return 0 == r.width || 0 == r.height;
 }
@@ -274,61 +284,102 @@ static struct virtio_gpu_rect rect_bounding(struct virtio_gpu_rect a,
   return r;
 }
 
-bool gpu_screen_init(struct gpu_screen *s, u32 scanout, u32 width, u32 height) {
+void gpu_screen_init(struct gpu_screen *s, u32 scanout, u32 width, u32 height) {
   s->scanout = scanout;
-  s->resource[0] = 1;
-  s->resource[1] = 2;
   s->width = width;
   s->height = height;
+  s->buffers = NULL;
+  s->n_buffers = 0;
+}
 
-  u32 size = width * height * 4;
+bool gpu_buffer_create(struct gpu_screen *s, u32 index) {
+  if (index >= s->n_buffers) {
+    struct gpu_buffer *grown =
+        realloc(s->buffers, ((size_t)index + 1) * sizeof(*grown));
+    if (!grown) {
+      return false;
+    }
+    for (u32 i = s->n_buffers; i <= index; i++) {
+      grown[i].resource = 0;
+    }
+    s->buffers = grown;
+    s->n_buffers = index + 1;
+  }
+  struct gpu_buffer *b = &s->buffers[index];
+  sa_assert_check(0 == b->resource);
+
+  u32 size = s->width * s->height * 4;
   err_t e;
   if (ERROR_SUCCESS !=
-      (e = pci_dma_alloc(device, size, PCI_DMA_LIMIT_64BIT, &s->backing))) {
+      (e = pci_dma_alloc(device, size, PCI_DMA_LIMIT_64BIT, &b->backing))) {
     LOG("backing pci_dma_alloc failed: %s (%d)\n", error_name(e), e);
     return false;
   }
-
-  for (u32 i = 0; i < 2; i++) {
-    if (!gpu_create_resource(s->resource[i], width, height)) {
-      return false;
-    }
-    if (!gpu_attach_backing(s->resource[i], s->backing.device_addr, size)) {
-      return false;
-    }
+  u32 resource = index + 1;
+  if (!gpu_create_resource(resource, s->width, s->height)) {
+    goto err_gpu_buffer_create;
   }
+  if (!gpu_attach_backing(resource, b->backing.device_addr, size)) {
+    if (!gpu_resource_unref(resource)) {
+      LOG("resource %u is left on the device\n", resource);
+    }
+    goto err_gpu_buffer_create;
+  }
+  b->resource = resource;
+  // Nothing is transferred yet.
+  struct virtio_gpu_rect full = {0, 0, s->width, s->height};
+  b->stale = full;
+  return true;
+err_gpu_buffer_create:
+  UNUSED(sa_munmap(b->backing.virt, b->backing.size));
+  sa_close(b->backing.od);
+  return false;
+}
 
-  struct virtio_gpu_rect full = {0, 0, width, height};
-  if (!gpu_set_scanout(scanout, s->resource[0], full)) {
+bool gpu_buffer_destroy(struct gpu_screen *s, u32 index) {
+  sa_assert_check(index < s->n_buffers);
+  struct gpu_buffer *b = &s->buffers[index];
+  sa_assert_check(0 != b->resource);
+  if (!gpu_resource_unref(b->resource)) {
     return false;
   }
-  s->visible = 0;
-  // Neither resource holds anything drawn yet.
-  s->previous_damage = full;
+  UNUSED(sa_munmap(b->backing.virt, b->backing.size));
+  b->resource = 0;
   return true;
 }
 
-bool gpu_screen_present(struct gpu_screen *s, struct virtio_gpu_rect damage) {
-  u32 hidden = s->resource[1 - s->visible];
+bool gpu_screen_present(struct gpu_screen *s, u32 index,
+                        struct virtio_gpu_rect damage) {
+  sa_assert_check(index < s->n_buffers);
+  struct gpu_buffer *shown = &s->buffers[index];
+  sa_assert_check(0 != shown->resource);
   struct virtio_gpu_rect full = {0, 0, s->width, s->height};
 
-  struct virtio_gpu_rect r = rect_bounding(damage, s->previous_damage);
+  struct virtio_gpu_rect r = rect_bounding(damage, shown->stale);
   if (!rect_empty(r)) {
     u64 offset = (u64)r.y * s->width * 4 + (u64)r.x * 4;
-    if (!gpu_transfer_to_host(hidden, r, offset)) {
+    if (!gpu_transfer_to_host(shown->resource, r, offset)) {
       return false;
     }
   }
-  if (!gpu_set_scanout(s->scanout, hidden, full)) {
+  if (!gpu_set_scanout(s->scanout, shown->resource, full)) {
     return false;
   }
-  // The two resources differ only in `damage` once the transfer is done.
   if (!rect_empty(damage)) {
-    if (!gpu_resource_flush(hidden, damage)) {
+    if (!gpu_resource_flush(shown->resource, damage)) {
       return false;
     }
   }
-  s->visible = 1 - s->visible;
-  s->previous_damage = damage;
+  struct virtio_gpu_rect none = {0, 0, 0, 0};
+  for (u32 i = 0; i < s->n_buffers; i++) {
+    if (0 == s->buffers[i].resource) {
+      continue;
+    }
+    if (i == index) {
+      s->buffers[i].stale = none;
+    } else {
+      s->buffers[i].stale = rect_bounding(s->buffers[i].stale, damage);
+    }
+  }
   return true;
 }

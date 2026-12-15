@@ -1,9 +1,9 @@
 include ../../meta/make_env
 
-CFLAGS+=-I../../sysroot/usr/include/ -I../libfsserver/
+CFLAGS+=-I../../sysroot/usr/include/
 LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/
 
-OBJ=fbd.o fsserver.o gfx_screen.o
+OBJ=fbd.o display_server.o
 
 fbd: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS)
@@ -11,10 +11,7 @@ fbd: $(OBJ)
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-fsserver.o: ../libfsserver/fsserver.c
-	$(CC) $(CFLAGS) -c $< -o $@
-
-gfx_screen.o: ../libgfx/gfx_screen.c
+display_server.o: ../libdisplay/display_server.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 install:

@@ -3,7 +3,7 @@ include ../../meta/make_env
 CFLAGS+=-I../../sysroot/usr/include/ -I../libfsserver/ -I../libpci/
 LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/
 
-OBJ=i915d.o fsserver.o pci_client.o gfx_screen.o
+OBJ=i915d.o fsserver.o pci_client.o display_server.o
 
 i915d: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS)
@@ -17,7 +17,7 @@ fsserver.o: ../libfsserver/fsserver.c
 pci_client.o: ../libpci/pci_client.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-gfx_screen.o: ../libgfx/gfx_screen.c
+display_server.o: ../libdisplay/display_server.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 install: i915d

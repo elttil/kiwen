@@ -6,16 +6,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/uptime.h>
 #include <typedefs.h>
 #include <unistd.h>
 
-#include "../libgfx/gfx_screen.h"
+#include "../libdisplay/display_server.h"
 #include "../libpci/pci_client.h"
-
-#define LOG_BUFFER_SIZE (128 * 1024)
-static char log_buffer[LOG_BUFFER_SIZE];
-static size_t log_length = 0;
 
 // Intel PRM names, Ivy Bridge Vol 3 Part 3 unless noted. Pipe A / panel
 // fitter 0; add PIPE_SPACING or PF_SPACING_* for the others.
@@ -91,28 +88,6 @@ __attribute__((format(printf, 1, 2))) static void LOG(const char *fmt, ...) {
   }
 
   UNUSED(write(2, line, len));
-
-  size_t room = LOG_BUFFER_SIZE - log_length;
-  if (len > room) {
-    len = room;
-  }
-  memcpy(log_buffer + log_length, line, len);
-  log_length += len;
-}
-
-static err_t i915d_read(void *buf, size_t count, size_t offset,
-                        size_t *out_len) {
-  if (offset >= log_length) {
-    *out_len = 0;
-    return ERROR_SUCCESS;
-  }
-  size_t n = log_length - offset;
-  if (n > count) {
-    n = count;
-  }
-  memcpy(buf, log_buffer + offset, n);
-  *out_len = n;
-  return ERROR_SUCCESS;
 }
 
 u32 src_width;
@@ -148,36 +123,83 @@ static void dump(void) {
   LOG("vgacntrl %08x\n", rd(VGA_CONTROL));
 }
 
-// Where the frame region lives in GPU address space: header page, then
-// buffer 0, then buffer 1, all inside stolen memory.
+// Where the buffers live in GPU address space: buffer 0, then buffer 1 and
+// so on, as many as fit in stolen memory.
 #define FRAME_BASE 0x1000000
 
-static struct gfx_screen screen;
+static struct display_server screen;
 u32 pitch;
 u64 buffer_size;
-u64 frame_size;
+u64 stolen_size;
+
+void gtt_map_region(uintptr_t address, size_t size);
 
 uintptr_t buffer_address(u32 index) {
-  return FRAME_BASE + GFX_FRAME_HEADER_SIZE + index * buffer_size;
+  return FRAME_BASE + index * buffer_size;
 }
 
 bool present_pending = false;
-u32 present_seq;
 uintptr_t present_address;
 
-void i915d_present(u32 index, const struct gfx_damage *damage, u32 seq) {
+// Makes buffer `index` reachable by the plane and clears it. False if it
+// does not fit in stolen memory.
+static bool slot_prepare(u32 index) {
+  uintptr_t address = buffer_address(index);
+  if (address + buffer_size > stolen_size) {
+    return false;
+  }
+  gtt_map_region(address, buffer_size);
+  void *p;
+  err_t e;
+  if (ERROR_SUCCESS !=
+      (e = pci_map_bar_range(&device, 2, address, buffer_size, &p))) {
+    LOG("Mapping buffer %u failed: %s (%d)\n", index, error_name(e), e);
+    return false;
+  }
+  memset(p, 0, buffer_size);
+  UNUSED(sa_munmap(p, buffer_size));
+  return true;
+}
+
+static bool i915d_create(u32 index, struct display_server_buffer *out) {
+  if (!slot_prepare(index)) {
+    return false;
+  }
+  err_t e;
+  if (ERROR_SUCCESS != (e = pci_bar_subrange(&device, 2, buffer_address(index),
+                                             buffer_size, &out->od))) {
+    LOG("Handing out buffer %u failed: %s (%d)\n", index, error_name(e), e);
+    return false;
+  }
+  out->pitch = pitch;
+  out->size = buffer_size;
+  return true;
+}
+
+// The slot is in stolen memory, which stays; the next buffer with this index
+// takes it again.
+static void i915d_destroy(u32 index) {
+  (void)index;
+}
+
+// The plane takes the new address at the next vblank; until then it still
+// reads the buffer shown before.
+void i915d_present(u32 index, struct display_damage damage) {
   (void)damage;
   present_address = buffer_address(index);
-  present_seq = seq;
   present_pending = true;
   wr(PRI_SURF_A, present_address);
 }
 
 void i915d_poll(void) {
-  if (present_pending && (rd(PRI_SURFLIVE_A) & 0xFFFFF000) == present_address) {
-    present_pending = false;
-    gfx_screen_presented(present_seq);
+  if (!present_pending) {
+    return;
   }
+  if ((rd(PRI_SURFLIVE_A) & 0xFFFFF000) != present_address) {
+    return;
+  }
+  present_pending = false;
+  display_server_presented();
 }
 
 void setup(uintptr_t address);
@@ -278,7 +300,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   stolen_base = bdsm & 0xFFF00000;
-  u64 stolen_size = (u64)((ggc >> 3) & 0x1F) * 32 * 1024 * 1024;
+  stolen_size = (u64)((ggc >> 3) & 0x1F) * 32 * 1024 * 1024;
   LOG("stolen_base: %lx, %lu MB\n", (unsigned long)stolen_base,
       (unsigned long)(stolen_size >> 20));
 
@@ -286,41 +308,35 @@ int main(int argc, char **argv) {
   native_width = (rd(PIPE_HTOTAL_A) & 0xFFF) + 1;
   native_height = (rd(PIPE_VTOTAL_A) & 0xFFF) + 1;
   pitch = (native_width * 4 + 63) & ~63u;
-  buffer_size = gfx_buffer_stride(pitch, native_height);
-  frame_size = gfx_frame_bytes_pitched(pitch, native_height);
+  buffer_size = ((u64)pitch * native_height + 0xFFF) & ~(u64)0xFFF;
+  // Room for two buffers: one to show while the compositor draws the other.
+  // Without it fbd serves the screen instead.
   if (!(rd(PIPE_CONF_A) & (1u << 30)) ||
-      FRAME_BASE + frame_size > stolen_size) {
+      FRAME_BASE + 2 * buffer_size > stolen_size) {
     LOG("pipe A off or stolen memory too small, leaving the display\n");
     verdict(verdict_od, 'N');
     return 0;
   }
   verdict(verdict_od, 'T');
 
-  gtt_map_region(FRAME_BASE, frame_size);
-  if (ERROR_SUCCESS !=
-          (e = pci_map_bar_range(&device, 2, FRAME_BASE, frame_size,
-                                 (void **)&screen.frame)) ||
-      ERROR_SUCCESS != (e = pci_bar_subrange(&device, 2, FRAME_BASE, frame_size,
-                                             &screen.frame_od))) {
-    LOG("Mapping the frame region failed: %s (%d)\n", error_name(e), e);
+  // The plane shows buffer 0's slot from setup() on, before any buffer
+  // exists.
+  if (!slot_prepare(0)) {
     return 1;
   }
-  memset(screen.frame, 0, frame_size);
-  screen.frame->magic = GFX_FRAME_MAGIC;
-  screen.frame->version = GFX_FRAME_VERSION;
-  screen.frame->width = native_width;
-  screen.frame->height = native_height;
-  screen.frame->pitch = pitch;
-  screen.frame->flags = GFX_FRAME_PRESENT;
+  screen.info.width = native_width;
+  screen.info.height = native_height;
+  screen.info.flags = 0;
+  screen.create = i915d_create;
+  screen.destroy = i915d_destroy;
   screen.present = i915d_present;
-  screen.read = i915d_read;
 
   setup(buffer_address(0));
   LOG("scanning out %ux%u, pitch %u\n", native_width, native_height, pitch);
 
   LOG("serving '%s'\n", argv[2]);
 
-  gfx_screen_run(serve_reader, &screen, i915d_poll);
+  display_server_run(serve_reader, &screen, i915d_poll);
 }
 
 void setup(uintptr_t address) {

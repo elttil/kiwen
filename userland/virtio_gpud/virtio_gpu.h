@@ -138,6 +138,12 @@ struct virtio_gpu_transfer_to_host_2d {
   le32 padding;
 };
 
+struct virtio_gpu_resource_unref {
+  struct virtio_gpu_ctrl_hdr hdr;
+  le32 resource_id;
+  le32 padding;
+};
+
 struct virtio_gpu_resource_flush {
   struct virtio_gpu_ctrl_hdr hdr;
   struct virtio_gpu_rect r;
@@ -145,20 +151,27 @@ struct virtio_gpu_resource_flush {
   le32 padding;
 };
 
-// Two resources on one scanout, both backed by the same buffer in our
-// memory. A frame is drawn into `backing`, transferred into the hidden
-// resource and then flipped to with SET_SCANOUT.
-struct gpu_screen {
-  u32 scanout;
-  u32 resource[2];
-  u32 visible; // index into resource[] currently on the scanout
-  u32 width;
-  u32 height;
+// One buffer frames are drawn into, and the resource it backs.
+struct gpu_buffer {
+  // 0 while the buffer does not exist: no resource has id 0.
+  u32 resource;
   // 0xXXRRGGBB, width * 4 bytes per row.
   struct pci_dma backing;
-  // What the frame before this one changed. The hidden resource last got a
-  // transfer two frames ago, so it lacks this as well.
-  struct virtio_gpu_rect previous_damage;
+  // Where the backing may differ from the resource: what every present
+  // since the backing's last transfer changed.
+  struct virtio_gpu_rect stale;
+};
+
+// Resources on one scanout, each backed by a buffer of its own in our
+// memory. A frame is drawn into a buffer, what changed is transferred into
+// its resource, and SET_SCANOUT flips to that resource.
+struct gpu_screen {
+  u32 scanout;
+  u32 width;
+  u32 height;
+  // Indexed by the caller's index for each buffer.
+  struct gpu_buffer *buffers;
+  u32 n_buffers;
 };
 
 bool gpu_init(struct pci_device *device);
@@ -166,10 +179,20 @@ bool gpu_init(struct pci_device *device);
 // The size the device suggests for `scanout`. False if it is disabled.
 bool gpu_display_size(u32 scanout, u32 *out_width, u32 *out_height);
 
-bool gpu_screen_init(struct gpu_screen *s, u32 scanout, u32 width, u32 height);
+void gpu_screen_init(struct gpu_screen *s, u32 scanout, u32 width, u32 height);
 
-// `damage` is what changed in s->backing since the previous present. Returns
-// once the new frame is on the scanout.
-bool gpu_screen_present(struct gpu_screen *s, struct virtio_gpu_rect damage);
+// Creates buffer `index`, which does not exist. False, with nothing left
+// behind, when there is no room for it.
+bool gpu_buffer_create(struct gpu_screen *s, u32 index);
+
+// Frees buffer `index`, except backing.od, which the caller closes. It is
+// not on the scanout.
+bool gpu_buffer_destroy(struct gpu_screen *s, u32 index);
+
+// Shows buffer `index`. `damage` is where it differs from the buffer shown
+// before it. Returns once the device holds its own copy of the frame, so the
+// buffer shown before it may be drawn into again.
+bool gpu_screen_present(struct gpu_screen *s, u32 index,
+                        struct virtio_gpu_rect damage);
 
 #endif // VIRTIO_GPU_H

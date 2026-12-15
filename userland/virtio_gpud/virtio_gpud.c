@@ -6,55 +6,54 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/shm.h>
 #include <typedefs.h>
 
-#include "../libgfx/gfx_screen.h"
+#include "../libdisplay/display_server.h"
 #include "../libpci/pci_client.h"
 #include "virtio_gpu.h"
 
 #define LOG(fmt, ...) logmsg("virtio_gpud", fmt, ##__VA_ARGS__)
 
-// A virtio-gpu scanout as a gfxproto display host (see gfx_screen.h). The
-// client's front buffer is copied into the gpu_screen's backing, which then
-// presents it. Nothing in virtio_gpu.c knows about gfxproto.
+// A virtio-gpu scanout as a display driver (see display_server.h). The
+// compositor draws straight into the backings of the gpu_screen's resources.
+// Nothing in virtio_gpu.c knows about the display protocol.
 
 static struct pci_device device;
 static struct gpu_screen gpu;
-static struct gfx_screen screen;
-static u32 last_seq = 0;
+static struct display_server screen;
 
-static void virtio_gpud_present(u32 index, const struct gfx_damage *damage,
-                                u32 seq) {
-  struct gfx_frame_header *h = screen.frame;
-  i32 x0 = 0, y0 = 0, x1 = (i32)h->width, y1 = (i32)h->height;
-  if (seq == last_seq + 1 && damage->x0 < damage->x1) {
-    x0 = damage->x0 < 0 ? 0 : damage->x0;
-    y0 = damage->y0 < 0 ? 0 : damage->y0;
-    x1 = damage->x1 > x1 ? x1 : damage->x1;
-    y1 = damage->y1 > y1 ? y1 : damage->y1;
-    // Damage wholly off screen.
-    x1 = x1 < x0 ? x0 : x1;
-    y1 = y1 < y0 ? y0 : y1;
+static bool virtio_gpud_create(u32 index, struct display_server_buffer *out) {
+  if (!gpu_buffer_create(&gpu, index)) {
+    return false;
   }
-  last_seq = seq;
+  out->od = gpu.buffers[index].backing.od;
+  out->pitch = gpu.width * 4;
+  out->size = gpu.buffers[index].backing.size;
+  return true;
+}
 
-  u8 *src = (u8 *)gfx_buffer(h, index);
-  u8 *dst = gpu.backing.virt;
-  size_t dst_pitch = (size_t)gpu.width * 4;
-  for (i32 y = y0; y < y1; y++) {
-    memcpy(dst + (size_t)y * dst_pitch + (size_t)x0 * 4,
-           src + (size_t)y * h->pitch + (size_t)x0 * 4, (size_t)(x1 - x0) * 4);
+static void virtio_gpud_destroy(u32 index) {
+  if (!gpu_buffer_destroy(&gpu, index)) {
+    LOG("destroying buffer %u failed\n", index);
+    exit(1);
   }
-  // Nothing below reads the compositor's buffers.
-  gfx_screen_presented(seq);
+}
 
-  struct virtio_gpu_rect r = {(u32)x0, (u32)y0, (u32)(x1 - x0), (u32)(y1 - y0)};
-  if (!gpu_screen_present(&gpu, r)) {
+static void virtio_gpud_present(u32 index, struct display_damage damage) {
+  struct virtio_gpu_rect r = {0, 0, 0, 0};
+  if (damage.x0 < damage.x1) {
+    if (damage.y0 < damage.y1) {
+      r.x = (u32)damage.x0;
+      r.y = (u32)damage.y0;
+      r.width = (u32)(damage.x1 - damage.x0);
+      r.height = (u32)(damage.y1 - damage.y0);
+    }
+  }
+  if (!gpu_screen_present(&gpu, index, r)) {
     LOG("present failed\n");
     exit(1);
   }
+  display_server_presented();
 }
 
 int main(int argc, char **argv) {
@@ -84,33 +83,16 @@ int main(int argc, char **argv) {
   if (!gpu_display_size(0, &width, &height)) {
     return 1;
   }
-  if (!gpu_screen_init(&gpu, 0, width, height)) {
-    return 1;
-  }
+  gpu_screen_init(&gpu, 0, width, height);
 
-  u64 size = gfx_frame_bytes(width, height);
-  int frame_od;
-  if (ERROR_SUCCESS != (e = sa_shm_create(size, &frame_od))) {
-    LOG("frame alloc failed: %s (%d)\n", error_name(e), e);
-    return 1;
-  }
-  if (ERROR_SUCCESS !=
-      (e = sa_mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, frame_od, 0,
-                   (void **)&screen.frame))) {
-    LOG("frame mmap failed: %s (%d)\n", error_name(e), e);
-    return 1;
-  }
-  memset(screen.frame, 0, size);
-  screen.frame->magic = GFX_FRAME_MAGIC;
-  screen.frame->version = GFX_FRAME_VERSION;
-  screen.frame->width = width;
-  screen.frame->height = height;
-  screen.frame->pitch = width * 4;
-  screen.frame->flags = GFX_FRAME_PRESENT;
-  screen.frame_od = frame_od;
+  screen.info.width = width;
+  screen.info.height = height;
+  screen.info.flags = 0;
+  screen.create = virtio_gpud_create;
+  screen.destroy = virtio_gpud_destroy;
   screen.present = virtio_gpud_present;
 
   LOG("serving '%s', %ux%u\n", argv[2], width, height);
 
-  gfx_screen_run(serve_reader, &screen, NULL);
+  display_server_run(serve_reader, &screen, NULL);
 }

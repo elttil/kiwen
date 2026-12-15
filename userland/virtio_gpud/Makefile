@@ -3,7 +3,7 @@ include ../../meta/make_env
 CFLAGS+=-I../../sysroot/usr/include/ -I../libfsserver/ -I../libpci/ -I../libvirtio/
 LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/
 
-OBJ=virtio_gpud.o virtio_gpu.o fsserver.o gfx_screen.o pci_client.o virtio.o
+OBJ=virtio_gpud.o virtio_gpu.o fsserver.o display_server.o pci_client.o virtio.o
 
 virtio_gpud: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(CFLAGS) $(LDFLAGS)
@@ -14,7 +14,7 @@ virtio_gpud: $(OBJ)
 fsserver.o: ../libfsserver/fsserver.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-gfx_screen.o: ../libgfx/gfx_screen.c
+display_server.o: ../libdisplay/display_server.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 pci_client.o: ../libpci/pci_client.c
