@@ -344,10 +344,13 @@ WARN_UNUSED err_t channel_ipc_recv(struct object *obj, struct ubuf buffer,
   struct ipc_queue *q = &c->queue;
   struct ipc_message *m = q->head;
   if (!m) {
+    // Under c->lock: a send and the writer's close can both land after the
+    // release, and the close would then read as one with nothing queued.
+    err_t empty =
+        channel_writer(c) ? ERROR_READ_WOULD_BLOCK : ERROR_IPC_CHANNEL_CLOSED;
     lock_release(&c->lock);
     ASSIGN_PTR(rc, 0);
-    return channel_writer(c) ? ERROR_READ_WOULD_BLOCK
-                             : ERROR_IPC_CHANNEL_CLOSED;
+    return empty;
   }
 
   if (m->length > buffer.length) {
