@@ -1465,7 +1465,13 @@ static WARN_UNUSED err_t task_new(struct object *alloc, struct process *p,
 
 static void task_new_undo(struct task *task) {
   mmu_free_kernel_guardpage_allocation(task->kernel_stack);
-  task_anchor_release(task->anchor);
+  // A handle to the task may outlive it: task_thread_create() installs one
+  // before its last failure point.
+  struct task_anchor *anchor = task->anchor;
+  lock_acquire(&anchor->lock);
+  anchor->task = NULL;
+  lock_release(&anchor->lock);
+  task_anchor_release(anchor);
   kfree(task);
 }
 
