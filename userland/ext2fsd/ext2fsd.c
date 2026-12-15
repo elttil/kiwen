@@ -1891,9 +1891,13 @@ static err_t parent_try(struct pending *p, u32 start, const char *path,
   return walk_try(p, start, sv_init(sv_buffer(full), cut), out_dir, &type);
 }
 
-// What a namespace op answers when its parent does not resolve.
+// What a namespace op answers when its parent does not resolve. A name on
+// the way that is a file is ENOTDIR, not a missing name.
 static err_t path_error(err_t e) {
   if (ERROR_COMPLETES_LATER == e) {
+    return e;
+  }
+  if (ERROR_NOT_A_DIRECTORY == e) {
     return e;
   }
   return ERROR_NO_FILE;
@@ -2585,6 +2589,10 @@ static err_t unlink_step(struct pending *p) {
   }
   if (TYPE_INDICATOR_DIRECTORY == entry->type) {
     return ERROR_PERMISSION_DENIED; // rmdir's job
+  }
+  // "f/" names a directory, and f is not one.
+  if (ends_in_slash(r->path)) {
+    return ERROR_NOT_A_DIRECTORY;
   }
   u32 target = entry->inode;
   TRY(inode_try(dir_num, &dir));
