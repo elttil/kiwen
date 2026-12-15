@@ -1259,7 +1259,10 @@ static bool start_shell(void) {
     close(writer);
   }
 
-  char *args[] = {"sh", NULL};
+  // What this terminal emulates, so vim and others send what it understands.
+  setenv("TERM", "xterm", 1);
+  // A login shell, which reads /etc/profile.
+  char *args[] = {"-sh", NULL};
   execv("/bin/sh", args);
   LOG("shell: execv(/bin/sh) failed: %s (errno %d)\n", strerror(errno), errno);
   exit(1);
