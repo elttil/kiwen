@@ -172,11 +172,15 @@ static void task_release_predecessor(void) {
     if (1 == atomic_fetch_sub_u32(&p->unretired, 1) && p->parent) {
       reaper = p->parent;
       atomic_fetch_add_u32(&reaper->child_gen, 1);
+      // Nothing else keeps the parent alive once the lock is dropped: its
+      // last thread can exit and its own parent reap it.
+      process_hold(reaper);
     }
   }
   ticket_lock_release(&task_list_lock);
   if (reaper) {
     UNUSED(internal_task_signal_send(reaper, SIGCHLD));
+    process_release(reaper);
   }
   tlb_quiesce();
   if (reaper || queued_runnable) {
