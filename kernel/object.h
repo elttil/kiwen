@@ -226,7 +226,8 @@ void object_remove_waiter(struct object *obj, struct task *t);
 void object_notify_can_read(struct object *obj, bool can_read);
 void object_notify_can_write(struct object *obj, bool can_write);
 void object_notify_is_closed(struct object *obj);
-// `alloc` pays if obj's listener list has to grow.
+// `alloc` pays if obj's listener list has to grow. Does not notify: the
+// caller calls object_notify_listeners() once it holds no kpoll->lock.
 WARN_UNUSED err_t object_add_listener(struct object *obj,
                                       struct listener *listener,
                                       struct object *alloc);

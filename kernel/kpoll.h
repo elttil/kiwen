@@ -11,16 +11,26 @@ struct object;
 struct task_anchor;
 struct process;
 
-// Lock order: obj->listeners_lock, then listener->lock, then
-// kpoll->updates_lock.
+// Lock order: kpoll->lock, then obj->listeners_lock, then listener->lock,
+// then kpoll->updates_lock.
+//
+// A listener is on two lists: its kpoll's `list` and its object's
+// `listeners`. Each side takes it off only its own list and nulls only its
+// own pointer, under listener->lock: kpoll_unlink_listener() and
+// listener_unlink_obj(). Whichever nulls the second pointer frees the
+// listener; the first leaves it on the other side's list for that side to
+// free.
 struct listener {
   lock_t lock;
   int od;
   u64 identifier;
   void *object;
 
-  // NULL before they are freed, under `lock`.
+  // Under `lock`. Set while on kpoll->list, the only time it can be in
+  // kpoll->updates; both change together under kpoll->lock.
   struct kpoll *poll;
+  // Under `lock`. Set while on obj->listeners; both change together under
+  // obj->listeners_lock.
   struct object *obj;
 
   // Credited with this listener's wake hints. A reference held, since a
@@ -54,9 +64,15 @@ struct kpoll {
 // `alloc` pays for this kpoll's watch lists and every listener added to them.
 void kpoll_init(struct object *obj, struct object *alloc);
 
-// Unregisters `listener` from the object it watches and frees it. The caller
-// has removed it from kpoll->list and does not hold kpoll->lock.
-void kpoll_teardown_listener(struct kpoll *kpoll, struct listener *listener);
+// Under kpoll->lock. Takes `listener`, at `index` in kpoll->list, off the
+// kpoll's lists.
+void kpoll_unlink_listener(struct kpoll *kpoll, u32 index,
+                           struct listener *listener);
+
+// Under obj->listeners_lock, with `listener` just taken off obj->listeners.
+// One its kpoll still holds is queued in kpoll->updates, so the next kpoll()
+// takes it off kpoll->list.
+void listener_unlink_obj(struct listener *listener);
 
 // Tears down every listener `p` registered against `od`. Called before the
 // od's own object_release(), while the watched object is still referenced.

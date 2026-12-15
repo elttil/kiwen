@@ -25,32 +25,11 @@ static void listener_free(struct listener *listener) {
   kfree(listener);
 }
 
-void kpoll_teardown_listener(struct kpoll *kpoll, struct listener *listener) {
-  // Every caller still holds the od reference to listener->obj, which keeps
-  // f and its listener list alive without a pin.
-  struct object *f = listener->obj;
-  if (f) {
-    lock_acquire(&f->listeners_lock);
-  }
+void kpoll_unlink_listener(struct kpoll *kpoll, u32 index,
+                           struct listener *listener) {
+  list_listener_remove(&kpoll->list, index);
   lock_acquire(&listener->lock);
-  if (f && listener->obj == f) {
-    listener->poll = NULL;
-    for (u32 k = 0; f->listeners; k++) {
-      struct listener *l2;
-      if (!list_listener_get(f->listeners, k, &l2)) {
-        break;
-      }
-      if (!l2) {
-        continue;
-      }
-      if (l2 == listener) {
-        list_listener_remove(f->listeners, k);
-      }
-    }
-    listener->obj = NULL;
-  }
-
-  // Under f->listeners_lock, or a concurrent notify can requeue the listener.
+  listener->poll = NULL;
   lock_acquire(&kpoll->updates_lock);
   for (u32 m = 0;; m++) {
     struct listener *queued;
@@ -62,84 +41,71 @@ void kpoll_teardown_listener(struct kpoll *kpoll, struct listener *listener) {
     }
   }
   lock_release(&kpoll->updates_lock);
-
+  bool on_obj = NULL != listener->obj;
   lock_release(&listener->lock);
-  if (f) {
-    lock_release(&f->listeners_lock);
+  if (on_obj) {
+    return;
   }
   listener_free(listener);
+}
+
+// Under kpoll->lock, for a listener on kpoll->list.
+static void kpoll_unlink_found(struct kpoll *kpoll, struct listener *listener) {
+  for (u32 j = 0;; j++) {
+    struct listener *candidate;
+    sa_assert_check(list_listener_get(&kpoll->list, j, &candidate));
+    if (candidate == listener) {
+      kpoll_unlink_listener(kpoll, j, listener);
+      return;
+    }
+  }
+}
+
+void listener_unlink_obj(struct listener *listener) {
+  lock_acquire(&listener->lock);
+  listener->obj = NULL;
+  struct kpoll *poll = listener->poll;
+  if (!poll) {
+    lock_release(&listener->lock);
+    listener_free(listener);
+    return;
+  }
+  // Queued, so the next kpoll() finds it and frees it. Cannot fail: a
+  // listener on kpoll->list has a slot reserved in `updates`.
+  if (!listener->has_sent_update) {
+    lock_acquire(&poll->updates_lock);
+    bool queued = list_listener_add(&poll->updates, NULL, listener, NULL);
+    sa_assert_check(queued);
+    lock_release(&poll->updates_lock);
+    listener->has_sent_update = true;
+  }
+  lock_release(&listener->lock);
 }
 
 void kpoll_close_listeners_for_od(struct process *p, int od,
                                   struct object *obj) {
   // Matches the registering process too: another process can watch obj
-  // under the same od number.
-  for (;;) {
-    lock_acquire(&obj->listeners_lock);
-    if (!obj->listeners) {
-      lock_release(&obj->listeners_lock);
-      return;
-    }
-    struct listener *match = NULL;
-    u32 match_index = 0;
-    for (u32 i = 0;; i++) {
-      struct listener *listener;
-      if (!list_listener_get(obj->listeners, i, &listener)) {
-        break;
-      }
-      if (!listener || listener->od != od) {
-        continue;
-      }
-      if (!listener->poll || listener->registrant != p) {
-        continue;
-      }
-      match = listener;
-      match_index = i;
+  // under the same od number. `od` and `registrant` never change after
+  // registration, so they are read without listener->lock.
+  lock_acquire(&obj->listeners_lock);
+  for (u32 i = 0; obj->listeners; i++) {
+    struct listener *listener;
+    if (!list_listener_get(obj->listeners, i, &listener)) {
       break;
     }
-    if (!match) {
-      lock_release(&obj->listeners_lock);
-      return;
+    if (!listener) {
+      continue;
     }
-    list_listener_remove(obj->listeners, match_index);
-
-    // Under obj->listeners_lock, or a concurrent notify can requeue it.
-    lock_acquire(&match->lock);
-    struct kpoll *kpoll = match->poll;
-    if (kpoll) {
-      lock_acquire(&kpoll->updates_lock);
-      for (u32 m = 0;; m++) {
-        struct listener *l2;
-        if (!list_listener_get(&kpoll->updates, m, &l2)) {
-          break;
-        }
-        if (l2 == match) {
-          list_listener_remove(&kpoll->updates, m);
-        }
-      }
-      lock_release(&kpoll->updates_lock);
+    if (listener->od != od) {
+      continue;
     }
-    match->poll = NULL;
-    match->obj = NULL;
-    lock_release(&match->lock);
-    lock_release(&obj->listeners_lock);
-
-    if (kpoll) {
-      lock_acquire(&kpoll->lock);
-      for (u32 j = 0;; j++) {
-        struct listener *l2;
-        if (!list_listener_get(&kpoll->list, j, &l2)) {
-          break;
-        }
-        if (l2 == match) {
-          list_listener_remove(&kpoll->list, j);
-          break;
-        }
-      }
-      lock_release(&kpoll->lock);
+    if (listener->registrant != p) {
+      continue;
     }
-    listener_free(match);
+    list_listener_remove(obj->listeners, i);
+    listener_unlink_obj(listener);
   }
+  lock_release(&obj->listeners_lock);
 }
 
 static WARN_UNUSED err_t kpoll_final(struct kpoll *kpoll, struct ubuf events,
@@ -158,6 +124,8 @@ static WARN_UNUSED err_t kpoll_final(struct kpoll *kpoll, struct ubuf events,
     if (!got || !listener) {
       continue;
     }
+    // Alive with updates_lock dropped: a listener in `updates` is on
+    // kpoll->list, which only a holder of kpoll->lock takes it off.
     lock_acquire(&listener->lock);
     if (!listener->has_sent_update) {
       lock_release(&listener->lock);
@@ -166,9 +134,10 @@ static WARN_UNUSED err_t kpoll_final(struct kpoll *kpoll, struct ubuf events,
     // Closed delivers as both CAN_READ and CAN_WRITE, so the caller finds
     // out through a real read or write.
     u8 flags = 0;
-    // KEVENT_DEL_OD nulls obj but leaves the entry queued; it must still
-    // reach the removal below.
-    if (listener->obj) {
+    // An object that let go of the listener nulls obj and leaves it queued;
+    // it must still reach the removal below.
+    bool on_obj = NULL != listener->obj;
+    if (on_obj) {
       bool closed = listener->obj->ready.is_closed;
       if (closed || ((listener->flags & KEVENT_CAN_READ) &&
                      listener->obj->ready.can_read)) {
@@ -189,6 +158,9 @@ static WARN_UNUSED err_t kpoll_final(struct kpoll *kpoll, struct ubuf events,
     }
     if (0 == flags) {
       lock_release(&listener->lock);
+      if (!on_obj) {
+        kpoll_unlink_found(kpoll, listener);
+      }
       continue;
     }
 
@@ -218,20 +190,7 @@ static WARN_UNUSED err_t kpoll_final(struct kpoll *kpoll, struct ubuf events,
     ch++;
 
     if (teardown_oneshot) {
-      for (u32 k = 0;; k++) {
-        struct listener *candidate;
-        if (!list_listener_get(&kpoll->list, k, &candidate)) {
-          break;
-        }
-        if (candidate != listener) {
-          continue;
-        }
-        list_listener_remove(&kpoll->list, k);
-        break;
-      }
-      lock_release(&kpoll->lock);
-      kpoll_teardown_listener(kpoll, listener);
-      lock_acquire(&kpoll->lock);
+      kpoll_unlink_found(kpoll, listener);
     }
   }
 
@@ -323,7 +282,10 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
       continue;
     }
     if (KEVENT_MOD_OD == ev->mod) {
-      struct object *mod_obj = NULL;
+      // Keeps the object alive for the notify below, which runs without
+      // kpoll->lock. NULL if the od is closed.
+      struct object *mod_obj = task_od_take(ev->od);
+      bool notify = false;
       for (u32 j = 0;; j++) {
         struct listener *listener;
         if (!list_listener_get(&kpoll->list, j, &listener)) {
@@ -333,16 +295,23 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
             listener->identifier != ev->identifier) {
           continue;
         }
-        mod_obj = listener->obj;
+        lock_acquire(&listener->lock);
         listener->flags = ev->flags;
         listener->object = ev->object;
         listener->object_type = ev->object_type;
+        if (listener->obj == mod_obj) {
+          notify = true;
+        }
+        lock_release(&listener->lock);
       }
       // A listener not yet queued would otherwise ignore readiness its new
       // flags already match until the object's next change.
       if (mod_obj) {
         lock_release(&kpoll->lock);
-        object_notify_listeners(mod_obj);
+        if (notify) {
+          object_notify_listeners(mod_obj);
+        }
+        object_release(mod_obj);
         lock_acquire(&kpoll->lock);
       }
     }
@@ -357,10 +326,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
             listener->identifier != ev->identifier) {
           continue;
         }
-        list_listener_remove(&kpoll->list, j);
-        lock_release(&kpoll->lock);
-        kpoll_teardown_listener(kpoll, listener);
-        lock_acquire(&kpoll->lock);
+        kpoll_unlink_listener(kpoll, j, listener);
       }
     }
     if (KEVENT_ADD_OD == ev->mod || KEVENT_ADD_ONESHOT_OD == ev->mod) {
@@ -397,7 +363,8 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
       listener->owner = task_anchor_hold(get_current_task());
       listener->registrant = get_current_task()->process;
 
-      if (!list_listener_add(&kpoll->list, kpoll->payer, listener, NULL)) {
+      u32 index;
+      if (!list_listener_add(&kpoll->list, kpoll->payer, listener, &index)) {
         listener_free(listener);
         ev->mod = KEVENT_KERNEL_RETURN_OOM;
         batch_had_failure = true;
@@ -410,16 +377,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
       // a failure to, so it is reserved here: at most one entry per listener.
       if (!list_listener_reserve(&kpoll->updates, kpoll->payer,
                                  list_listener_capacity(&kpoll->list))) {
-        for (u32 j = 0;; j++) {
-          struct listener *l;
-          if (!list_listener_get(&kpoll->list, j, &l)) {
-            break;
-          }
-          if (l == listener) {
-            list_listener_remove(&kpoll->list, j);
-            break;
-          }
-        }
+        list_listener_remove(&kpoll->list, index);
         listener_free(listener);
         ev->mod = KEVENT_KERNEL_RETURN_OOM;
         batch_had_failure = true;
@@ -428,28 +386,21 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
         lock_acquire(&kpoll->lock);
         continue;
       }
-      struct object *payer = kpoll->payer;
-      lock_release(&kpoll->lock);
-      err_t added = object_add_listener(obj, listener, payer);
-      object_release(obj);
-      if (ERROR_SUCCESS != added) {
-        lock_acquire(&kpoll->lock);
-        for (u32 j = 0;; j++) {
-          struct listener *candidate;
-          if (!list_listener_get(&kpoll->list, j, &candidate)) {
-            break;
-          }
-          if (candidate != listener) {
-            continue;
-          }
-          list_listener_remove(&kpoll->list, j);
-          break;
-        }
+      // Still under kpoll->lock, so nobody sees the listener on kpoll->list
+      // before it is on obj->listeners too.
+      if (ERROR_SUCCESS != object_add_listener(obj, listener, kpoll->payer)) {
+        list_listener_remove(&kpoll->list, index);
         listener_free(listener);
         ev->mod = KEVENT_KERNEL_RETURN_OOM;
         batch_had_failure = true;
+        lock_release(&kpoll->lock);
+        object_release(obj);
+        lock_acquire(&kpoll->lock);
         continue;
       }
+      lock_release(&kpoll->lock);
+      object_notify_listeners(obj);
+      object_release(obj);
       lock_acquire(&kpoll->lock);
       ev->mod = KEVENT_KERNEL_RETURN;
     }

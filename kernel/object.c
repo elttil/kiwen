@@ -159,10 +159,13 @@ void object_notify_listeners(struct object *obj) {
       continue;
     }
 
-    // Whatever clears poll removes the listener from obj->listeners under
-    // the same lock.
+    // NULL once its kpoll let go of it; this object's side frees it later.
+    // Set, the kpoll cannot be freed while listener->lock is held.
     struct kpoll *poll = listener->poll;
-    sa_assert_check(poll);
+    if (!poll) {
+      lock_release(&listener->lock);
+      continue;
+    }
 
     lock_acquire(&poll->updates_lock);
 
@@ -216,14 +219,29 @@ WARN_UNUSED err_t object_add_listener(struct object *obj,
     }
     list_listener_init(obj->listeners);
   }
+  // Frees the listeners their kpoll let go of, so they cannot pile up.
+  for (u32 i = 0;; i++) {
+    struct listener *dropped;
+    if (!list_listener_get(obj->listeners, i, &dropped)) {
+      break;
+    }
+    if (!dropped) {
+      continue;
+    }
+    lock_acquire(&dropped->lock);
+    bool on_poll = NULL != dropped->poll;
+    lock_release(&dropped->lock);
+    if (on_poll) {
+      continue;
+    }
+    list_listener_remove(obj->listeners, i);
+    listener_unlink_obj(dropped);
+  }
   if (!list_listener_add(obj->listeners, alloc, listener, NULL)) {
     lock_release(&obj->listeners_lock);
     return ERROR_NO_MEMORY;
   }
   lock_release(&obj->listeners_lock);
-
-  object_notify_listeners(obj);
-
   return ERROR_SUCCESS;
 }
 
@@ -441,8 +459,7 @@ WARN_UNUSED err_t object_mmap(struct object *obj, void *addr, size_t length,
   return err;
 }
 
-// Unqueues every listener still on obj and nulls its obj, before obj is
-// freed.
+// Lets go of every listener still on obj, before obj is freed.
 static void object_invalidate_listeners(struct object *obj) {
   lock_acquire(&obj->listeners_lock);
   for (u32 i = 0; obj->listeners; i++) {
@@ -453,23 +470,8 @@ static void object_invalidate_listeners(struct object *obj) {
     if (!listener) {
       continue;
     }
-    lock_acquire(&listener->lock);
-    struct kpoll *poll = listener->poll;
-    if (poll) {
-      lock_acquire(&poll->updates_lock);
-      for (u32 k = 0;; k++) {
-        struct listener *queued;
-        if (!list_listener_get(&poll->updates, k, &queued)) {
-          break;
-        }
-        if (queued == listener) {
-          list_listener_remove(&poll->updates, k);
-        }
-      }
-      lock_release(&poll->updates_lock);
-    }
-    listener->obj = NULL;
-    lock_release(&listener->lock);
+    list_listener_remove(obj->listeners, i);
+    listener_unlink_obj(listener);
   }
   lock_release(&obj->listeners_lock);
 }
@@ -555,14 +557,16 @@ void object_release(struct object *obj) {
     break;
   case OBJECT_TYPE_KPOLL:
     // Each listener's ->poll points into this object.
+    lock_acquire(&obj->as.kpoll.lock);
     for (u32 i = 0; i < obj->as.kpoll.list.length; i++) {
       struct listener *listener;
-      if (!list_listener_get(&obj->as.kpoll.list, i, &listener) || !listener) {
+      sa_assert_check(list_listener_get(&obj->as.kpoll.list, i, &listener));
+      if (!listener) {
         continue;
       }
-      list_listener_remove(&obj->as.kpoll.list, i);
-      kpoll_teardown_listener(&obj->as.kpoll, listener);
+      kpoll_unlink_listener(&obj->as.kpoll, i, listener);
     }
+    lock_release(&obj->as.kpoll.lock);
     list_listener_free(&obj->as.kpoll.list);
     list_listener_free(&obj->as.kpoll.updates);
     alloc_release(obj->as.kpoll.payer);

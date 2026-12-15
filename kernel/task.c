@@ -1266,6 +1266,7 @@ void task_od_uninstall(int od, struct object *obj) {
   }
   lock_release(&p->ods_lock);
   if (ours) {
+    kpoll_close_listeners_for_od(p, od, obj);
     object_release(obj);
   }
 }
