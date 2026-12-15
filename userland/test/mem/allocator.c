@@ -291,12 +291,45 @@ TEST(alloc_reserved_tier) {
   memset(x, 0x31, 64 * PAGE);
   CHECK_ERR(sa_alloc_reduce(r, 32), ERROR_NO_MEMORY);
   CHECK_OK(sa_alloc_reduce(r, 256));
-  CHECK_ERR(try_mint(r, BE, 16), ERROR_INVALID_ARGUMENT);
   CHECK_ERR(try_mint(r, RESERVED, 512), ERROR_NO_MEMORY);
   CHECK_OK(try_mint(r, RESERVED, 64));
   CHECK_EQ(((char *)x)[64 * PAGE - 1], 0x31);
   CHECK_OK(sa_munmap(x, MIB));
   close(r);
+}
+
+// A best-effort child of a reserve draws on the reserve's run: what it uses
+// the reserve cannot, and the reserve's minter paid for all of it already.
+TEST(alloc_best_effort_child_of_a_reserve_draws_on_its_run) {
+  int p = mem_mint(BE, 200);
+  int r = mint_from(p, RESERVED, 128);
+  int c = mint_from(r, BE, 100);
+  err_t why;
+  void *pv = NULL;
+  REQUIRE_OK(try_map(p, MIB, &pv));
+  size_t beside = commit_pages(pv, 256, &why);
+  CHECK_ERR(why, ERROR_INVALID_USER_MEMORY);
+  REQUIRE_OK(sa_munmap(pv, MIB));
+  void *cv = NULL;
+  REQUIRE_OK(try_map(c, MIB, &cv));
+  size_t child = commit_pages(cv, 256, &why);
+  CHECK_ERR(why, ERROR_INVALID_USER_MEMORY);
+  CHECK_GE(child, 80);
+  CHECK_LE(child, 100);
+  void *rv = NULL;
+  REQUIRE_OK(try_map(r, MIB, &rv));
+  size_t own = commit_pages(rv, 256, &why);
+  CHECK_ERR(why, ERROR_INVALID_USER_MEMORY);
+  CHECK_LE(own, 128 - child);
+  REQUIRE_OK(sa_munmap(rv, MIB));
+  REQUIRE_OK(try_map(p, MIB, &pv));
+  size_t after = commit_pages(pv, 256, &why);
+  CHECK_GE(after + 4, beside);
+  REQUIRE_OK(sa_munmap(pv, MIB));
+  REQUIRE_OK(sa_munmap(cv, MIB));
+  close(c);
+  close(r);
+  close(p);
 }
 
 // The run's idle end goes back to the minter, which can reserve it again.

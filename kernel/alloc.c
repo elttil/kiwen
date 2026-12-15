@@ -20,11 +20,6 @@ static WARN_UNUSED err_t alloc_mint(struct object *parent, u64 tier, u64 limit,
       (ALLOC_NO_LIMIT == limit || limit > ALLOC_MAX_RESERVE_FRAMES)) {
     return ERROR_INVALID_ARGUMENT;
   }
-  // A reserve's frames are already withdrawn; a best-effort child has no pool.
-  if (ALLOC_TIER_BEST_EFFORT == tier &&
-      ALLOC_TIER_RESERVED == parent->as.allocator.tier) {
-    return ERROR_INVALID_ARGUMENT;
-  }
   // Never widens: a child's limit is at most its parent's. The mint costs
   // the parent nothing; what the child spends is charged to the parent too.
   u64 parent_limit = atomic_load_u64(&parent->as.allocator.limit);

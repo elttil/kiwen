@@ -70,7 +70,8 @@ extern "C" {
 #define SYS_SIGRETURN 61
 
 // A RESERVED allocator holds its frames from the mint on, so a draw against it
-// cannot fail until they are spent. BEST_EFFORT draws from what is left.
+// cannot fail until they are spent. BEST_EFFORT draws from what is left, or,
+// below a reserve, from that reserve's frames.
 enum alloc_tier {
   ALLOC_TIER_BEST_EFFORT = 0,
   ALLOC_TIER_RESERVED,
