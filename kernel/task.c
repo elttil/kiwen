@@ -1711,6 +1711,13 @@ WARN_UNUSED err_t task_fork(struct syscall_arguments *regs, int alloc_od,
   *task_user_frame(task) = *regs;
   task_prepare_first_run(task, task_user_frame(task));
 
+  struct process *child = task->process;
+  // Before the parent's `exiting` is read below: a group signal either
+  // reaches the child or has already marked the parent. Before the handle
+  // names the child too, or this would undo a sibling's group_attach()
+  // through it.
+  group_inherit(child->parent, child);
+
   if (proc_obj) {
     process_hold(task->process);
     __atomic_store_n(&proc_obj->as.process.process, task->process,
@@ -1723,10 +1730,6 @@ WARN_UNUSED err_t task_fork(struct syscall_arguments *regs, int alloc_od,
 
   // Before the child can run. If the caller cannot be told about it, it
   // never runs: it exits at its first run and init reaps it.
-  struct process *child = task->process;
-  // Before the parent's `exiting` is read below: a group signal either
-  // reaches the child or has already marked the parent.
-  group_inherit(child->parent, child);
   pid_t child_pid = (pid_t)child->pid;
   if (ERROR_SUCCESS != (err = UBUF_PUT(pid, child_pid))) {
     goto err_untold;
