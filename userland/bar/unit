@@ -1,0 +1,4 @@
+exec     = /bin/bar
+requires = wayland as /wayland
+requires = font as /ipc/font
+memory   = root
