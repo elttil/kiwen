@@ -26,6 +26,8 @@ install: oksh
 	mkdir -p $(INSTALL_DIR)
 	cp oksh $(INSTALL_DIR)/
 	ln -f $(INSTALL_DIR)/oksh $(INSTALL_DIR)/sh
+	mkdir -p $(INSTALL_DIR)/../etc
+	cp profile $(INSTALL_DIR)/../etc/profile
 
 clean:
 	rm -f oksh $(OBJ)

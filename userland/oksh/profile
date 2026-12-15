@@ -1,0 +1,17 @@
+# Installed as /etc/profile, which oksh reads as a login shell: terminal
+# starts it as one.
+
+set -o vi
+
+# The directory in yellow, then a dim '>'; after a failed line the '>' is red
+# with the exit status before it. Palette slots, so the theme picks the
+# colours. Arrays indexed by $?!=0, so the prompt starts no process.
+# Run as sh, oksh expands no \e or \[ in PS1: the escapes are real bytes, and
+# the \001 pairs, declared by PS1's leading "\001\r", hide them from the
+# line editor's count of the prompt's width.
+_ps_esc=$(print -n '\033')
+_ps_hide=$(print -n '\001')
+_ps_colour[0]="$_ps_hide$_ps_esc[90m$_ps_hide"
+_ps_colour[1]="$_ps_hide$_ps_esc[31m$_ps_hide"
+_ps_gap[1]=' '
+PS1="$_ps_hide$(print -n '\r')$_ps_hide$_ps_esc[33m$_ps_hide"'$PWD'"$_ps_hide$_ps_esc[0m$_ps_hide "'${_ps_colour[$?!=0]}${?#0}${_ps_gap[$?!=0]}>'"$_ps_hide$_ps_esc[0m$_ps_hide "
