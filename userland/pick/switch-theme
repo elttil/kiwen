@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: 0BSD
+# switch-theme: installs the theme in /share/themes that is picked.
+set -e
+name=$(for d in /share/themes/*; do echo "${d##*/}"; done | /bin/pick)
+# Programs reload /share/theme when it changes, so it is replaced whole by
+# a rename and never seen half written.
+cat "/share/themes/$name/theme" >/share/theme.new
+mv /share/theme.new /share/theme

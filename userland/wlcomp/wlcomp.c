@@ -46,6 +46,7 @@
 #define KEY_1 2
 #define KEY_9 10
 #define KEY_Q 16
+#define KEY_P 25
 #define KEY_I 23
 #define KEY_ENTER 28
 #define KEY_LEFTCTRL 29
@@ -1944,7 +1945,7 @@ static void composite(void) {
   output_end(changed);
 }
 
-static bool spawn(char *path) {
+static bool spawn_argv(char *const argv[]) {
   pid_t pid = fork();
   if (-1 == pid) {
     LOG("fork() failed: %s (errno %d)\n", strerror(errno), errno);
@@ -1953,10 +1954,20 @@ static bool spawn(char *path) {
   if (0 != pid) {
     return true;
   }
-  char *args[] = {path, NULL};
-  execv(path, args);
-  LOG("execv(%s) failed: %s (errno %d)\n", path, strerror(errno), errno);
+  execv(argv[0], argv);
+  LOG("execv(%s) failed: %s (errno %d)\n", argv[0], strerror(errno), errno);
   exit(1);
+}
+
+static bool spawn(char *path) {
+  char *args[] = {path, NULL};
+  return spawn_argv(args);
+}
+
+// The shell runs the script: exec does not read a #! line.
+static bool spawn_script(char *path) {
+  char *args[] = {"/bin/sh", path, NULL};
+  return spawn_argv(args);
 }
 
 // The MOD_* bit of a modifier key, 0 for every other key.
@@ -2262,6 +2273,9 @@ static bool binding(const struct output_key *key) {
       return true;
     }
     spawn(binding_program);
+    return true;
+  case KEY_P:
+    spawn_script("/bin/launch");
     return true;
   case KEY_I:
     nmaster++;

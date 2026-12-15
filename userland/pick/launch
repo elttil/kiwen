@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: 0BSD
+# launch: runs the program in /bin that is picked.
+set -e
+name=$(for f in /bin/*; do echo "${f##*/}"; done | /bin/pick)
+exec "/bin/$name"
