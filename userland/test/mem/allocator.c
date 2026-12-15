@@ -38,6 +38,33 @@ static err_t try_map(int alloc, size_t length, void **out) {
   return sa_mmap_from(alloc, NULL, length, MEM_RW, MEM_ANON, -1, 0, out);
 }
 
+static err_t commit_page(void *page) {
+  return syscall(SYS_UPTIME, (u64)page, 0, 0, 0, 0);
+}
+
+// Commits the pages from `v` in order until one is refused or `max` are,
+// and returns how many were.
+static size_t commit_pages(void *v, size_t max, err_t *why) {
+  size_t n = 0;
+  *why = ERROR_SUCCESS;
+  for (; n < max; n++) {
+    err_t e = commit_page((char *)v + n * PAGE);
+    if (ERROR_SUCCESS != e) {
+      *why = e;
+      break;
+    }
+  }
+  return n;
+}
+
+static size_t commit_until_refused(int a, err_t *why) {
+  void *v = NULL;
+  REQUIRE_OK(try_map(a, MIB, &v));
+  size_t n = commit_pages(v, MIB / PAGE, why);
+  CHECK_OK(sa_munmap(v, MIB));
+  return n;
+}
+
 TEST(alloc_mint_refusals) {
   int self = sa_default_allocator();
   int od = -1;
@@ -62,20 +89,39 @@ TEST(alloc_mint_never_widens) {
   CHECK_ERR(try_mint(p, BE, 257), ERROR_NO_MEMORY);
   CHECK_ERR(try_mint(p, BE, NONE), ERROR_NO_MEMORY);
   int c = mint_from(p, BE, 256);
-  CHECK_ERR(try_mint(p, BE, 1), ERROR_NO_MEMORY);
+  CHECK_OK(try_mint(p, BE, 256));
+  CHECK_OK(sa_alloc_reduce(c, 100));
+  CHECK_ERR(try_mint(c, BE, 101), ERROR_NO_MEMORY);
+  CHECK_OK(try_mint(c, BE, 100));
   close(c);
   close(p);
 }
 
 TEST(alloc_children_share_the_parent_budget) {
   int p = mem_mint(BE, 1000);
-  int c1 = mint_from(p, BE, 100);
-  CHECK_ERR(try_mint(p, BE, 901), ERROR_NO_MEMORY);
-  int c2 = mint_from(p, BE, 880);
+  int c1 = mint_from(p, BE, 600);
+  int c2 = mint_from(p, BE, 600);
+  void *v1 = NULL;
+  void *v2 = NULL;
+  REQUIRE_OK(try_map(c1, 4 * MIB, &v1));
+  REQUIRE_OK(try_map(c2, 4 * MIB, &v2));
+  err_t why;
+  size_t n1 = commit_pages(v1, 4 * MIB / PAGE, &why);
+  CHECK_ERR(why, ERROR_INVALID_USER_MEMORY);
+  CHECK_GE(n1, 580);
+  CHECK_LE(n1, 600);
+  size_t n2 = commit_pages(v2, 4 * MIB / PAGE, &why);
+  CHECK_ERR(why, ERROR_INVALID_USER_MEMORY);
+  CHECK_GE(n2, 360);
+  CHECK_LE(n2, 1000 - n1);
+  CHECK_OK(sa_munmap(v1, 4 * MIB));
+  n2 += commit_pages((char *)v2 + n2 * PAGE, 4 * MIB / PAGE - n2, &why);
+  CHECK_ERR(why, ERROR_INVALID_USER_MEMORY);
+  CHECK_GE(n2, 580);
+  CHECK_LE(n2, 600);
+  CHECK_OK(sa_munmap(v2, 4 * MIB));
   close(c1);
-  int c3 = mint_from(p, BE, 100);
   close(c2);
-  close(c3);
   close(p);
 }
 
@@ -95,14 +141,22 @@ TEST(alloc_mint_and_close_round_trip) {
   close(p);
 }
 
-TEST(alloc_reparenting_keeps_the_sum) {
+TEST(alloc_closed_minter_still_charges_up) {
   int p = mem_mint(BE, 256);
   int c = mint_from(p, BE, 128);
   int g = mint_from(c, BE, 64);
   close(c);
-  CHECK_OK(try_mint(p, BE, 64));
+  void *v = NULL;
+  REQUIRE_OK(try_map(g, MIB, &v));
+  err_t why;
+  size_t used = commit_pages(v, MIB / PAGE, &why);
+  CHECK_ERR(why, ERROR_INVALID_USER_MEMORY);
+  CHECK_GE(used, 50);
+  CHECK_LE(used, 64);
+  CHECK_LE(commit_until_refused(p, &why), 256 - used);
+  CHECK_OK(sa_munmap(v, MIB));
   close(g);
-  CHECK_OK(try_mint(p, BE, 240));
+  CHECK_GE(commit_until_refused(p, &why), 240);
   close(p);
 }
 
@@ -163,26 +217,6 @@ TEST(alloc_resident_limit_faults_the_toucher) {
   close(a);
 }
 
-static err_t commit_page(void *page) {
-  return syscall(SYS_UPTIME, (u64)page, 0, 0, 0, 0);
-}
-
-static size_t commit_until_refused(int a, err_t *why) {
-  void *v = NULL;
-  REQUIRE_OK(try_map(a, MIB, &v));
-  size_t n = 0;
-  *why = ERROR_SUCCESS;
-  for (; n < MIB / PAGE; n++) {
-    err_t e = commit_page((char *)v + n * PAGE);
-    if (ERROR_SUCCESS != e) {
-      *why = e;
-      break;
-    }
-  }
-  CHECK_OK(sa_munmap(v, MIB));
-  return n;
-}
-
 TEST(alloc_resident_exhaustion_is_an_error_in_syscalls) {
   int a = mem_mint(BE, 64);
   err_t why;
@@ -223,18 +257,29 @@ TEST(alloc_reduce_below_spent_refused) {
 
   int parent = mem_mint(BE, 256);
   int child = mint_from(parent, BE, 128);
+  REQUIRE_OK(try_map(child, MIB, &x));
+  err_t why;
+  CHECK_EQ(commit_pages(x, 100, &why), 100);
   CHECK_ERR(sa_alloc_reduce(parent, 64), ERROR_NO_MEMORY);
-  close(child);
+  CHECK_OK(sa_munmap(x, MIB));
   CHECK_OK(sa_alloc_reduce(parent, 64));
+  close(child);
   close(parent);
 }
 
-TEST(alloc_reduce_credits_the_minter) {
+TEST(alloc_reduce_child_leaves_the_parent) {
   int p = mem_mint(BE, 256);
   int c = mint_from(p, BE, 128);
-  CHECK_ERR(try_mint(p, BE, 176), ERROR_NO_MEMORY);
+  err_t why;
+  size_t before = commit_until_refused(p, &why);
+  CHECK_ERR(why, ERROR_INVALID_USER_MEMORY);
   CHECK_OK(sa_alloc_reduce(c, 64));
-  CHECK_OK(try_mint(p, BE, 176));
+  CHECK_LE(commit_until_refused(c, &why), 64);
+  CHECK_ERR(why, ERROR_INVALID_USER_MEMORY);
+  size_t after = commit_until_refused(p, &why);
+  CHECK_LE(before, after + 4);
+  CHECK_LE(after, before + 4);
+  CHECK_OK(try_mint(p, BE, 256));
   close(c);
   close(p);
 }
@@ -258,9 +303,21 @@ TEST(alloc_reserved_mint_is_charged_to_the_minter) {
   int p = mem_mint(BE, 100);
   CHECK_ERR(try_mint(p, RESERVED, 200), ERROR_NO_MEMORY);
   int r = mint_from(p, RESERVED, 60);
-  CHECK_ERR(try_mint(p, BE, 41), ERROR_NO_MEMORY);
-  CHECK_OK(try_mint(p, BE, 32));
+  err_t why;
+  size_t beside = commit_until_refused(p, &why);
+  CHECK_ERR(why, ERROR_INVALID_USER_MEMORY);
+  CHECK_GE(beside, 30);
+  CHECK_LE(beside, 40);
+  // What r hands out comes from the run p already paid for.
+  void *v = NULL;
+  REQUIRE_OK(try_map(r, MIB, &v));
+  CHECK_EQ(commit_pages(v, 50, &why), 50);
+  size_t again = commit_until_refused(p, &why);
+  CHECK_LE(beside, again + 4);
+  CHECK_LE(again, beside + 4);
+  CHECK_OK(sa_munmap(v, MIB));
   close(r);
+  CHECK_GE(commit_until_refused(p, &why), 90);
   CHECK_OK(try_mint(p, RESERVED, 90));
   close(p);
 }
@@ -404,8 +461,10 @@ TEST(alloc_mapping_keeps_a_closed_allocator_alive) {
   for (size_t i = 1; i < 64; i++) {
     x[i * PAGE] = (char)i;
   }
+  err_t why;
+  CHECK_LE(commit_until_refused(p, &why), 256 - 64);
   CHECK_OK(sa_munmap(v, 2 * MIB));
-  CHECK_OK(try_mint(p, BE, 128));
+  CHECK_GE(commit_until_refused(p, &why), 240);
   close(p);
 }
 
@@ -417,12 +476,11 @@ static int64_t live_object_count(void) {
   return (int64_t)u.live_objects;
 }
 
-// `h` keeps p's own page of allocator objects in use, so the page p inherits
-// from c is the one its heap caches when it empties. Counts every object in
-// the system, so not beside other suites, and over rounds so that other
-// processes' objects are noise next to one leaked per round.
-TEST_CASE(alloc_closed_with_an_inherited_page_cached_is_released, 0,
-          TEST_NO_STRESS) {
+// c is closed while g, minted from it, still holds it, and h is p's other
+// child. Counts every object in the system, so not beside other suites, and
+// over rounds so that other processes' objects are noise next to one leaked
+// per round.
+TEST_CASE(alloc_closed_tree_is_released, 0, TEST_NO_STRESS) {
   enum { ROUNDS = 32 };
   int64_t before = live_object_count();
   for (int i = 0; i < ROUNDS; i++) {

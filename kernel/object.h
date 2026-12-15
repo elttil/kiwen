@@ -156,37 +156,35 @@ struct object {
     } thread;
     struct {
       enum alloc_tier tier;
-      u64 limit; // in frames, the frame allocator's unit
-      u64 spent; // in frames
-      // The allocator this one was minted from, with a reference held, so a
-      // dying allocator always has a live parent to credit and to hand its
-      // outstanding frames to. Set by every mint; NULL only on
+      // In frames, the frame allocator's unit. `usage` counts the frames
+      // charged to this allocator and to every allocator minted below it,
+      // so `limit` bounds the whole subtree. Both guarded by frame_lock -
+      // frame.c is the only accessor once the allocator is minted.
+      u64 limit;
+      u64 usage;
+      // The allocator this one was minted from, with a reference held, so
+      // every ancestor a charge walks through is alive. NULL only on
       // kernel_allocator, which has nothing above it.
       struct object *minter;
-      // This allocator's own mints, singly linked through `sibling`, so a
-      // death can hand them to their grandparent rather than being kept
-      // alive by them. Both guarded by alloc_tree_lock in alloc.c.
-      struct object *children;
-      struct object *sibling;
-      // Head of the frame owner slots that name this allocator, 0 while
-      // none does: its own, and those it inherited from dead descendants.
-      // Guarded by frame_lock - frame.c's frame owner helpers are the only
-      // accessors.
-      u64 owner_id;
+      // Set once the last reference is gone, so nothing will charge it
+      // again. The object is freed once `usage` reaches 0 as well, by
+      // alloc_reap() through `dead_next`. Guarded by frame_lock.
+      bool closed;
+      struct object *dead_next;
       // What ALLOC_TIER_RESERVED means: `reserve_frames` frames from
       // `reserve_base`, taken out of the frame allocator at mint and held
-      // until this object dies, with one bit per frame in `reserve_bits`
-      // saying which are handed out. `reserve_bits` is NULL on a
-      // best-effort allocator, and testing it is what tells the frame
-      // allocator which pool to draw from. Guarded by frame_lock -
-      // frame.c's reserve helpers are the only accessors.
+      // until this object is closed, with one bit per frame in
+      // `reserve_bits` saying which are handed out. `reserve_bits` is NULL
+      // on a best-effort allocator and on a closed reserve, and testing it
+      // is what tells the frame allocator which pool to draw from. Guarded
+      // by frame_lock - frame.c's reserve helpers are the only accessors.
       paddr_t reserve_base;
       u64 *reserve_bits;
       u64 reserve_frames;
       // This allocator's kernel heap, created on its first kernel
-      // allocation and handed to its minter when it dies - a kernel
-      // object outlives the allocator that paid for it. Opaque here;
-      // kheap.c is the only accessor.
+      // allocation. Its slab pages are charged to this allocator, so it
+      // outlives the close until the last object in it is freed. Opaque
+      // here; kheap.c is the only accessor.
       struct kheap *kheap;
     } allocator;
   } as;

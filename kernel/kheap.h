@@ -22,9 +22,12 @@ void kheap_free(void *p);
 // The size of the class `p` was allocated from. `p` must be kheap's.
 size_t kheap_object_size(void *p);
 
-// Moves a dying allocator's pages onto `parent`'s heap lists, in place.
-// frame_owner_retarget() must already have moved the frames off `dying`.
-void kheap_donate(struct object *dying, struct object *parent);
+// For an allocator whose last reference is gone: gives up its empty pages
+// now, and each page as it empties from here on.
+void kheap_close(struct object *alloc);
+// Frees the heap of an allocator nothing is charged to, which therefore
+// holds no page.
+void kheap_destroy(struct object *alloc);
 
 // Carved pages and reserved extents, for the memory census.
 void kheap_stats(u64 *out_pages, u64 *out_extents);

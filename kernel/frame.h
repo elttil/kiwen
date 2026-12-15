@@ -44,19 +44,26 @@ bool frame_is_shared(paddr_t frame);
 // reserve's run.
 WARN_UNUSED bool frame_owner_move(paddr_t frame, struct object *alloc);
 
-// Hands every frame charged to a dying allocator to `heir`.
-void frame_owner_retarget(struct object *dying, struct object *heir);
+// A frame is charged to the allocator that took it and to every allocator
+// above it, up to the reserve whose run it came out of: an allocator's
+// limit bounds what it and everything minted below it hold.
+//
 // Takes `frames` as one contiguous run and installs it on `reserve`, out of
-// `parent`'s own run if it holds one. False without having taken anything.
+// the run `parent` draws on if there is one, and charges it to `parent`.
+// False without having taken anything.
 WARN_UNUSED bool frame_reserve_acquire(struct object *reserve,
                                        struct object *parent, u64 frames);
-// Gives a dying reserve's idle frames back to `parent`, or to everyone when
-// `parent` holds no run. frame_owner_retarget() runs first: it is what
-// carries the frames still handed out. Returns the run's bitmap, or NULL,
-// for the caller to kfree() once it holds no lock an allocator's release
-// takes.
-WARN_UNUSED u64 *frame_reserve_release(struct object *reserve,
-                                       struct object *parent);
+// For an allocator whose last reference is gone: nothing will charge it
+// again. A reserve's idle frames go back where its run came from. Once
+// nothing is charged to it either, frame_take_dead() hands it out. Returns
+// the run's bitmap, or NULL, for the caller to kfree().
+WARN_UNUSED u64 *frame_payer_close(struct object *alloc);
+// Lowers `alloc`'s limit to `limit` if that is lower. False, changing
+// nothing, when it is below what is already charged.
+WARN_UNUSED bool frame_payer_lower(struct object *alloc, u64 limit);
+// The closed allocators with nothing charged, linked through dead_next, now
+// the caller's to free.
+struct object *frame_take_dead(void);
 
 u64 frame_count_free(void);
 // Usable RAM in the boot memory map, in frames.

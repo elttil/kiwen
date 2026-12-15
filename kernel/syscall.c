@@ -756,6 +756,7 @@ static WARN_UNUSED err_t syscall_dispatch(struct syscall_arguments *regs) {
 static void syscall_body_done(void) {
   task_od_put_held();
   task_free_retired();
+  alloc_reap();
   task_take_kill_request();
 }
 

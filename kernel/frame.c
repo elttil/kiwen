@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
 #include <alloc.h>
+#include <atomic.h>
 #include <error.h>
 #include <frame.h>
 #include <kprintf.h>
@@ -44,7 +45,7 @@ static size_t frame_scan_cursor = 0;
 // Available RAM, in frames - not frame_bitmap[]'s capacity, which counts
 // every hole below the top of RAM.
 static u64 real_total_frames = 0;
-// One past the highest frame frame_init() freed, which is what frame_owner_id[]
+// One past the highest frame frame_init() freed, which is what frame_owner[]
 // is indexed by - not real_total_frames, which holes make smaller.
 static u64 available_frame_limit = 0;
 u64 frame_count_total(void) {
@@ -128,148 +129,126 @@ static void reserve_give(struct object *alloc, paddr_t address) {
   alloc->as.allocator.reserve_bits[i / 64] &= ~((u64)1 << (i % 64));
 }
 
-// Who paid for each frame: frame_owner_id[frame] is a slot in frame_owners[],
-// 0 meaning nobody. One slot per frame, so slots cannot run out.
-// A slot holds no reference on its allocator: the allocator's release
-// repoints every slot on its owner_id list before the object is freed.
-#define FRAME_OWNER_NOBODY ((u64)0)
-
-struct frame_owner {
-  struct object *alloc;
-  u32 frames;
-  // The allocator's other slots. On a free slot `next` is the free list.
-  u32 next;
-  u32 prev;
-};
-
-static u32 *frame_owner_id;
-static struct frame_owner *frame_owners;
+// Who paid for each frame, NULL meaning nobody. Holds no reference: an
+// allocator is freed only once nothing is charged to it, and a frame it owns
+// is something charged to it.
+static struct object **frame_owner;
 static u64 frame_owner_slots;
-// Slot 0 is reserved for "nobody", which is what a zeroed id array already
-// reads as - so every frame taken before this table exists is correctly
-// unowned rather than wrongly attributed.
-static u64 frame_owner_next_unused = 1;
-static u64 frame_owner_free_head = 0;
 
 // Page-table entries naming each frame beyond the first, indexed like
-// frame_owner_id[]. Fork aliases a private frame instead of copying it.
+// frame_owner[]. Fork aliases a private frame instead of copying it.
 static u32 *frame_sharers;
-
-// Must run with frame_lock held: every mutation of either array does.
-static u64 frame_owner_slot_claim(struct object *alloc) {
-  u64 id;
-  if (frame_owner_free_head) {
-    id = frame_owner_free_head;
-    frame_owner_free_head = frame_owners[id].next;
-  } else if (frame_owner_next_unused < frame_owner_slots) {
-    id = frame_owner_next_unused++;
-  } else {
-    return FRAME_OWNER_NOBODY;
-  }
-  u64 head = alloc->as.allocator.owner_id;
-  frame_owners[id].alloc = alloc;
-  frame_owners[id].frames = 0;
-  frame_owners[id].prev = 0;
-  frame_owners[id].next = (u32)head;
-  if (FRAME_OWNER_NOBODY != head) {
-    frame_owners[head].prev = (u32)id;
-  }
-  alloc->as.allocator.owner_id = id;
-  return id;
-}
-
-static void frame_owner_slot_free(u64 id) {
-  struct frame_owner *slot = &frame_owners[id];
-  if (slot->prev) {
-    frame_owners[slot->prev].next = slot->next;
-  } else {
-    slot->alloc->as.allocator.owner_id = slot->next;
-  }
-  if (slot->next) {
-    frame_owners[slot->next].prev = slot->prev;
-  }
-  slot->alloc = NULL;
-  slot->frames = 0;
-  slot->prev = 0;
-  slot->next = (u32)frame_owner_free_head;
-  frame_owner_free_head = id;
-}
 
 static inline u64 frame_index(paddr_t address) {
   return address / PAGE_SIZE;
 }
 
-// Hands every slot naming `dying` to `heir`. Runs from the dying object's
-// own release, before it is freed, so no slot ever names freed memory.
-void frame_owner_retarget(struct object *dying, struct object *heir) {
-  sa_assert_check(heir);
-  struct frame_held held = frame_lock_acquire();
-  u64 head = dying->as.allocator.owner_id;
-  if (FRAME_OWNER_NOBODY != head) {
-    u64 tail = head;
-    for (u64 id = head; FRAME_OWNER_NOBODY != id; id = frame_owners[id].next) {
-      frame_owners[id].alloc = heir;
-      tail = id;
-    }
-    u64 rest = heir->as.allocator.owner_id;
-    frame_owners[tail].next = (u32)rest;
-    if (FRAME_OWNER_NOBODY != rest) {
-      frame_owners[rest].prev = (u32)tail;
-    }
-    heir->as.allocator.owner_id = head;
-    dying->as.allocator.owner_id = FRAME_OWNER_NOBODY;
-  }
-  frame_lock_release(&held);
-}
-
 u64 frame_owner_bytes(void) {
-  return frame_owner_slots * (sizeof(u32) + sizeof(struct frame_owner));
+  return frame_owner_slots * sizeof(*frame_owner);
 }
 
-// Stamps `count` frames from `start` as owned by `alloc`, into whichever of
-// its slots heads the list. frame_lock held.
+// Stamps `count` frames from `start` as owned by `alloc`. frame_lock held.
 static void frame_owner_stamp(paddr_t start, u64 count, struct object *alloc) {
   // Frames taken before frame_owner_init() stay nobody's.
-  if (!frame_owner_id) {
+  if (!frame_owner) {
     return;
   }
   sa_assert_check(alloc);
   u64 base = frame_index(start);
   sa_assert_check(base + count <= frame_owner_slots);
-  u64 id = alloc->as.allocator.owner_id;
-  if (FRAME_OWNER_NOBODY == id) {
-    id = frame_owner_slot_claim(alloc);
-    sa_assert_check(FRAME_OWNER_NOBODY != id);
-  }
   for (u64 i = 0; i < count; i++) {
-    frame_owner_id[base + i] = (u32)id;
+    frame_owner[base + i] = alloc;
   }
-  frame_owners[id].frames += (u32)count;
 }
 
 // Takes one frame out of the table and reports who is owed it, or NULL.
 // frame_lock held, and the answer is only good while it is.
 static struct object *frame_owner_take(paddr_t address) {
   // Frames taken before frame_owner_init() are nobody's.
-  if (!frame_owner_id) {
+  if (!frame_owner) {
     return NULL;
   }
   u64 index = frame_index(address);
   if (index >= frame_owner_slots) {
     return NULL;
   }
-  u64 id = frame_owner_id[index];
-  if (FRAME_OWNER_NOBODY == id) {
-    return NULL;
-  }
-  frame_owner_id[index] = 0;
-  struct object *alloc = frame_owners[id].alloc;
-  sa_assert_check(frame_owners[id].frames > 0);
-  frame_owners[id].frames--;
-  if (0 == frame_owners[id].frames) {
-    frame_owner_slot_free(id);
-  }
+  struct object *alloc = frame_owner[index];
+  frame_owner[index] = NULL;
   return alloc;
+}
+
+// The reserve `alloc` draws its frames from: the nearest live one at or above
+// it, or NULL for frame_bitmap[]. frame_lock held.
+static struct object *pool_of(struct object *alloc) {
+  for (struct object *a = alloc; a; a = a->as.allocator.minter) {
+    if (reserve_holds(a)) {
+      return a;
+    }
+  }
+  return NULL;
+}
+
+// The live reserve at or above `owner` whose run `address` is out of, or
+// NULL when it came from frame_bitmap[]. frame_lock held.
+static struct object *run_holding(struct object *owner, paddr_t address) {
+  for (struct object *a = owner; a; a = a->as.allocator.minter) {
+    if (reserve_owns(a, address)) {
+      return a;
+    }
+  }
+  return NULL;
+}
+
+// Allocators closed with nothing charged, for alloc_reap() to free.
+// Linked through dead_next. frame_lock held.
+static struct object *dead_head;
+
+// Charges `frames` to `alloc` and to every allocator above it, through
+// `pool`, the reserve whose run they come out of (NULL for frame_bitmap[]):
+// the allocators above a reserve paid for its whole run when it was minted.
+// Nothing is charged unless each of them can afford it.
+static bool charge(const struct frame_held *held, struct object *alloc,
+                   u64 frames, const struct object *pool) {
+  sa_assert_check(held->live);
+  for (struct object *a = alloc; a; a = a->as.allocator.minter) {
+    u64 now;
+    if (__builtin_add_overflow(a->as.allocator.usage, frames, &now)) {
+      return false;
+    }
+    if (ALLOC_NO_LIMIT != a->as.allocator.limit &&
+        now > a->as.allocator.limit) {
+      return false;
+    }
+    if (a == pool) {
+      break;
+    }
+  }
+  for (struct object *a = alloc; a; a = a->as.allocator.minter) {
+    a->as.allocator.usage += frames;
+    if (a == pool) {
+      break;
+    }
+  }
+  return true;
+}
+
+// Undoes charge(). A closed allocator left with nothing charged goes to
+// alloc_reap(); only `alloc` can be one, as a closed allocator has no child
+// holding its reference.
+static void credit(const struct frame_held *held, struct object *alloc,
+                   u64 frames, const struct object *pool) {
+  sa_assert_check(held->live);
+  for (struct object *a = alloc; a; a = a->as.allocator.minter) {
+    sa_assert_check(a->as.allocator.usage >= frames);
+    a->as.allocator.usage -= frames;
+    if (a == pool) {
+      break;
+    }
+  }
+  if (alloc->as.allocator.closed && 0 == alloc->as.allocator.usage) {
+    alloc->as.allocator.dead_next = dead_head;
+    dead_head = alloc;
+  }
 }
 
 // __builtin_popcountll() is a libgcc call without -mpopcnt.
@@ -344,7 +323,7 @@ static void frames_mark_free(const struct frame_held *held, paddr_t address,
 }
 
 // Gives the frame's owner back what it was charged, in the same critical
-// section that frees it.
+// section that frees it, and the frame back to the run it came out of.
 static void frame_free_crediting(const struct frame_held *held,
                                  paddr_t address) {
   sa_assert_check(held->live);
@@ -358,10 +337,11 @@ static void frame_free_crediting(const struct frame_held *held,
     return;
   }
   struct object *owed = frame_owner_take(address);
+  struct object *run = owed ? run_holding(owed, address) : NULL;
   // Back to the reserve, not to frame_bitmap[], whose bit stays set while the
   // reserve holds the frame - so each frame must be freed exactly once.
-  if (reserve_owns(owed, address)) {
-    reserve_give(owed, address);
+  if (run) {
+    reserve_give(run, address);
   } else {
     if (frame_bitmap[index] & bit) {
       frames_free++;
@@ -369,7 +349,7 @@ static void frame_free_crediting(const struct frame_held *held,
     frame_bitmap[index] &= ~bit;
   }
   if (owed) {
-    alloc_credit_frames(owed, 1);
+    credit(held, owed, 1, run);
   }
 }
 
@@ -423,36 +403,36 @@ bool frame_is_shared(paddr_t frame) {
   return 0 != __atomic_load_n(&frame_sharers[index], __ATOMIC_ACQUIRE);
 }
 
-// A reserve's frame goes back to its run when freed, so it never moves out.
-// One moved in is freed to frame_bitmap[], as reserve_owns() says.
+// A reserve's frame goes back to its run when freed, so it never moves. Any
+// other is charged through every reserve above `alloc`: none of them paid
+// for it at its mint.
 bool frame_owner_move(paddr_t frame, struct object *alloc) {
   u64 index = frame_index(frame);
   if (index >= frame_owner_slots) {
     return false;
   }
   struct frame_held held = frame_lock_acquire();
-  u64 id = frame_owner_id[index];
-  struct object *was = FRAME_OWNER_NOBODY == id ? NULL : frame_owners[id].alloc;
+  struct object *was = frame_owner[index];
   if (was == alloc) {
     frame_lock_release(&held);
     return true;
   }
 
   if (was) {
-    if (reserve_owns(was, frame)) {
+    if (run_holding(was, frame)) {
       frame_lock_release(&held);
       return false;
     }
   }
 
-  if (!alloc_charge_frames(alloc, 1)) {
+  if (!charge(&held, alloc, 1, NULL)) {
     frame_lock_release(&held);
     return false;
   }
 
   UNUSED(frame_owner_take(frame));
   if (was) {
-    alloc_credit_frames(was, 1);
+    credit(&held, was, 1, NULL);
   }
   frame_owner_stamp(frame, 1, alloc);
   frame_lock_release(&held);
@@ -514,12 +494,12 @@ static bool frame_scan_take(const struct frame_held *held, u64 count,
   return false;
 }
 
-// A run of `count` out of the pool `alloc` draws on: a reserve hands out of
-// the run it already holds, everything else scans frame_bitmap[].
-static bool take_run(const struct frame_held *held, struct object *alloc,
+// A run of `count` out of `pool`'s run, or out of frame_bitmap[] when it is
+// NULL.
+static bool take_run(const struct frame_held *held, struct object *pool,
                      u64 count, paddr_t *out) {
-  if (reserve_holds(alloc)) {
-    return reserve_take(held, alloc, count, out);
+  if (pool) {
+    return reserve_take(held, pool, count, out);
   }
   return frame_scan_take(held, count, out);
 }
@@ -527,21 +507,22 @@ static bool take_run(const struct frame_held *held, struct object *alloc,
 bool frame_alloc(paddr_t *frames, u64 count, struct object *alloc) {
   sa_assert_check(alloc);
   struct frame_held held = frame_lock_acquire();
-  if (!alloc_charge_frames(alloc, count)) {
+  struct object *pool = pool_of(alloc);
+  if (!charge(&held, alloc, count, pool)) {
     frame_lock_release(&held);
     return false;
   }
   u64 got = 0;
   for (; got < count; got++) {
     paddr_t frame;
-    if (!take_run(&held, alloc, 1, &frame)) {
+    if (!take_run(&held, pool, 1, &frame)) {
       break;
     }
     frame_owner_stamp(frame, 1, alloc);
     frames[got] = frame;
   }
   if (got < count) {
-    alloc_credit_frames(alloc, count - got);
+    credit(&held, alloc, count - got, pool);
   }
   if (got == count) {
     frame_lock_release(&held);
@@ -560,17 +541,17 @@ bool frame_alloc_contiguous(u64 count, struct object *alloc, paddr_t *out) {
   sa_assert_check(0 != count);
   sa_assert_check(alloc);
   struct frame_held held = frame_lock_acquire();
-  if (!alloc_charge_frames(alloc, count)) {
+  struct object *pool = pool_of(alloc);
+  if (!charge(&held, alloc, count, pool)) {
     frame_lock_release(&held);
     return false;
   }
-  bool reserved = reserve_holds(alloc);
-  u64 reserve_frames = reserved ? alloc->as.allocator.reserve_frames : 0;
+  u64 reserve_frames = pool ? pool->as.allocator.reserve_frames : 0;
   paddr_t run;
-  if (!take_run(&held, alloc, count, &run)) {
-    alloc_credit_frames(alloc, count);
+  if (!take_run(&held, pool, count, &run)) {
+    credit(&held, alloc, count, pool);
     frame_lock_release(&held);
-    if (reserved) {
+    if (pool) {
       kprintf("frame_alloc_contiguous: no run of %lu frames in a reserve of "
               "%lu\n",
               count, reserve_frames);
@@ -586,9 +567,9 @@ bool frame_alloc_contiguous(u64 count, struct object *alloc, paddr_t *out) {
   return true;
 }
 
-// Takes the run a reserve is, out of `parent`'s own run when it has one and
-// out of frame_bitmap[] otherwise. Stamps no owner: frame_alloc() stamps each
-// frame as it hands it out.
+// Takes the run a reserve is, out of the run `parent` draws on when there is
+// one and out of frame_bitmap[] otherwise, and charges it to `parent`. Stamps
+// no owner: frame_alloc() stamps each frame as it hands it out.
 bool frame_reserve_acquire(struct object *reserve, struct object *parent,
                            u64 frames) {
   if (0 == frames || frames > ALLOC_MAX_RESERVE_FRAMES) {
@@ -601,8 +582,15 @@ bool frame_reserve_acquire(struct object *reserve, struct object *parent,
     return false;
   }
   struct frame_held held = frame_lock_acquire();
+  struct object *pool = pool_of(parent);
+  if (!charge(&held, parent, frames, pool)) {
+    frame_lock_release(&held);
+    kfree(bits);
+    return false;
+  }
   paddr_t base;
-  if (!take_run(&held, parent, frames, &base)) {
+  if (!take_run(&held, pool, frames, &base)) {
+    credit(&held, parent, frames, pool);
     frame_lock_release(&held);
     kfree(bits);
     kprintf("reserve: no contiguous run of %lu frames (free=%lu)\n", frames,
@@ -616,34 +604,67 @@ bool frame_reserve_acquire(struct object *reserve, struct object *parent,
   return true;
 }
 
-u64 *frame_reserve_release(struct object *reserve, struct object *parent) {
+u64 *frame_payer_close(struct object *alloc) {
   struct frame_held held = frame_lock_acquire();
-  u64 *bits = reserve->as.allocator.reserve_bits;
-  if (!bits) {
-    frame_lock_release(&held);
-    return NULL;
-  }
-  paddr_t base = reserve->as.allocator.reserve_base;
-  u64 total = reserve->as.allocator.reserve_frames;
-  bool to_parent = reserve_holds(parent);
-  for (u64 i = 0; i < total; i++) {
-    // A handed-out frame is freed later through its owner slot, which
-    // frame_owner_retarget() has pointed at `parent`.
-    if (reserve_bit(reserve, i)) {
-      continue;
+  u64 *bits = alloc->as.allocator.reserve_bits;
+  if (bits) {
+    // Its idle frames go back where the run came from, and stop being
+    // charged above it. Those still handed out stay charged up there: from
+    // now on each one's free credits through this allocator to its parent.
+    struct object *parent = alloc->as.allocator.minter;
+    struct object *pool = pool_of(parent);
+    paddr_t base = alloc->as.allocator.reserve_base;
+    u64 idle = 0;
+    for (u64 i = 0; i < alloc->as.allocator.reserve_frames; i++) {
+      if (reserve_bit(alloc, i)) {
+        continue;
+      }
+      paddr_t frame = base + i * PAGE_SIZE;
+      if (pool) {
+        reserve_give(pool, frame);
+      } else {
+        frames_mark_free(&held, frame, 1);
+      }
+      idle++;
     }
-    paddr_t frame = base + i * PAGE_SIZE;
-    if (to_parent) {
-      reserve_give(parent, frame);
-    } else {
-      frames_mark_free(&held, frame, 1);
-    }
+    alloc->as.allocator.reserve_base = 0;
+    alloc->as.allocator.reserve_bits = NULL;
+    alloc->as.allocator.reserve_frames = 0;
+    credit(&held, parent, idle, pool);
   }
-  reserve->as.allocator.reserve_base = 0;
-  reserve->as.allocator.reserve_bits = NULL;
-  reserve->as.allocator.reserve_frames = 0;
+  alloc->as.allocator.closed = true;
+  if (0 == alloc->as.allocator.usage) {
+    alloc->as.allocator.dead_next = dead_head;
+    dead_head = alloc;
+  }
   frame_lock_release(&held);
   return bits;
+}
+
+bool frame_payer_lower(struct object *alloc, u64 limit) {
+  struct frame_held held = frame_lock_acquire();
+  if (limit > alloc->as.allocator.limit) {
+    limit = alloc->as.allocator.limit;
+  }
+  if (limit < alloc->as.allocator.usage) {
+    frame_lock_release(&held);
+    return false;
+  }
+  // Atomic for alloc_mint(), which reads it without frame_lock.
+  atomic_store_u64(&alloc->as.allocator.limit, limit);
+  frame_lock_release(&held);
+  return true;
+}
+
+struct object *frame_take_dead(void) {
+  if (!__atomic_load_n(&dead_head, __ATOMIC_RELAXED)) {
+    return NULL;
+  }
+  struct frame_held held = frame_lock_acquire();
+  struct object *list = dead_head;
+  dead_head = NULL;
+  frame_lock_release(&held);
+  return list;
 }
 
 static u64 region_frames(paddr_t first, paddr_t end) {
@@ -803,28 +824,21 @@ static void frame_owner_init(void) {
   if (0 == frames) {
     return;
   }
-  u32 *ids = ksbrk(frames * sizeof(u32), &kernel_allocator);
-  if (!ids) {
-    panic("frame owner table: no room for %lu ids", (unsigned long)frames);
-  }
-  struct frame_owner *slots =
-      ksbrk(frames * sizeof(struct frame_owner), &kernel_allocator);
-  if (!slots) {
-    panic("frame owner table: no room for %lu slots", (unsigned long)frames);
+  struct object **owners = ksbrk(frames * sizeof(*owners), &kernel_allocator);
+  if (!owners) {
+    panic("frame owner table: no room for %lu owners", (unsigned long)frames);
   }
   u32 *sharers = ksbrk(frames * sizeof(u32), &kernel_allocator);
   if (!sharers) {
     panic("frame owner table: no room for %lu sharer counts",
           (unsigned long)frames);
   }
-  frame_owner_id = ids;
-  frame_owners = slots;
+  frame_owner = owners;
   frame_sharers = sharers;
   frame_owner_slots = frames;
-  kprintf("frame owner table: %lu frames, %lu KB ids + %lu KB slots + %lu KB "
-          "sharers\n",
-          (unsigned long)frames, (unsigned long)(frames * sizeof(u32) / 1024),
-          (unsigned long)(frames * sizeof(struct frame_owner) / 1024),
+  kprintf("frame owner table: %lu frames, %lu KB owners + %lu KB sharers\n",
+          (unsigned long)frames,
+          (unsigned long)(frames * sizeof(*owners) / 1024),
           (unsigned long)(frames * sizeof(u32) / 1024));
 }
 

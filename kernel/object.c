@@ -575,9 +575,6 @@ void object_release(struct object *obj) {
     list_listener_free(&obj->as.kpoll.updates);
     alloc_release(obj->as.kpoll.payer);
     break;
-  case OBJECT_TYPE_ALLOCATOR:
-    alloc_object_released(obj);
-    break;
   case OBJECT_TYPE_PCI_FUNCTION:
     pci_function_close(obj);
     break;
@@ -600,6 +597,7 @@ void object_release(struct object *obj) {
   case OBJECT_TYPE_ADJTIME:
   case OBJECT_TYPE_SERIAL:
   case OBJECT_TYPE_PROCESS_GROUP: // every member holds a reference
+  case OBJECT_TYPE_ALLOCATOR:     // alloc_closed(), below
     break;
   default:
     panic("object_release: invalid object type %u", obj->type);
@@ -612,6 +610,11 @@ void object_release(struct object *obj) {
   atomic_fetch_sub_u32(&live_object_count, 1);
   if (channel_end) {
     channel_release(obj);
+    return;
+  }
+  // Freed by alloc_reap() once nothing is charged to it.
+  if (OBJECT_TYPE_ALLOCATOR == obj->type) {
+    alloc_closed(obj);
     return;
   }
   kfree(obj);

@@ -28,7 +28,6 @@ static const u16 class_size[] = {16, 32, 64, 128, 160, 256, 1024};
 #define KHEAP_EMPTY_CACHE 1
 
 // One per carved page, in its extent's table and never in the page itself.
-// `owner` changes when an allocator dies and donates the page.
 struct kslab {
   struct kslab *next;
   struct kheap *owner;
@@ -47,13 +46,16 @@ struct kheap_extent {
   u64 carved_count;
 };
 
-// `empty` is capped at KHEAP_EMPTY_CACHE.
+// `empty` is capped at KHEAP_EMPTY_CACHE. A closed heap's allocator has no
+// reference left, so nothing allocates from it again and it keeps no empty
+// page.
 struct kheap {
   struct kslab *partial[KHEAP_CLASSES];
   struct kslab *full[KHEAP_CLASSES];
   struct kslab *empty[KHEAP_CLASSES];
   u16 empty_count[KHEAP_CLASSES];
   struct object *alloc;
+  bool closed;
 };
 
 // Guards every structure above. Taken before mmu_heap_lock, which
@@ -215,7 +217,9 @@ static bool list_unlink(struct kslab **list, struct kslab *s) {
 }
 
 // kheap_lock held. From the guard-paged tier: kheap_alloc() here would take
-// kheap_lock again.
+// kheap_lock again. Charged to the minter, which outlives it: the heap is
+// freed once nothing is charged to `alloc`, which would never happen while
+// the heap itself was.
 // TODO: carve these from one shared page of heap storage instead.
 static struct kheap *heap_for(struct object *alloc) {
   sa_assert_check(alloc);
@@ -226,7 +230,8 @@ static struct kheap *heap_for(struct object *alloc) {
   if (h) {
     return h;
   }
-  h = mmu_alloc_kernel_with_guardpage(sizeof(struct kheap), alloc);
+  h = mmu_alloc_kernel_with_guardpage(sizeof(struct kheap),
+                                      alloc->as.allocator.minter);
   if (!h) {
     return NULL;
   }
@@ -244,8 +249,7 @@ static void *heap_alloc(struct object *alloc, u64 c) {
     return NULL;
   }
 
-  // Partial first, so a page donated half-empty by a dead allocator is
-  // refilled before a fresh one is carved.
+  // Partial first, so pages fill before a fresh one is carved.
   struct kslab *s = h->partial[c];
   if (!s) {
     s = h->empty[c];
@@ -355,9 +359,7 @@ void kheap_free(void *p) {
   if (0 == s->used) {
     bool was_listed = list_unlink(&h->partial[c], s);
     sa_assert_check(was_listed);
-    if (h->empty_count[c] >= KHEAP_EMPTY_CACHE) {
-      // The credit lands on the frame's current owner, which after a
-      // donation is the parent.
+    if (h->closed || h->empty_count[c] >= KHEAP_EMPTY_CACHE) {
       void *page = slab_forget(e, idx, s);
       lock_release(&kheap_lock);
       mmu_unmap_frames(page, PAGE_SIZE, true);
@@ -369,82 +371,52 @@ void kheap_free(void *p) {
   lock_release(&kheap_lock);
 }
 
-// kheap_lock held. Unlists and gives up one page of `d` holding no objects,
-// or returns NULL if there is none.
-static void *unused_page_take(struct kheap *d) {
+// kheap_lock held. Unlists and gives up one of `h`'s empty pages, or
+// returns NULL if there is none.
+static void *empty_page_take(struct kheap *h) {
   for (u64 c = 0; c < KHEAP_CLASSES; c++) {
-    struct kslab **lists[2] = {&d->empty[c], &d->partial[c]};
-    for (int which = 0; which < 2; which++) {
-      struct kslab *s = *lists[which];
-      while (s && 0 != s->used) {
-        s = s->next;
-      }
-      if (!s) {
-        continue;
-      }
-      bool was_listed = list_unlink(lists[which], s);
-      sa_assert_check(was_listed);
-      if (0 == which) {
-        d->empty_count[c]--;
-      }
-      u64 idx;
-      struct kheap_extent *e = extent_of(s->page, &idx);
-      sa_assert_check(e);
-      return slab_forget(e, idx, s);
+    struct kslab *s = h->empty[c];
+    if (!s) {
+      continue;
     }
+    h->empty[c] = s->next;
+    s->next = NULL;
+    h->empty_count[c]--;
+    u64 idx;
+    struct kheap_extent *e = extent_of(s->page, &idx);
+    sa_assert_check(e);
+    return slab_forget(e, idx, s);
   }
   return NULL;
 }
 
-void kheap_donate(struct object *dying, struct object *parent) {
-  struct kheap *d = dying->as.allocator.kheap;
-  if (!d) {
+void kheap_close(struct object *alloc) {
+  lock_acquire(&kheap_lock);
+  struct kheap *h = alloc->as.allocator.kheap;
+  if (!h) {
+    lock_release(&kheap_lock);
     return;
   }
-  // Freed, not donated: the parent may never allocate from their class.
+  h->closed = true;
+  lock_release(&kheap_lock);
   for (;;) {
     lock_acquire(&kheap_lock);
-    void *page = unused_page_take(d);
+    void *page = empty_page_take(h);
     lock_release(&kheap_lock);
     if (!page) {
-      break;
+      return;
     }
     mmu_unmap_frames(page, PAGE_SIZE, true);
   }
+}
 
-  lock_acquire(&kheap_lock);
-  // frame_owner_retarget() has already moved the dying heap's frames off
-  // `dying`, so a parent without a heap takes this one whole.
-  if (&kernel_allocator != parent && !parent->as.allocator.kheap) {
-    d->alloc = parent;
-    parent->as.allocator.kheap = d;
-    dying->as.allocator.kheap = NULL;
-    lock_release(&kheap_lock);
+void kheap_destroy(struct object *alloc) {
+  struct kheap *h = alloc->as.allocator.kheap;
+  if (!h) {
     return;
   }
-  struct kheap *h = heap_for(parent);
-  sa_assert_check(h);
-  for (u64 c = 0; c < KHEAP_CLASSES; c++) {
-    struct kslab **from[3] = {&d->partial[c], &d->full[c], &d->empty[c]};
-    // One emptied since the loop above joins the parent's partial list.
-    struct kslab **to[3] = {&h->partial[c], &h->full[c], &h->partial[c]};
-    for (int which = 0; which < 3; which++) {
-      struct kslab *s = *from[which];
-      *from[which] = NULL;
-      while (s) {
-        struct kslab *next = s->next;
-        // The walk is for this: kheap_free() reads s->owner to decide
-        // whose lists a page moves between.
-        s->owner = h;
-        list_push(to[which], s);
-        s = next;
-      }
-    }
-    d->empty_count[c] = 0;
-  }
-  dying->as.allocator.kheap = NULL;
-  lock_release(&kheap_lock);
-  mmu_free_kernel_guardpage_allocation(d);
+  alloc->as.allocator.kheap = NULL;
+  mmu_free_kernel_guardpage_allocation(h);
 }
 
 void kheap_stats(u64 *out_pages, u64 *out_extents) {
