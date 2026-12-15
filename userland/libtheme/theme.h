@@ -7,6 +7,7 @@
 
 #define THEME_PATH "/share/theme"
 #define THEME_FONT_MAX 64
+#define THEME_WALLPAPER_MAX 128
 #define THEME_MSG_MAX 8
 #define THEME_MSG_LEN 128
 
@@ -19,6 +20,7 @@ struct theme {
   int32_t font_size;
 
   uint32_t desktop;
+  char wallpaper[THEME_WALLPAPER_MAX];
 
   int32_t window_gap_inner, window_gap_outer;
   int32_t window_border, window_radius;
@@ -65,8 +67,8 @@ struct theme_msgs {
 
 // Fills `out` from the file at `path` laid over the built-in theme. A key the
 // file leaves out takes the value of the key it falls back to, or the
-// built-in one. A missing file or a bad line is reported in `msgs` and
-// otherwise ignored.
-void theme_load(const char *path, struct theme *out, struct theme_msgs *msgs);
+// built-in one. A bad line is reported in `msgs` and otherwise ignored.
+// False, with `out` the built-in theme, when the file could not be opened.
+bool theme_load(const char *path, struct theme *out, struct theme_msgs *msgs);
 
 #endif // THEME_H

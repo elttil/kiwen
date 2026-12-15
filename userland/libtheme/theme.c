@@ -12,7 +12,7 @@
 #define LINE_MAX_LEN 256
 #define LENGTH_MAX 1000
 
-enum kind { KIND_COLOR, KIND_LENGTH, KIND_FONT };
+enum kind { KIND_COLOR, KIND_LENGTH, KIND_TEXT };
 
 struct key {
   const char *name;
@@ -21,7 +21,7 @@ struct key {
   // A key that appears earlier in `keys`, or NULL to use `value`.
   const char *fallback;
   uint32_t value;
-  int32_t min, max; // KIND_LENGTH only
+  int32_t min, max; // KIND_LENGTH; KIND_TEXT's max is its buffer's size
 };
 
 #define COLOR(name, field, fallback, value)                                    \
@@ -33,6 +33,9 @@ struct key {
   {name, KIND_LENGTH, offsetof(struct theme, field), NULL, value, min, max}
 #define LENGTH_FROM(name, field, fallback)                                     \
   {name, KIND_LENGTH, offsetof(struct theme, field), fallback, 0, 1, LENGTH_MAX}
+#define TEXT(name, field)                                                      \
+  {name, KIND_TEXT, offsetof(struct theme, field),     NULL,                   \
+   0,    0,         sizeof(((struct theme *)0)->field)}
 
 static const struct key keys[] = {
     COLOR("color.bg", color_bg, NULL, 0xff101418),
@@ -42,10 +45,11 @@ static const struct key keys[] = {
     COLOR("color.dim", color_dim, NULL, 0xff8a8f96),
     COLOR("color.accent", color_accent, NULL, 0xff61afef),
 
-    {"font", KIND_FONT, offsetof(struct theme, font), NULL, 0, 0, 0},
+    TEXT("font", font),
     LENGTH("font.size", font_size, 14, 1),
 
     COLOR("desktop", desktop, "color.bg", 0),
+    TEXT("wallpaper", wallpaper),
 
     LENGTH("window.gap.inner", window_gap_inner, 0, 0),
     LENGTH("window.gap.outer", window_gap_outer, 0, 0),
@@ -112,6 +116,7 @@ static const struct key keys[] = {
 
 #define NKEYS ((int)(sizeof(keys) / sizeof(*keys)))
 #define DEFAULT_FONT "OpenMono-Regular.ttf"
+#define DEFAULT_WALLPAPER "/share/wallpaper.jpg"
 
 static void msg(struct theme_msgs *msgs, const char *fmt, ...) {
   if (THEME_MSG_MAX == msgs->count) {
@@ -257,10 +262,10 @@ static void parse_line(const char *path, int number, const char *line,
       return;
     }
     break;
-  case KIND_FONT:
-    if (0 == value_length || value_length >= THEME_FONT_MAX) {
-      msg(msgs, "%s:%d: %s wants a name of 1 to %d characters", path, number,
-          keys[i].name, THEME_FONT_MAX - 1);
+  case KIND_TEXT:
+    if (0 == value_length || value_length >= (size_t)keys[i].max) {
+      msg(msgs, "%s:%d: %s wants 1 to %d characters", path, number,
+          keys[i].name, keys[i].max - 1);
       return;
     }
     memcpy(field, value, value_length);
@@ -272,13 +277,12 @@ static void parse_line(const char *path, int number, const char *line,
   set[i] = true;
 }
 
-static void parse_file(const char *path, struct theme *out, bool *set,
+static bool parse_file(const char *path, struct theme *out, bool *set,
                        struct theme_msgs *msgs) {
   FILE *f = fopen(path, "r");
   if (!f) {
-    msg(msgs, "%s: %s (errno %d), using the built-in theme", path,
-        strerror(errno), errno);
-    return;
+    msg(msgs, "%s: %s (errno %d)", path, strerror(errno), errno);
+    return false;
   }
   char line[LINE_MAX_LEN];
   for (int number = 1; fgets(line, sizeof(line), f); number++) {
@@ -295,21 +299,23 @@ static void parse_file(const char *path, struct theme *out, bool *set,
     parse_line(path, number, line, out, set, msgs);
   }
   fclose(f);
+  return true;
 }
 
-void theme_load(const char *path, struct theme *out, struct theme_msgs *msgs) {
+bool theme_load(const char *path, struct theme *out, struct theme_msgs *msgs) {
   bool set[NKEYS];
   memset(set, 0, sizeof(set));
   memset(out, 0, sizeof(*out));
   memset(msgs, 0, sizeof(*msgs));
   strcpy(out->font, DEFAULT_FONT);
-  parse_file(path, out, set, msgs);
+  strcpy(out->wallpaper, DEFAULT_WALLPAPER);
+  bool opened = parse_file(path, out, set, msgs);
   for (int i = 0; i < NKEYS; i++) {
     if (set[i]) {
       continue;
     }
     char *field = (char *)out + keys[i].offset;
-    if (KIND_FONT == keys[i].kind) {
+    if (KIND_TEXT == keys[i].kind) {
       continue;
     }
     if (!keys[i].fallback) {
@@ -326,4 +332,5 @@ void theme_load(const char *path, struct theme *out, struct theme_msgs *msgs) {
     assert(keys[from].kind == keys[i].kind);
     memcpy(field, (char *)out + keys[from].offset, sizeof(uint32_t));
   }
+  return opened;
 }
