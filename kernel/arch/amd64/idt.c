@@ -16,6 +16,7 @@
 #include <string.h>
 #include <syscalls.h>
 #include <typedefs.h>
+#include <ubuf.h>
 
 #define MASTER_PIC_COMMAND_PORT 0x20
 #define MASTER_PIC_DATA_PORT 0x21
@@ -239,6 +240,35 @@ void dump_backtrace(u32 max_frames) {
   }
 }
 
+// copyin() holds the user lock across the copy, so a sibling thread cannot
+// unmap `src` part way.
+static bool user_read(void *dst, const void *src, u64 length) {
+  struct ubuf from;
+  if (ERROR_SUCCESS != ubuf_user((u64)src, length, &from)) {
+    return false;
+  }
+  if (ERROR_SUCCESS != copyin(dst, from, length)) {
+    return false;
+  }
+  return true;
+}
+
+// Memory the faulting code named, such as its instructions. Only after
+// fault_begin().
+static bool fault_read(const struct cpu_status *r, void *dst, const void *src,
+                       u64 length) {
+  if (GDT_KERNEL_CODE_SELECTOR != r->iret_cs) {
+    return user_read(dst, src, length);
+  }
+  // fault_begin() has stopped every other core: nothing unmaps `src` between
+  // the check and the copy.
+  if (!mmu_kernel_pointer_mapped(src, length)) {
+    return false;
+  }
+  memcpy(dst, src, length);
+  return true;
+}
+
 static bool exception_signal(u64 vector, u64 *out) {
   switch (vector) {
   case 1: // #DB, single-step or a debug register
@@ -349,10 +379,10 @@ static void page_fault(struct cpu_status *r) {
   kprintf("rsp: %lx\n", r->iret_rsp);
 
   kprintf("Instructions at IP(%lx):\n", r->iret_rip);
-  u8 *p = (u8 *)r->iret_rip;
-  if (mmu_kernel_pointer_mapped(p, 0x20)) {
-    for (size_t i = 0; i < 0x20; i++) {
-      kprintf("%02x ", p[i]);
+  u8 code[0x20];
+  if (fault_read(r, code, (const void *)r->iret_rip, sizeof(code))) {
+    for (size_t i = 0; i < sizeof(code); i++) {
+      kprintf("%02x ", code[i]);
     }
     kprintf("\n");
   } else {
@@ -392,10 +422,10 @@ static void opcode_fault(struct cpu_status *r) {
     kprintf("Process: " SV_FMT "\n", SV_FMT_ARG(task->process->program_name));
   }
   kprintf("Instructions(10): \n");
-  u8 *ptr = (u8 *)r->iret_rip;
-  if (mmu_kernel_pointer_mapped(ptr, 10)) {
-    for (int i = 0; i < 10; i++) {
-      kprintf("0x%02x ", ptr[i]);
+  u8 code[10];
+  if (fault_read(r, code, (const void *)r->iret_rip, sizeof(code))) {
+    for (size_t i = 0; i < sizeof(code); i++) {
+      kprintf("0x%02x ", code[i]);
     }
   } else {
     kprintf("(not mapped)");
