@@ -81,6 +81,14 @@ enum {
   // attached after the reply channel. The reply carries the buffer's memory
   // for the caller to map, and reply.handle names it as FS_OP_ATTACH's does.
   FS_OP_GET_BUF = 22,
+  // A watch on `path`, resolved as MKDIR's: the directory must exist, the
+  // name need not. After a successful reply the reply channel gets an empty
+  // message per change: the name created, removed or renamed over, or its
+  // file written through a connection that has since closed. The directory
+  // is followed, not the path to it. Messages past a full queue are dropped.
+  // The server closes its end when the directory is removed or a message
+  // cannot be paid for. Optional (ERROR_OPERATION_NOT_SUPPORTED).
+  FS_OP_WATCH = 23,
 };
 
 // One GETDENT record: a struct dirent cut after its name's NUL, padded so the
@@ -109,7 +117,7 @@ struct fs_request {
               // FS_OFFSET_CURSOR. SEEK: a signed distance. GETDENT: a
               // cookie. TRUNCATE: the length.
   union {
-    char path[FS_PATH_MAX]; // OPEN, MKDIR, UNLINK, RMDIR, RENAME
+    char path[FS_PATH_MAX]; // OPEN, MKDIR, UNLINK, RMDIR, RENAME, WATCH
     u8 data[FS_DATA_MAX];   // WRITE, RENAME, CTL
     u64 buffer_offset;      // READ_BUF, WRITE_BUF
   };

@@ -759,7 +759,14 @@ bool fs_server_complete(struct fs_server_request *r, err_t status) {
   bool delivered =
       reply_send(r->reply_od, reply, FS_REPLY_HEADER_SIZE + data_len, attached);
   cursor_end(r, delivered, reply->status, reply->length);
-  sa_close(r->reply_od);
+  // A WATCH answered with success leaves its channel to the server.
+  bool reply_kept = false;
+  if (FS_OP_WATCH == r->op) {
+    reply_kept = ERROR_SUCCESS == status;
+  }
+  if (!reply_kept) {
+    sa_close(r->reply_od);
+  }
   sa_close(r->offered);
   sa_close(r->handoff);
   if (r->transfer) {
@@ -1189,6 +1196,24 @@ static void handle_unlink(struct fs_server_request *r, struct fs_request *req,
   op_returned(r, g_ops->unlink(r));
 }
 
+static void handle_watch(struct fs_server_request *r, struct fs_request *req,
+                         size_t body_len) {
+  if (!request_path(r, req, body_len)) {
+    fs_server_complete(r, ERROR_NO_FILE);
+    return;
+  }
+  if (!fs_conn_readable(r->conn)) {
+    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    return;
+  }
+  if (!g_ops->watch) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  r->listener = r->reply_od;
+  op_returned(r, g_ops->watch(r));
+}
+
 static void handle_rmdir(struct fs_server_request *r, struct fs_request *req,
                          size_t body_len) {
   bool dotdot;
@@ -1393,6 +1418,9 @@ static void handle(struct fs_server_request *r, struct fs_request *req,
   case FS_OP_RENAME:
     handle_rename(r, req, body_len);
     return;
+  case FS_OP_WATCH:
+    handle_watch(r, req, body_len);
+    return;
   case FS_OP_TRUNCATE:
     handle_truncate(r, req);
     return;
@@ -1469,6 +1497,7 @@ static bool try_handle_one(struct fs_server_entry *conn, u64 timeout) {
   *r = (struct fs_server_request){
       .connection = conn_od,
       .offered = -1,
+      .listener = -1,
       .handoff = -1,
       .server = -1,
       .op = req->op,

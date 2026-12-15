@@ -1613,12 +1613,16 @@ static err_t truncate_to(u32 inode_num, u64 length) {
 struct open_conn {
   int od;
   u32 inode_num;
+  u64 id; // never reused, unlike od
+  // Written or truncated through; watches hear of it at the close.
+  bool modified;
 };
 static struct open_conn *open_conns;
 static size_t num_open_conns;
 static size_t open_conns_cap;
+static u64 next_open_conn_id = 1;
 
-static bool remember_open_conn(int od, u32 inode_num) {
+static bool remember_open_conn(int od, u32 inode_num, bool modified) {
   if (num_open_conns == open_conns_cap) {
     size_t new_cap =
         open_conns_cap ? open_conns_cap * 2 : OPEN_CONNS_INITIAL_CAP;
@@ -1631,8 +1635,19 @@ static bool remember_open_conn(int od, u32 inode_num) {
   }
   open_conns[num_open_conns].od = od;
   open_conns[num_open_conns].inode_num = inode_num;
+  open_conns[num_open_conns].id = next_open_conn_id++;
+  open_conns[num_open_conns].modified = modified;
   num_open_conns++;
   return true;
+}
+
+static struct open_conn *open_conn_find(int od) {
+  for (size_t i = 0; i < num_open_conns; i++) {
+    if (open_conns[i].od == od) {
+      return &open_conns[i];
+    }
+  }
+  return NULL;
 }
 
 static bool find_open_conn(int od, u32 *inode_num) {
@@ -1645,16 +1660,18 @@ static bool find_open_conn(int od, u32 *inode_num) {
   return false;
 }
 
-static void forget_open_conn(int od) {
+static bool take_open_conn(int od, struct open_conn *out) {
   for (size_t i = 0; i < num_open_conns; i++) {
     if (open_conns[i].od != od) {
       continue;
     }
+    *out = open_conns[i];
     // Nothing indexes open_conns by position.
     open_conns[i] = open_conns[num_open_conns - 1];
     num_open_conns--;
-    return;
+    return true;
   }
+  return false;
 }
 
 static bool inode_is_open(u32 inode_num) {
@@ -1664,6 +1681,150 @@ static bool inode_is_open(u32 inode_num) {
     }
   }
   return false;
+}
+
+// --- Watches, from FS_OP_WATCH. ---
+
+struct watch {
+  int od;
+  u32 dir;
+  char name[FS_PATH_MAX];
+  size_t name_length;
+  u32 inode_num; // 0 while the name links to nothing
+};
+#define WATCHES_INITIAL_CAP 8
+static struct watch *watches;
+static size_t num_watches;
+static size_t watches_cap;
+
+static bool watch_add(int od, u32 dir, struct sv name, u32 inode_num) {
+  if (num_watches == watches_cap) {
+    size_t new_cap = watches_cap ? watches_cap * 2 : WATCHES_INITIAL_CAP;
+    struct watch *grown = realloc(watches, new_cap * sizeof(*grown));
+    if (!grown) {
+      return false;
+    }
+    watches = grown;
+    watches_cap = new_cap;
+  }
+  if (sv_length(name) >= FS_PATH_MAX) {
+    LOG("watch name of %lu bytes\n", (unsigned long)sv_length(name));
+    abort();
+  }
+  struct watch *w = &watches[num_watches];
+  w->od = od;
+  w->dir = dir;
+  memcpy(w->name, sv_buffer(name), sv_length(name));
+  w->name_length = sv_length(name);
+  w->inode_num = inode_num;
+  num_watches++;
+  return true;
+}
+
+static void watch_forget(int od) {
+  for (size_t i = 0; i < num_watches; i++) {
+    if (watches[i].od != od) {
+      continue;
+    }
+    // Nothing indexes watches by position.
+    watches[i] = watches[num_watches - 1];
+    num_watches--;
+    return;
+  }
+}
+
+static void watch_end(int od) {
+  fs_server_unwatch_od(od);
+  watch_forget(od);
+  sa_close(od);
+}
+
+// fs_server_watch_od() reports a channel whose reader closed as readable.
+static void watch_closed(int od) {
+  watch_forget(od);
+  sa_close(od);
+}
+
+// False: the watch must end, or its client misses this change.
+static bool watch_fire(const struct watch *w) {
+  static const u8 empty;
+  err_t e;
+  // Timeout 0: a client that does not read must not stall the filesystem.
+  if (ERROR_SUCCESS == (e = sa_ipc_send(w->od, &empty, 0, NULL, 0, NULL, 0))) {
+    return true;
+  }
+  // A full queue already holds messages the client has not read.
+  if (ERROR_WRITE_WOULD_BLOCK == e) {
+    return true;
+  }
+  // watch_closed() forgets it.
+  if (ERROR_IPC_CHANNEL_CLOSED == e) {
+    return true;
+  }
+  return false;
+}
+
+// Entry `name` in directory `dir` now links to `inode_num`, 0 for nothing.
+static void watch_name_changed(u32 dir, struct sv name, u32 inode_num) {
+  for (size_t i = 0; i < num_watches;) {
+    struct watch *w = &watches[i];
+    if (w->dir != dir) {
+      i++;
+      continue;
+    }
+    if (!sv_eq(sv_init(w->name, w->name_length), name)) {
+      i++;
+      continue;
+    }
+    w->inode_num = inode_num;
+    if (!watch_fire(w)) {
+      // The last watch moved into slot i.
+      watch_end(w->od);
+      continue;
+    }
+    i++;
+  }
+}
+
+// Only once the connection that changed the bytes is gone.
+static void watch_inode_changed(u32 inode_num) {
+  for (size_t i = 0; i < num_watches;) {
+    struct watch *w = &watches[i];
+    if (w->inode_num != inode_num) {
+      i++;
+      continue;
+    }
+    if (!watch_fire(w)) {
+      // The last watch moved into slot i.
+      watch_end(w->od);
+      continue;
+    }
+    i++;
+  }
+}
+
+// `dir` lost its last name and its inode may be reused.
+static void watch_dir_removed(u32 dir) {
+  for (size_t i = 0; i < num_watches;) {
+    if (watches[i].dir != dir) {
+      i++;
+      continue;
+    }
+    // The last watch moved into slot i.
+    watch_end(watches[i].od);
+  }
+}
+
+// Watches wait for the connection's close, so none reads a file half-written.
+static void inode_modified_by(u64 conn_id, u32 inode_num) {
+  for (size_t i = 0; i < num_open_conns; i++) {
+    if (open_conns[i].id != conn_id) {
+      continue;
+    }
+    open_conns[i].modified = true;
+    return;
+  }
+  watch_inode_changed(inode_num);
 }
 
 struct pending;
@@ -1736,6 +1897,7 @@ enum pending_kind {
   PENDING_RMDIR,
   PENDING_RENAME,
   PENDING_TRUNCATE,
+  PENDING_WATCH,
   // Freeing an inode after its last connection closed. No client waits.
   PENDING_RELEASE,
 };
@@ -1758,6 +1920,7 @@ struct pending {
   bool names;
   // The directory a path resolves from.
   u32 start;
+  u64 conn_id; // PENDING_WRITE, PENDING_TRUNCATE
 
   // PENDING_READ, PENDING_WRITE: the bytes moved so far. PENDING_GETDENT:
   // the bytes of records put so far.
@@ -2073,7 +2236,21 @@ static void pending_finish(struct pending *p, err_t status) {
   if (pending_is_io(p)) {
     r->length = p->done;
   }
-  fs_server_complete(r, status);
+  if (PENDING_WATCH != p->kind) {
+    fs_server_complete(r, status);
+    pending_free(p);
+    return;
+  }
+  // r is freed by the answer.
+  int od = r->listener;
+  if (fs_server_complete(r, status)) {
+    pending_free(p);
+    return;
+  }
+  // The client never got the reply, so it does not know the watch exists.
+  if (ERROR_SUCCESS == status) {
+    watch_end(od);
+  }
   pending_free(p);
 }
 
@@ -2307,16 +2484,20 @@ static err_t write_step(struct pending *p) {
     }
     // A failure ends a write short, and fails one that wrote nothing.
     if (ERROR_SUCCESS != e && p->done > 0) {
+      inode_modified_by(p->conn_id, p->inode_num);
       return ERROR_SUCCESS;
     }
     TRY(e);
   }
+  if (p->done > 0) {
+    inode_modified_by(p->conn_id, p->inode_num);
+  }
   return ERROR_SUCCESS;
 }
 
-static err_t open_done(struct pending *p, u32 inode_num) {
+static err_t open_done(struct pending *p, u32 inode_num, bool modified) {
   struct fs_server_request *r = p->request;
-  if (!remember_open_conn(r->offered, inode_num)) {
+  if (!remember_open_conn(r->offered, inode_num, modified)) {
     LOG("open refused: out of memory growing open_conns\n");
     return ERROR_NO_MEMORY;
   }
@@ -2338,10 +2519,16 @@ static err_t open_truncate(struct pending *p) {
   }
   TRY(inode_try(p->target, &inode));
   // O_TRUNC is the server's to honour: it releases blocks.
-  if (EXT2_INODE_MODE_REG == (inode.types_permissions & EXT2_TYPE_MASK)) {
-    TRY(truncate_to(p->target, 0));
+  if (EXT2_INODE_MODE_REG != (inode.types_permissions & EXT2_TYPE_MASK)) {
+    return open_done(p, p->target, false);
   }
-  return open_done(p, p->target);
+  TRY(truncate_to(p->target, 0));
+  err_t e;
+  if (ERROR_SUCCESS != (e = open_done(p, p->target, true))) {
+    // Truncated, with no connection to report it at close.
+    watch_inode_changed(p->target);
+  }
+  return e;
 }
 
 static err_t open_create(struct pending *p, u32 dir_num, struct sv name) {
@@ -2373,7 +2560,8 @@ static err_t open_create(struct pending *p, u32 dir_num, struct sv name) {
   inode.last_modification_time = now;
   inode_put(inode_num, &inode);
   dir_insert(dir_num, room, name, inode_num, TYPE_INDICATOR_REGULAR);
-  return open_done(p, inode_num);
+  watch_name_changed(dir_num, name, inode_num);
+  return open_done(p, inode_num, false);
 }
 
 // A path whose last name would be in a file: through a file named on the
@@ -2401,7 +2589,7 @@ static err_t open_step(struct pending *p) {
     if (r->flags & O_TRUNC) {
       return ERROR_IS_A_DIRECTORY;
     }
-    return open_done(p, p->start);
+    return open_done(p, p->start, false);
   }
   TRY(parent_try(p, p->start, r->path, &dir_num, &name));
   err_t e = lookup_name_try(p, dir_num, name, &entry);
@@ -2431,7 +2619,7 @@ static err_t open_step(struct pending *p) {
     p->truncating = true;
     return open_truncate(p);
   }
-  return open_done(p, found);
+  return open_done(p, found, false);
 }
 
 // A cookie is a record's offset, stable because records never move; one can
@@ -2564,6 +2752,7 @@ static err_t mkdir_step(struct pending *p) {
   block_dirty(block, CACHE_KIND_DATA);
   inode_put(inode_num, &inode);
   dir_insert(dir_num, room, name, inode_num, TYPE_INDICATOR_DIRECTORY);
+  watch_name_changed(dir_num, name, inode_num);
   // The parent gains a link for "..", which e2fsck's pass 4 checks.
   inode_add_links(dir_num, 1);
   return ERROR_SUCCESS;
@@ -2611,6 +2800,7 @@ static err_t unlink_step(struct pending *p) {
   TRY(inode_try(target, &inode));
 
   dir_remove(entry->block, entry->offset);
+  watch_name_changed(dir_num, name, 0);
   if (inode.num_hard_links > 0) {
     inode.num_hard_links--;
   }
@@ -2656,6 +2846,8 @@ static err_t rmdir_step(struct pending *p) {
   TRY(inode_try(target, &target_inode));
 
   dir_remove(entry->block, entry->offset);
+  watch_name_changed(dir_num, name, 0);
+  watch_dir_removed(target);
   // "." and the parent's entry; the parent loses the removed "..".
   inode_add_links(target, -2);
   inode_add_links(dir_num, -1);
@@ -2764,6 +2956,8 @@ static err_t rename_step(struct pending *p) {
     dir_insert(to_dir, room, to_name, source, type);
   }
   dir_remove(source_entry->block, source_entry->offset);
+  watch_name_changed(to_dir, to_name, source);
+  watch_name_changed(from_dir, from_name, 0);
   if (moving_across) {
     dir_set_inode(dotdot->block, dotdot->offset, to_dir,
                   TYPE_INDICATOR_DIRECTORY);
@@ -2776,6 +2970,7 @@ static err_t rename_step(struct pending *p) {
   if (target_is_directory) {
     inode_add_links(target, -2);
     inode_add_links(to_dir, -1);
+    watch_dir_removed(target);
   } else {
     inode_add_links(target, -1);
   }
@@ -2801,6 +2996,39 @@ static err_t truncate_step(struct pending *p) {
   }
   inode.last_modification_time = (u32)(uptime_ms() / 1000);
   inode_put(p->inode_num, &inode);
+  inode_modified_by(p->conn_id, p->inode_num);
+  return ERROR_SUCCESS;
+}
+
+static err_t watch_step(struct pending *p) {
+  struct fs_server_request *r = p->request;
+  u32 dir_num;
+  struct sv name;
+  inode_t dir;
+  const struct lookup *entry;
+  TRY(parent_try(p, p->start, r->path, &dir_num, &name));
+  TRY(inode_try(dir_num, &dir));
+  // A removed directory still open on a connection: its inode is reused later.
+  TRY(dir_accepts_entries(&dir));
+  TRY(lookup_name_try(p, dir_num, name, &entry));
+  u32 inode_num = 0;
+  if (entry->found) {
+    inode_num = entry->inode;
+    // "f/" names a directory, and f is not one.
+    if (TYPE_INDICATOR_DIRECTORY != entry->type) {
+      if (ends_in_slash(r->path)) {
+        return ERROR_NOT_A_DIRECTORY;
+      }
+    }
+  }
+  if (!watch_add(r->listener, dir_num, name, inode_num)) {
+    LOG("watch refused: out of memory growing watches\n");
+    return ERROR_NO_MEMORY;
+  }
+  if (!fs_server_watch_od(r->listener, watch_closed)) {
+    watch_forget(r->listener);
+    return ERROR_NO_MEMORY;
+  }
   return ERROR_SUCCESS;
 }
 
@@ -2828,6 +3056,8 @@ static err_t pending_step(struct pending *p) {
     return rename_step(p);
   case PENDING_TRUNCATE:
     return truncate_step(p);
+  case PENDING_WATCH:
+    return watch_step(p);
   case PENDING_RELEASE:
     return release_try(p->inode_num, p);
   }
@@ -2837,11 +3067,12 @@ static err_t pending_step(struct pending *p) {
 
 // --- fs_server_ops: each queues its request and answers it from a step. ---
 
-static err_t pending_queue(int kind, struct fs_server_request *r, u32 inode_num,
-                           bool writer, bool names, u32 start) {
+static struct pending *pending_new(int kind, struct fs_server_request *r,
+                                   u32 inode_num, bool writer, bool names,
+                                   u32 start) {
   struct pending *p = calloc(1, sizeof(*p));
   if (!p) {
-    return ERROR_NO_MEMORY;
+    return NULL;
   }
   p->kind = kind;
   p->request = r;
@@ -2854,9 +3085,22 @@ static err_t pending_queue(int kind, struct fs_server_request *r, u32 inode_num,
     LOG("DIAG client request create kind=%d reply_od=%d\n", kind, r->reply_od);
   }
 #endif
+  return p;
+}
+
+static err_t pending_submit(struct pending *p) {
   pending_append(&queued, p);
   pump();
   return ERROR_COMPLETES_LATER;
+}
+
+static err_t pending_queue(int kind, struct fs_server_request *r, u32 inode_num,
+                           bool writer, bool names, u32 start) {
+  struct pending *p = pending_new(kind, r, inode_num, writer, names, start);
+  if (!p) {
+    return ERROR_NO_MEMORY;
+  }
+  return pending_submit(p);
 }
 
 // The directory a path resolves from: the connection's inode, or the root
@@ -2887,11 +3131,17 @@ static err_t ext2fsd_read(struct fs_server_request *r) {
 }
 
 static err_t ext2fsd_write(struct fs_server_request *r) {
-  u32 inode_num;
-  if (!find_open_conn(r->connection, &inode_num)) {
+  struct open_conn *c = open_conn_find(r->connection);
+  if (!c) {
     return ERROR_INVALID_ARGUMENT;
   }
-  return pending_queue(PENDING_WRITE, r, inode_num, true, false, 0);
+  struct pending *p =
+      pending_new(PENDING_WRITE, r, c->inode_num, true, false, 0);
+  if (!p) {
+    return ERROR_NO_MEMORY;
+  }
+  p->conn_id = c->id;
+  return pending_submit(p);
 }
 
 static err_t ext2fsd_getdent(struct fs_server_request *r) {
@@ -2935,26 +3185,39 @@ static err_t ext2fsd_rename(struct fs_server_request *r) {
 }
 
 static err_t ext2fsd_truncate(struct fs_server_request *r) {
-  u32 inode_num;
-  if (!find_open_conn(r->connection, &inode_num)) {
+  struct open_conn *c = open_conn_find(r->connection);
+  if (!c) {
     return ERROR_INVALID_OD;
   }
-  return pending_queue(PENDING_TRUNCATE, r, inode_num, true, true, 0);
+  struct pending *p =
+      pending_new(PENDING_TRUNCATE, r, c->inode_num, true, true, 0);
+  if (!p) {
+    return ERROR_NO_MEMORY;
+  }
+  p->conn_id = c->id;
+  return pending_submit(p);
+}
+
+static err_t ext2fsd_watch(struct fs_server_request *r) {
+  return pending_queue(PENDING_WATCH, r, 0, false, false,
+                       path_start(r->connection));
 }
 
 // An inode with no links lives until its last connection closes. Nothing
 // can name it, so freeing it holds only the inode.
 static void ext2fsd_on_conn_closed(int od) {
-  u32 inode_num;
-  bool had = find_open_conn(od, &inode_num);
-  forget_open_conn(od);
+  struct open_conn c;
+  bool had = take_open_conn(od, &c);
   sa_close(od);
   if (!had) {
     return;
   }
+  if (c.modified) {
+    watch_inode_changed(c.inode_num);
+  }
   if (ERROR_NO_MEMORY ==
-      pending_queue(PENDING_RELEASE, NULL, inode_num, true, false, 0)) {
-    LOG("no memory to release inode %u\n", inode_num);
+      pending_queue(PENDING_RELEASE, NULL, c.inode_num, true, false, 0)) {
+    LOG("no memory to release inode %u\n", c.inode_num);
   }
 }
 
@@ -2971,6 +3234,7 @@ static const struct fs_server_ops ext2fsd_ops = {
     .rmdir = ext2fsd_rmdir,
     .rename = ext2fsd_rename,
     .truncate = ext2fsd_truncate,
+    .watch = ext2fsd_watch,
 };
 
 // Short: anything still dirty in the cache is lost on a reset.

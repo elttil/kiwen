@@ -123,6 +123,7 @@ static size_t fs_request_wire_size(const struct fs_request *req) {
   case FS_OP_MKDIR:
   case FS_OP_UNLINK:
   case FS_OP_RMDIR:
+  case FS_OP_WATCH:
     return FS_REQUEST_HEADER_SIZE + strnlen(req->path, FS_PATH_MAX - 1) + 1;
   case FS_OP_RENAME:
     return FS_REQUEST_HEADER_SIZE + FS_PATH_MAX +
@@ -431,6 +432,36 @@ err_t fs_attach_once(int connection, int shm, size_t length, u64 *out_buffer) {
   int reply_od;
   TRY(fs_attach_async(connection, shm, length, &reply_od));
   return fs_attach_result(reply_od, out_buffer);
+}
+
+err_t fs_watch(const char *path, int *out_od) {
+  char absolute[PATH_MAX];
+  int conn_fd;
+  const char *remainder;
+  if (0 != path_resolve_for_fs(path, absolute, sizeof(absolute), &conn_fd,
+                               &remainder)) {
+    return ENAMETOOLONG == errno ? ERROR_INVALID_ARGUMENT : ERROR_NO_FILE;
+  }
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
+  g_req.op = FS_OP_WATCH;
+  strlcpy(g_req.path, remainder, sizeof(g_req.path));
+  int reply_od;
+  // The reply channel, made on our allocator, is the watch's from here on.
+  TRY(send_request_status_ex(conn_fd, &g_req, &reply_od, -1));
+  err_t e;
+  if (ERROR_SUCCESS !=
+      (e = recv_reply_with_timeout(reply_od, &g_reply, NULL))) {
+    goto err_fs_watch;
+  }
+  if (ERROR_SUCCESS != g_reply.status) {
+    e = g_reply.status;
+    goto err_fs_watch;
+  }
+  *out_od = reply_od;
+  return ERROR_SUCCESS;
+err_fs_watch:
+  sa_close(reply_od);
+  return e;
 }
 
 err_t fs_get_buf_once(int connection, int allocator, size_t length,

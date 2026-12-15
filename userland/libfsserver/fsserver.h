@@ -32,7 +32,7 @@ struct fs_server_receive;
 struct fs_server_request {
   int connection;
 
-  // OPEN, MKDIR, UNLINK, RMDIR, RENAME: "." and ".." collapsed and, on a
+  // OPEN, MKDIR, UNLINK, RMDIR, RENAME, WATCH: "." and ".." collapsed and, on a
   // scoped connection, composed under the scope.
   char path[FS_PATH_MAX];
   // RENAME: where `path` goes, resolved as `path` is.
@@ -70,6 +70,9 @@ struct fs_server_request {
   // libfsserver closes it once the request is answered, sent or not; an op
   // that keeps using the od hands over a dup of it.
   int handoff;
+  // WATCH: the reply channel. Answered ERROR_SUCCESS it stays open and is
+  // the server's, which ends the watch if fs_server_complete() returns false.
+  int listener;
   // OPEN: our end of a new connection, served from then on, -1 for none.
   // Unless the op registered it itself, it is served flat (no scope) with
   // the open's flags.
@@ -147,6 +150,9 @@ struct fs_server_ops {
 
   // Never reached on a connection without write access.
   err_t (*truncate)(struct fs_server_request *r);
+
+  // Never reached on a connection without read access.
+  err_t (*watch)(struct fs_server_request *r);
 };
 
 // For FS_OP_READ, FS_OP_GETDENT or FS_OP_CTL: the op's output pointer (`buf`,
