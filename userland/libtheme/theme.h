@@ -22,16 +22,31 @@ struct theme {
 
   int32_t window_gap_inner, window_gap_outer;
   int32_t window_border, window_radius;
+  // How far a window's shadow reaches past its edge, and how dark it is
+  // right at the edge, in percent.
+  int32_t window_shadow, window_shadow_opacity;
+  // How much darker an unfocused window is drawn, in percent.
+  int32_t window_dim;
   uint32_t window_border_focus, window_border_normal;
 
   int32_t bar_margin, bar_radius;
+  int32_t bar_font_size;
+  // The thickness of the outline round each part of the bar.
+  int32_t bar_border;
+  // 1 to show the clock's seconds, and 1 to show empty workspaces.
+  int32_t bar_clock_seconds, bar_workspaces_empty;
   int32_t bar_padding_x, bar_padding_y;
   int32_t bar_spacing, bar_pill_radius;
   uint32_t bar_bg, bar_fg;
   uint32_t bar_current_bg, bar_current_fg;
   uint32_t bar_occupied_bg, bar_occupied_fg;
+  // An empty workspace's digit, and the clock's time of day.
+  uint32_t bar_empty_fg, bar_time_fg;
+  uint32_t bar_border_color;
 
   int32_t terminal_padding;
+  // Pixels between one line of text and the next.
+  int32_t terminal_line_gap;
   uint32_t terminal_bg, terminal_fg, terminal_cursor;
   uint32_t terminal_colors[16];
 

@@ -21,13 +21,18 @@ struct key {
   // A key that appears earlier in `keys`, or NULL to use `value`.
   const char *fallback;
   uint32_t value;
-  int32_t min; // KIND_LENGTH only
+  int32_t min, max; // KIND_LENGTH only
 };
 
 #define COLOR(name, field, fallback, value)                                    \
-  {name, KIND_COLOR, offsetof(struct theme, field), fallback, value, 0}
+  {name, KIND_COLOR, offsetof(struct theme, field), fallback, value, 0, 0}
 #define LENGTH(name, field, value, min)                                        \
-  {name, KIND_LENGTH, offsetof(struct theme, field), NULL, value, min}
+  {name, KIND_LENGTH, offsetof(struct theme, field), NULL, value,              \
+   min,  LENGTH_MAX}
+#define LENGTH_RANGE(name, field, value, min, max)                             \
+  {name, KIND_LENGTH, offsetof(struct theme, field), NULL, value, min, max}
+#define LENGTH_FROM(name, field, fallback)                                     \
+  {name, KIND_LENGTH, offsetof(struct theme, field), fallback, 0, 1, LENGTH_MAX}
 
 static const struct key keys[] = {
     COLOR("color.bg", color_bg, NULL, 0xff101418),
@@ -37,7 +42,7 @@ static const struct key keys[] = {
     COLOR("color.dim", color_dim, NULL, 0xff8a8f96),
     COLOR("color.accent", color_accent, NULL, 0xff61afef),
 
-    {"font", KIND_FONT, offsetof(struct theme, font), NULL, 0, 0},
+    {"font", KIND_FONT, offsetof(struct theme, font), NULL, 0, 0, 0},
     LENGTH("font.size", font_size, 14, 1),
 
     COLOR("desktop", desktop, "color.bg", 0),
@@ -46,11 +51,18 @@ static const struct key keys[] = {
     LENGTH("window.gap.outer", window_gap_outer, 0, 0),
     LENGTH("window.border", window_border, 1, 0),
     LENGTH("window.radius", window_radius, 0, 0),
+    LENGTH("window.shadow", window_shadow, 0, 0),
+    LENGTH_RANGE("window.shadow.opacity", window_shadow_opacity, 40, 0, 100),
+    LENGTH_RANGE("window.dim", window_dim, 0, 0, 100),
     COLOR("window.border.focus", window_border_focus, "color.accent", 0),
     COLOR("window.border.normal", window_border_normal, "color.overlay", 0),
 
     LENGTH("bar.margin", bar_margin, 0, 0),
     LENGTH("bar.radius", bar_radius, 0, 0),
+    LENGTH_FROM("bar.font.size", bar_font_size, "font.size"),
+    LENGTH("bar.border", bar_border, 1, 0),
+    LENGTH_RANGE("bar.clock.seconds", bar_clock_seconds, 1, 0, 1),
+    LENGTH_RANGE("bar.workspaces.empty", bar_workspaces_empty, 1, 0, 1),
     LENGTH("bar.padding.x", bar_padding_x, 6, 0),
     LENGTH("bar.padding.y", bar_padding_y, 3, 0),
     LENGTH("bar.spacing", bar_spacing, 0, 0),
@@ -61,8 +73,12 @@ static const struct key keys[] = {
     COLOR("bar.current.fg", bar_current_fg, "color.bg", 0),
     COLOR("bar.occupied.bg", bar_occupied_bg, "color.overlay", 0),
     COLOR("bar.occupied.fg", bar_occupied_fg, "color.fg", 0),
+    COLOR("bar.empty.fg", bar_empty_fg, "bar.fg", 0),
+    COLOR("bar.time.fg", bar_time_fg, "color.fg", 0),
+    COLOR("bar.border.color", bar_border_color, "window.border.normal", 0),
 
     LENGTH("terminal.padding", terminal_padding, 0, 0),
+    LENGTH("terminal.line.gap", terminal_line_gap, 0, 0),
     COLOR("terminal.bg", terminal_bg, "color.bg", 0),
     COLOR("terminal.fg", terminal_fg, "color.fg", 0),
     COLOR("terminal.cursor", terminal_cursor, "color.accent", 0),
@@ -87,7 +103,7 @@ static const struct key keys[] = {
     COLOR("ui.text", ui_text, "color.fg", 0),
     COLOR("ui.text.dim", ui_text_dim, "color.dim", 0),
     COLOR("ui.control", ui_control, "color.overlay", 0),
-    COLOR("ui.control.hot", ui_control_hot, NULL, 0xff4a4f56),
+    COLOR("ui.control.hot", ui_control_hot, "color.overlay", 0),
     COLOR("ui.control.active", ui_control_active, "color.bg", 0),
     COLOR("ui.bevel.light", ui_bevel_light, "color.overlay", 0),
     COLOR("ui.bevel.dark", ui_bevel_dark, "color.bg", 0),
@@ -157,7 +173,7 @@ static bool parse_color(const char *s, size_t length, uint32_t *out) {
   return true;
 }
 
-static bool parse_length(const char *s, size_t length, int32_t min,
+static bool parse_length(const char *s, size_t length, int32_t min, int32_t max,
                          int32_t *out) {
   if (0 == length) {
     return false;
@@ -168,7 +184,7 @@ static bool parse_length(const char *s, size_t length, int32_t min,
       return false;
     }
     v = v * 10 + (s[i] - '0');
-    if (v > LENGTH_MAX) {
+    if (v > max) {
       return false;
     }
   }
@@ -233,9 +249,10 @@ static void parse_line(const char *path, int number, const char *line,
     }
     break;
   case KIND_LENGTH:
-    if (!parse_length(value, value_length, keys[i].min, (int32_t *)field)) {
+    if (!parse_length(value, value_length, keys[i].min, keys[i].max,
+                      (int32_t *)field)) {
       msg(msgs, "%s:%d: %s wants a whole number from %d to %d, not '%.*s'",
-          path, number, keys[i].name, keys[i].min, LENGTH_MAX,
+          path, number, keys[i].name, keys[i].min, keys[i].max,
           (int)value_length, value);
       return;
     }
