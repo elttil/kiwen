@@ -221,10 +221,14 @@ static void ext2fsd_on_writeback_done(int od) {
     u32 block_num = writebacks[i].block_num;
     writebacks[i].in_use = false;
     writeback_collect(od, block_num);
-    break;
+    // A sync may have been waiting for it.
+    pump();
+    return;
   }
-  // A sync may have been waiting for it.
-  pump();
+  // Watched only while a slot holds it: writeback_drain() unwatches before
+  // it frees one.
+  LOG("write-back reply od %d is in no slot\n", od);
+  abort();
 }
 
 // Waits for every outstanding write to be acknowledged, releasing its
@@ -526,12 +530,16 @@ static void ext2fsd_on_block_fetch_ready(int od) {
     if (!fetches[i].in_use) {
       continue;
     }
-    if (fetches[i].reply_od == od) {
-      fetch_collect(i);
-      break;
+    if (fetches[i].reply_od != od) {
+      continue;
     }
+    fetch_collect(i);
+    pump();
+    return;
   }
-  pump();
+  // Watched only while a slot holds it.
+  LOG("fetch reply od %d is in no slot\n", od);
+  abort();
 }
 
 static bool fetch_slot_free(void) {
