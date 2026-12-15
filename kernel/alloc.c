@@ -27,7 +27,12 @@ static bool spend_take(volatile u64 *spent, u64 limit, u64 amount) {
     if (amount > alloc_remaining(limit, was)) {
       return false;
     }
-    if (atomic_compare_exchange_u64(spent, &was, was + amount)) {
+    // An unlimited allocator's spend is counted too, and must not wrap.
+    u64 now;
+    if (__builtin_add_overflow(was, amount, &now)) {
+      return false;
+    }
+    if (atomic_compare_exchange_u64(spent, &was, now)) {
       return true;
     }
   }
