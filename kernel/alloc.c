@@ -89,8 +89,9 @@ static void alloc_tree_link(struct object *parent, struct object *child) {
   lock_release(&alloc_tree_lock);
 }
 
-// Moves obj's children up to its parent, limits and spend unchanged, and
-// returns the parent. Caller holds alloc_tree_lock.
+// Moves obj's children up to its parent, limits unchanged, and returns the
+// parent. Their charges are in obj's spend, which the caller moves. Caller
+// holds alloc_tree_lock.
 static struct object *alloc_tree_unlink(struct object *obj) {
   // Only kernel_allocator has no minter, and it is never released.
   struct object *parent = obj->as.allocator.minter;
@@ -214,6 +215,16 @@ WARN_UNUSED err_t task_alloc_mint(int parent_od, u64 tier, u64 virtual_limit,
   return task_od_publish(parent, child, out_od);
 }
 
+// Hands `to` a dying allocator's `spent`, less the `charge` `to` paid for it
+// at mint.
+static void spend_move(volatile u64 *to, u64 spent, u64 charge) {
+  if (spent >= charge) {
+    atomic_fetch_add_u64(to, spent - charge);
+  } else {
+    spend_give(to, charge - spent);
+  }
+}
+
 // In place rather than a narrower child, so the allocator keeps its kheap.
 WARN_UNUSED err_t task_alloc_reduce(int od, u64 virtual_limit,
                                     u64 resident_limit) {
@@ -293,32 +304,35 @@ void alloc_object_released(struct object *obj) {
 
   // `minter` is uncounted, so `parent` can already be at zero with its own
   // release waiting on this lock. The heap goes to the nearest ancestor
-  // that is not, and the frames with it.
+  // that is not.
   struct object *heir = parent;
   while (!object_try_pin(heir)) {
     heir = heir->as.allocator.minter;
     sa_assert_check(heir);
   }
 
-  // Before the remainder is read, so a frame freed from here on credits
-  // `heir` rather than a count already taken. Before the reserve release,
-  // or a free in between frees a frame still reserved.
-  frame_owner_retarget(obj, heir);
+  // `parent` takes over obj's spend, which is the children handed to it above
+  // and the frames handed to it below, less what it paid at mint: a finite
+  // `obj` gives back its unspent part, an unlimited one cost nothing and
+  // passes all of its spend up. Before the retarget, so a frame freed from
+  // then on credits a count that already holds it.
+  u64 resident_before = atomic_load_u64(&obj->as.allocator.resident_spent);
+  spend_move(&parent->as.allocator.resident_spent, resident_before,
+             alloc_mint_charge(obj->as.allocator.resident_limit));
+  spend_move(&parent->as.allocator.virtual_spent,
+             atomic_load_u64(&obj->as.allocator.virtual_spent),
+             alloc_mint_charge(obj->as.allocator.virtual_limit));
 
-  // Only the unspent part returns: the spent part is still standing as the
-  // children and frames handed on above.
-  u64 resident_left = 0;
-  u64 virtual_left = 0;
-  if (ALLOC_NO_LIMIT != obj->as.allocator.resident_limit) {
-    resident_left = alloc_remaining(obj->as.allocator.resident_limit,
-                                    obj->as.allocator.resident_spent);
-  }
-  if (ALLOC_NO_LIMIT != obj->as.allocator.virtual_limit) {
-    virtual_left = alloc_remaining(obj->as.allocator.virtual_limit,
-                                   obj->as.allocator.virtual_spent);
-  }
-  alloc_credit_resident(parent, resident_left);
-  alloc_credit_virtual(parent, virtual_left);
+  // To `parent`, with the spend: a dying `parent` hands them on in its own
+  // release, which waits on this lock. Before the reserve release, or a free
+  // in between frees a frame still reserved.
+  frame_owner_retarget(obj, parent);
+  // A frame freed before the retarget credited `obj`, so `parent` was handed
+  // a spend for it that nothing will give back.
+  u64 resident_after = atomic_load_u64(&obj->as.allocator.resident_spent);
+  spend_give(&parent->as.allocator.resident_spent,
+             resident_before - resident_after);
+
   u64 *reserve_bits = frame_reserve_release(obj, parent);
   lock_release(&alloc_tree_lock);
 

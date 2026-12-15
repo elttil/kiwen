@@ -23,7 +23,7 @@ void kheap_free(void *p);
 size_t kheap_object_size(void *p);
 
 // Moves a dying allocator's pages onto `parent`'s heap lists, in place.
-// frame_owner_retarget() must already have made the frames `parent`'s charge.
+// frame_owner_retarget() must already have moved the frames off `dying`.
 void kheap_donate(struct object *dying, struct object *parent);
 
 // Carved pages and reserved extents, for the memory census.

@@ -413,8 +413,8 @@ void kheap_donate(struct object *dying, struct object *parent) {
   }
 
   lock_acquire(&kheap_lock);
-  // frame_owner_retarget() has already moved the dying heap's frames to the
-  // parent, so a parent without a heap takes this one whole.
+  // frame_owner_retarget() has already moved the dying heap's frames off
+  // `dying`, so a parent without a heap takes this one whole.
   if (&kernel_allocator != parent && !parent->as.allocator.kheap) {
     d->alloc = parent;
     parent->as.allocator.kheap = d;
