@@ -329,10 +329,21 @@ int execute_ast(struct AST *ast) {
   return rc < 0 ? 0 : rc;
 }
 
+// The exit status of the last line run, shown by the prompt.
+static int last_status;
+
 static void print_prompt(void) {
   char buffer[256];
+  // The directory in yellow, then a dim '>'. After a failed line the '>' is
+  // red and its exit status comes before it. A theme's palette decides what
+  // those colours are.
   // No trailing newline, so line buffering would withhold it.
-  printf("%s : ", getcwd(buffer, 256));
+  if (0 == last_status) {
+    printf("\033[33m%s\033[0m \033[90m>\033[0m ", getcwd(buffer, 256));
+  } else {
+    printf("\033[33m%s\033[0m \033[31m%d >\033[0m ", getcwd(buffer, 256),
+           last_status);
+  }
   fflush(stdout);
 }
 
@@ -493,7 +504,7 @@ int sh_main(int argc, char **argv) {
       struct TOKEN *h = NULL;
       struct AST *ast_h = NULL;
       if (lex(SB_TO_SV(line), &h) && generate_ast(h, &ast_h)) {
-        execute_ast(ast_h);
+        last_status = execute_ast(ast_h);
       }
 #ifdef USE_ARENA
       arena_free(&ARENA_MALLOC_REPLACE_CTX);
