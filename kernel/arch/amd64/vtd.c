@@ -957,6 +957,10 @@ WARN_UNUSED err_t iommu_map(struct iommu_domain *d, paddr_t physical, u64 size,
     start = after;
   }
   if (!map_range(d, start, physical, size, alloc)) {
+    // The entries map_range() cleared were present for a while, and the
+    // unit may have cached them; the caller frees the frames next.
+    flush_write_buffer(u);
+    invalidate_domain(d);
     lock_release(&iommu_lock);
     return ERROR_NO_MEMORY;
   }
