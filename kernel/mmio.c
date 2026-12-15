@@ -26,7 +26,8 @@ WARN_UNUSED err_t mmio_object_create(paddr_t physical, u64 size, u32 cache,
 
 WARN_UNUSED err_t mmio_mmap(struct object *obj, void *addr, size_t length,
                             int prot, int flags, size_t offset,
-                            size_t *out_mapped, void **out) {
+                            size_t *out_mapped, void **out,
+                            struct object *payer) {
   (void)flags;
 
   size_t limit = obj->as.mmio.size;
@@ -41,7 +42,8 @@ WARN_UNUSED err_t mmio_mmap(struct object *obj, void *addr, size_t length,
   TRY(mmu_setup_user_random_region(addr, length, false, 0, NULL, &r));
   r = mmu_map_frames_to_region(physical, length, r,
                                mmu_prot_flags(prot) | MMU_FLAG_USER |
-                                   MMU_FLAG_PCD | MMU_FLAG_SHARED);
+                                   MMU_FLAG_PCD | MMU_FLAG_SHARED,
+                               payer);
   if (!r) {
     return ERROR_NO_MEMORY;
   }

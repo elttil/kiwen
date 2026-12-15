@@ -291,8 +291,8 @@ WARN_UNUSED static err_t allocate(struct memory_mapping *map, void *addr,
   // What the object mapped, not what was asked: task_munmap() unmaps
   // map->length, so a shorter one leaves PTEs behind.
   size_t mapped = length;
-  err_t e =
-      object_mmap(obj, addr, length, prot, flags, (size_t)offset, &mapped, &r);
+  err_t e = object_mmap(obj, addr, length, prot, flags, (size_t)offset, &mapped,
+                        &r, alloc);
   if (flags & MAP_ANONYMOUS) {
     // The mapping's own reference is the only one left.
     object_release(obj);

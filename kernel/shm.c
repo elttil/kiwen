@@ -82,7 +82,8 @@ static WARN_UNUSED err_t populate(struct object *obj, u64 first, u64 count) {
 
 WARN_UNUSED err_t shm_mmap(struct object *obj, void *addr, size_t length,
                            int prot, int flags, size_t offset,
-                           size_t *out_mapped, void **out) {
+                           size_t *out_mapped, void **out,
+                           struct object *payer) {
   if (!(flags & MAP_SHARED)) {
     return ERROR_MMAP_INVALID_FLAGS;
   }
@@ -111,9 +112,9 @@ WARN_UNUSED err_t shm_mmap(struct object *obj, void *addr, size_t length,
     lock_release(&obj->as.shm.lock);
     return e;
   }
-  if (!mmu_map_frame_array_to_region(&obj->as.shm.frames[first], count, r,
-                                     mmu_prot_flags(prot) | MMU_FLAG_USER |
-                                         MMU_FLAG_SHARED)) {
+  if (!mmu_map_frame_array_to_region(
+          &obj->as.shm.frames[first], count, r,
+          mmu_prot_flags(prot) | MMU_FLAG_USER | MMU_FLAG_SHARED, payer)) {
     lock_release(&obj->as.shm.lock);
     return ERROR_NO_MEMORY;
   }

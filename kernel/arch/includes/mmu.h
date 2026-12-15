@@ -114,14 +114,17 @@ void mmu_init(paddr_t multiboot_header);
 WARN_UNUSED bool mmu_kernel_virtual_to_physical(void *address, paddr_t *out);
 void *mmu_map_frames(paddr_t src, size_t length, u64 flags);
 // One page per entry of `frames`, which need not be contiguous. NULL when a
-// page table could not be allocated; the frames stay the caller's.
+// page table could not be allocated; the frames stay the caller's. A user
+// range's page tables are charged to `payer`.
 void *mmu_map_frame_array_to_region(const paddr_t *frames, u64 count,
-                                    void *virtual, u64 flags);
+                                    void *virtual, u64 flags,
+                                    struct object *payer);
 void mmu_zero_frames(const paddr_t *frames, u64 count);
 void mmu_update_stack(void (*function)(void));
 // The BSP's boot stack top, which becomes pid 0's kernel stack.
 vaddr_t mmu_bsp_boot_stack_top(void);
-// An address space with the kernel half and an empty user half.
+// An address space with the kernel half and an empty user half. Its top
+// table is charged to `alloc`.
 struct mmu_directory *mmu_directory_create(struct object *alloc);
 // Between these the active directory's user half holds still, and `child`
 // receives it a range at a time.
@@ -133,7 +136,8 @@ enum mmu_fork_mode {
   // An object's frames, the same ones in both.
   MMU_FORK_ALIAS,
 };
-// False when a table or a frame could not be had.
+// False when a table or a frame could not be had. Both are charged to
+// `alloc`.
 WARN_UNUSED bool mmu_fork_range(const struct mmu_user_held *parent,
                                 struct mmu_directory *child, void *start,
                                 u64 length, enum mmu_fork_mode mode,
@@ -198,8 +202,9 @@ WARN_UNUSED err_t mmu_setup_user_random_region(void *address, size_t length,
 WARN_UNUSED err_t mmu_setup_user_fixed_region(void *address, size_t length,
                                               bool allocate, u64 flags,
                                               struct object *alloc);
+// A user range's page tables are charged to `payer`.
 void *mmu_map_frames_to_region(paddr_t src, size_t length, void *virtual,
-                               u64 flags);
+                               u64 flags, struct object *payer);
 // Backs an unbacked user page, or gives a shared one its own frame. For a
 // ring-3 fault, or a range ring 0 is about to write: never for a ring-0
 // fault.

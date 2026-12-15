@@ -23,5 +23,5 @@ WARN_UNUSED err_t framebuffer_capability_get_info(struct object *obj,
 WARN_UNUSED err_t framebuffer_mmap(struct object *obj, void *addr,
                                    size_t length, int prot, int flags,
                                    size_t offset, size_t *out_mapped,
-                                   void **out);
+                                   void **out, struct object *payer);
 #endif // DRIVERS_FRAMEBUFFER_H

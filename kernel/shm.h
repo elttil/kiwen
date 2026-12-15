@@ -11,7 +11,8 @@ WARN_UNUSED err_t shm_object_create(u64 length, struct object *alloc,
 // call's error and never a fault in whoever touches the mapping.
 WARN_UNUSED err_t shm_mmap(struct object *obj, void *addr, size_t length,
                            int prot, int flags, size_t offset,
-                           size_t *out_mapped, void **out);
+                           size_t *out_mapped, void **out,
+                           struct object *payer);
 void shm_close(struct object *obj);
 
 #endif // SHM_H

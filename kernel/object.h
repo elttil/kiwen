@@ -241,6 +241,7 @@ WARN_UNUSED err_t object_ipc_recv(struct object *obj, struct ubuf buffer,
                                   u32 capacity, u32 *out_count, u64 *timeout);
 WARN_UNUSED err_t object_mmap(struct object *obj, void *addr, size_t length,
                               int prot, int flags, size_t offset,
-                              size_t *out_mapped, void **out);
+                              size_t *out_mapped, void **out,
+                              struct object *payer);
 
 #endif // OBJECT_H

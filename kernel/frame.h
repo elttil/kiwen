@@ -40,7 +40,8 @@ void frame_pin(paddr_t frame);
 WARN_UNUSED bool frame_share(paddr_t frame);
 bool frame_is_shared(paddr_t frame);
 // Charges `alloc` for a frame some other allocator paid for, and credits
-// that one. False if `alloc` cannot afford it, or a reserve is involved.
+// that one. False if `alloc` cannot afford it, or the frame is out of a
+// reserve's run.
 WARN_UNUSED bool frame_owner_move(paddr_t frame, struct object *alloc);
 
 // Hands every frame charged to a dying allocator to `heir`.

@@ -423,7 +423,8 @@ bool frame_is_shared(paddr_t frame) {
   return 0 != __atomic_load_n(&frame_sharers[index], __ATOMIC_ACQUIRE);
 }
 
-// A reserve's frame goes back to its run when freed, so it never moves.
+// A reserve's frame goes back to its run when freed, so it never moves out.
+// One moved in is freed to frame_bitmap[], as reserve_owns() says.
 bool frame_owner_move(paddr_t frame, struct object *alloc) {
   u64 index = frame_index(frame);
   if (index >= frame_owner_slots) {
@@ -435,11 +436,6 @@ bool frame_owner_move(paddr_t frame, struct object *alloc) {
   if (was == alloc) {
     frame_lock_release(&held);
     return true;
-  }
-
-  if (reserve_holds(alloc)) {
-    frame_lock_release(&held);
-    return false;
   }
 
   if (was) {

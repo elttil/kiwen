@@ -72,7 +72,7 @@ void framebuffer_drawfont(u32 px, u32 py, const u8 c) {
 WARN_UNUSED err_t framebuffer_mmap(struct object *obj, void *addr,
                                    size_t length, int prot, int flags,
                                    size_t offset, size_t *out_mapped,
-                                   void **out) {
+                                   void **out, struct object *payer) {
   (void)flags;
   struct display_info *info = obj->as.framebuffer;
   if (0 != offset || length > info->framebuffer_size) {
@@ -84,9 +84,9 @@ WARN_UNUSED err_t framebuffer_mmap(struct object *obj, void *addr,
 
   void *r;
   TRY(mmu_setup_user_random_region(addr, length, false, 0, NULL, &r));
-  r = mmu_map_frames_to_region(to_allocate, allocation_size, r,
-                               mmu_prot_flags(prot) | MMU_FLAG_USER |
-                                   MMU_FLAG_SHARED);
+  r = mmu_map_frames_to_region(
+      to_allocate, allocation_size, r,
+      mmu_prot_flags(prot) | MMU_FLAG_USER | MMU_FLAG_SHARED, payer);
   if (!r) {
     return ERROR_NO_MEMORY;
   }

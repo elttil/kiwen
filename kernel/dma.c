@@ -27,7 +27,8 @@ void dma_close(struct object *obj) {
 // in, and what task_mmap() must record.
 WARN_UNUSED err_t dma_mmap(struct object *obj, void *addr, size_t length,
                            int prot, int flags, size_t offset,
-                           size_t *out_mapped, void **out) {
+                           size_t *out_mapped, void **out,
+                           struct object *payer) {
   (void)length;
   (void)flags;
   (void)offset;
@@ -35,9 +36,9 @@ WARN_UNUSED err_t dma_mmap(struct object *obj, void *addr, size_t length,
   void *r;
   TRY(mmu_setup_user_random_region(addr, obj->as.dma.size, false, 0,
                                    obj->as.dma.allocator, &r));
-  r = mmu_map_frames_to_region(obj->as.dma.physical, obj->as.dma.size, r,
-                               mmu_prot_flags(prot) | MMU_FLAG_USER |
-                                   MMU_FLAG_SHARED);
+  r = mmu_map_frames_to_region(
+      obj->as.dma.physical, obj->as.dma.size, r,
+      mmu_prot_flags(prot) | MMU_FLAG_USER | MMU_FLAG_SHARED, payer);
   if (!r) {
     return ERROR_NO_MEMORY;
   }

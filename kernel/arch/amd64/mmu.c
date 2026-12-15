@@ -85,7 +85,7 @@ static inline bool pte_claimed(u64 entry);
 static bool map_page(const struct mmu_heap_held *heap, void *address,
                      u64 entry);
 static bool user_map_page(const struct mmu_user_held *writer, void *address,
-                          u64 entry);
+                          u64 entry, struct object *payer);
 // `pt` stays in place from pt_ensure() until pt_release_hold() clears it.
 struct pt_held {
   struct PT *pt;
@@ -757,10 +757,11 @@ static u64 map_frames_entry(u64 i, const paddr_t *frames, paddr_t run,
 
 static bool map_user_frames(const struct mmu_user_held *writer, void *virtual,
                             u64 count, const paddr_t *frames, paddr_t run,
-                            u64 flags) {
+                            u64 flags, struct object *payer) {
   for (u64 i = 0; i < count; i++) {
     void *page = (void *)((vaddr_t)virtual + i * PAGE_SIZE);
-    if (!user_map_page(writer, page, map_frames_entry(i, frames, run, flags))) {
+    if (!user_map_page(writer, page, map_frames_entry(i, frames, run, flags),
+                       payer)) {
       mmu_unmap_frames(virtual, i * PAGE_SIZE, false);
       return false;
     }
@@ -783,12 +784,14 @@ static bool map_kernel_frames(const struct mmu_heap_held *heap, void *virtual,
 
 // Maps `count` pages at `virtual`: frames[i], or the run from `run` when
 // `frames` is NULL. False when a page table could not be allocated. The
-// frames belong to the caller, so the unwind unmaps without freeing.
+// frames belong to the caller, so the unwind unmaps without freeing. A user
+// page's tables are charged to `payer`; the kernel half's are the kernel's.
 static bool map_frames(void *virtual, u64 count, const paddr_t *frames,
-                       paddr_t run, u64 flags) {
+                       paddr_t run, u64 flags, struct object *payer) {
   struct mmu_user_held writer;
   if (user_write_lock_range(virtual, count * PAGE_SIZE, &writer)) {
-    bool ok = map_user_frames(&writer, virtual, count, frames, run, flags);
+    bool ok =
+        map_user_frames(&writer, virtual, count, frames, run, flags, payer);
     user_write_unlock(&writer);
     return ok;
   }
@@ -800,9 +803,9 @@ static bool map_frames(void *virtual, u64 count, const paddr_t *frames,
 
 // `src` need not be page-aligned; `length` counts from the start of its page.
 void *mmu_map_frames_to_region(paddr_t src, size_t length, void *virtual,
-                               u64 flags) {
+                               u64 flags, struct object *payer) {
   u64 count = align_up_int(length, PAGE_SIZE) / PAGE_SIZE;
-  if (!map_frames(virtual, count, NULL, src, flags)) {
+  if (!map_frames(virtual, count, NULL, src, flags, payer)) {
     return NULL;
   }
   return (void *)((vaddr_t)virtual + (src & 0xFFF));
@@ -811,12 +814,24 @@ void *mmu_map_frames_to_region(paddr_t src, size_t length, void *virtual,
 void *mmu_map_frames(paddr_t src, size_t length, u64 flags) {
   struct mmu_heap_held heap = mmu_heap_lock_acquire();
   void *virtual = mmu_find_free_virtual_region(&heap, length);
-  void *r = mmu_map_frames_to_region(src, length, virtual, flags);
+  void *r =
+      mmu_map_frames_to_region(src, length, virtual, flags, &kernel_allocator);
   mmu_heap_lock_release(&heap);
   return r;
 }
 
 static void pt_meta_release(void *table, size_t size);
+static void user_table_free(void *table, size_t size);
+
+// `heap` is NULL for the user half, whose tables were charged.
+static void table_free(const struct mmu_heap_held *heap, void *table,
+                       size_t size) {
+  if (heap) {
+    pt_meta_release(table, size);
+    return;
+  }
+  user_table_free(table, size);
+}
 
 // `heap` is NULL for the user half, which no hold, guard window or temp slot
 // lies in.
@@ -879,7 +894,7 @@ static void free_empty_tables(const struct mmu_heap_held *heap,
   // reach `pt` once its memory can be handed out again.
   pdt->physical[pdt_index] = 0;
   pdt->pt[pdt_index] = NULL;
-  pt_meta_release(pt, sizeof(*pt));
+  table_free(heap, pt, sizeof(*pt));
 
   // A held address has no PT of its own to keep these while pt_ensure() is
   // still allocating it.
@@ -889,7 +904,7 @@ static void free_empty_tables(const struct mmu_heap_held *heap,
   }
   pdpt->physical[pdpt_index] = 0;
   pdpt->pdt[pdpt_index] = NULL;
-  pt_meta_release(pdt, sizeof(*pdt));
+  table_free(heap, pdt, sizeof(*pdt));
 
   if (!table_is_empty(pdpt->physical) ||
       (heap && pt_held_within((vaddr_t)address, MMU_PDPT_RANGE))) {
@@ -903,7 +918,7 @@ static void free_empty_tables(const struct mmu_heap_held *heap,
   }
   directory->pml4t->physical[pml4t_index] = 0;
   directory->pml4t->pdpt[pml4t_index] = NULL;
-  pt_meta_release(pdpt, sizeof(*pdpt));
+  table_free(heap, pdpt, sizeof(*pdpt));
 }
 
 static void maybe_free_empty_tables(const struct mmu_heap_held *heap,
@@ -1057,7 +1072,7 @@ u64 mmu_unmap_frames_batched(void *src, u64 length, bool free_frames,
 // For a directory whose user half is empty: a process unmaps everything it
 // has as it exits, and the tables go as they empty.
 void mmu_free_directory(struct mmu_directory *dir) {
-  pt_meta_release(dir->pml4t, sizeof(*dir->pml4t));
+  user_table_free(dir->pml4t, sizeof(*dir->pml4t));
   kfree(dir);
 }
 
@@ -1401,8 +1416,9 @@ void mmu_dma_free(paddr_t physical, size_t size) {
 }
 
 void *mmu_map_frame_array_to_region(const paddr_t *frames, u64 count,
-                                    void *virtual, u64 flags) {
-  return map_frames(virtual, count, frames, 0, flags) ? virtual : NULL;
+                                    void *virtual, u64 flags,
+                                    struct object *payer) {
+  return map_frames(virtual, count, frames, 0, flags, payer) ? virtual : NULL;
 }
 
 void mmu_zero_frames(const paddr_t *frames, u64 count) {
@@ -1742,6 +1758,24 @@ static void pt_meta_release(void *table, size_t size) {
   mmu_heap_lock_release(&heap);
 }
 
+// Gives a user-half table back to the pool, and its frames back to
+// kernel_allocator, which the pool holds them as, from whoever table_new()
+// charged.
+static void user_table_free(void *table, size_t size) {
+  size_t pages = align_up_int(size, PAGE_SIZE) / PAGE_SIZE;
+  for (size_t i = 0; i < pages; i++) {
+    struct mmu_heap_held heap = mmu_heap_lock_acquire();
+    paddr_t frame;
+    bool mapped = virtual_to_physical(
+        &heap, (void *)((vaddr_t)table + i * PAGE_SIZE), &frame);
+    mmu_heap_lock_release(&heap);
+    sa_assert_check(mapped);
+    bool moved = frame_owner_move(frame, &kernel_allocator);
+    sa_assert_check(moved);
+  }
+  pt_meta_release(table, size);
+}
+
 // Pops the oldest released slot, with the frames it was released with, or
 // NULL if every core has not flushed since.
 static void *pt_meta_reuse(const struct mmu_heap_held *heap, size_t pages) {
@@ -1773,9 +1807,9 @@ static bool pt_meta_grow(const struct mmu_heap_held *heap) {
     bool mapped = false;
     if (frame_alloc(&frame, 1, &kernel_allocator)) {
       mapped =
-          NULL != mmu_map_frames_to_region(frame, PAGE_SIZE,
-                                           (void *)((vaddr_t)new_virtual + off),
-                                           MMU_FLAG_RW | MMU_FLAG_PRESENT);
+          NULL != mmu_map_frames_to_region(
+                      frame, PAGE_SIZE, (void *)((vaddr_t)new_virtual + off),
+                      MMU_FLAG_RW | MMU_FLAG_PRESENT, &kernel_allocator);
       if (!mapped) {
         frame_free(frame);
       }
@@ -1873,10 +1907,49 @@ static void *safe_allocation(size_t length, paddr_t *physical) {
   return r;
 }
 
-// The table holding `address`'s entry in `dir`, made if absent. NULL, with
-// nothing made, when one could not be allocated. `address` is held, or under
-// its directory's write side, or in a directory no other core reaches.
-static struct PT *pt_build(struct mmu_directory *dir, vaddr_t address) {
+// A zeroed table from the pool, its frames charged to `payer`. NULL when the
+// pool is out or `payer` cannot afford them.
+static void *table_new(size_t size, paddr_t *physical, struct object *payer) {
+  sa_assert_check(payer);
+  void *table = safe_allocation(size, physical);
+  if (!table) {
+    return NULL;
+  }
+  if (&kernel_allocator == payer) {
+    return table;
+  }
+  size_t pages = align_up_int(size, PAGE_SIZE) / PAGE_SIZE;
+  for (size_t i = 0; i < pages; i++) {
+    struct mmu_heap_held heap = mmu_heap_lock_acquire();
+    paddr_t frame;
+    bool mapped = virtual_to_physical(
+        &heap, (void *)((vaddr_t)table + i * PAGE_SIZE), &frame);
+    mmu_heap_lock_release(&heap);
+    sa_assert_check(mapped);
+    if (!frame_owner_move(frame, payer)) {
+      // Hands back what moved before this one.
+      user_table_free(table, size);
+      return NULL;
+    }
+  }
+  return table;
+}
+
+// Undoes table_new().
+static void table_unmake(void *table, size_t size, struct object *payer) {
+  if (&kernel_allocator == payer) {
+    pt_meta_release(table, size);
+    return;
+  }
+  user_table_free(table, size);
+}
+
+// The table holding `address`'s entry in `dir`, made if absent and charged to
+// `payer`. NULL, with nothing made, when one could not be allocated.
+// `address` is held, or under its directory's write side, or in a directory
+// no other core reaches.
+static struct PT *pt_build(struct mmu_directory *dir, vaddr_t address,
+                           struct object *payer) {
   u64 pml4t_index = (address >> 39) & 0x1FF;
   u64 pdpt_index = (address >> 30) & 0x1FF;
   u64 pdt_index = (address >> 21) & 0x1FF;
@@ -1892,7 +1965,7 @@ static struct PT *pt_build(struct mmu_directory *dir, vaddr_t address) {
   struct PDPT *made_pdpt = NULL;
   if (!(pml4t->physical[pml4t_index] & MMU_FLAG_PRESENT)) {
     paddr_t physical;
-    made_pdpt = safe_allocation(sizeof(struct PDPT), &physical);
+    made_pdpt = table_new(sizeof(struct PDPT), &physical, payer);
     if (!made_pdpt) {
       return NULL;
     }
@@ -1904,7 +1977,7 @@ static struct PT *pt_build(struct mmu_directory *dir, vaddr_t address) {
   struct PDT *made_pdt = NULL;
   if (!(pdpt->physical[pdpt_index] & MMU_FLAG_PRESENT)) {
     paddr_t physical;
-    made_pdt = safe_allocation(sizeof(struct PDT), &physical);
+    made_pdt = table_new(sizeof(struct PDT), &physical, payer);
     if (made_pdt) {
       pdpt->physical[pdpt_index] = physical | flags;
       pdpt->pdt[pdpt_index] = made_pdt;
@@ -1916,7 +1989,7 @@ static struct PT *pt_build(struct mmu_directory *dir, vaddr_t address) {
                         : NULL;
   if (pdt && !(pdt->physical[pdt_index] & MMU_FLAG_PRESENT)) {
     paddr_t physical;
-    struct PT *made = safe_allocation(sizeof(struct PT), &physical);
+    struct PT *made = table_new(sizeof(struct PT), &physical, payer);
     if (made) {
       pdt->physical[pdt_index] = physical | flags;
       pdt->pt[pdt_index] = made;
@@ -1931,12 +2004,12 @@ static struct PT *pt_build(struct mmu_directory *dir, vaddr_t address) {
   if (made_pdt && table_is_empty(made_pdt->physical)) {
     pdpt->physical[pdpt_index] = 0;
     pdpt->pdt[pdpt_index] = NULL;
-    pt_meta_release(made_pdt, sizeof(*made_pdt));
+    table_unmake(made_pdt, sizeof(*made_pdt), payer);
   }
   if (made_pdpt && table_is_empty(made_pdpt->physical)) {
     pml4t->physical[pml4t_index] = 0;
     pml4t->pdpt[pml4t_index] = NULL;
-    pt_meta_release(made_pdpt, sizeof(*made_pdpt));
+    table_unmake(made_pdpt, sizeof(*made_pdpt), payer);
   }
   return NULL;
 }
@@ -1951,7 +2024,7 @@ static bool pt_ensure(const struct mmu_heap_held *heap,
   sa_assert_check(!mmu_is_user_range((void *)address, 1));
   sa_assert_check(pt_hold_count < PT_HOLDS);
   pt_holds[pt_hold_count++] = address;
-  struct PT *pt = pt_build(dir, address);
+  struct PT *pt = pt_build(dir, address, &kernel_allocator);
   if (!pt) {
     pt_hold_count--;
   }
@@ -2243,9 +2316,9 @@ static bool map_page(const struct mmu_heap_held *heap, void *address,
 // pt_build() without a hold: nothing frees a user-half table but its
 // directory's write side.
 static bool user_map_page(const struct mmu_user_held *writer, void *address,
-                          u64 entry) {
+                          u64 entry, struct object *payer) {
   sa_assert_check(writer->dir && writer->write);
-  struct PT *pt = pt_build(writer->dir, (vaddr_t)address);
+  struct PT *pt = pt_build(writer->dir, (vaddr_t)address, payer);
   if (!pt) {
     return false;
   }
@@ -2267,7 +2340,7 @@ static bool allocate_user_region(const struct mmu_user_held *writer,
       u64 entry = fake_allocation_frame | (flags & MMU_FLAG_USER) |
                   MMU_FLAG_FAKE_ALLOCATION | MMU_FLAG_PRESENT;
       void *page = (void *)((vaddr_t)address + i);
-      if (!user_map_page(writer, page, entry)) {
+      if (!user_map_page(writer, page, entry, alloc)) {
         mmu_unmap_frames(address, i, true);
         return false;
       }
@@ -2284,7 +2357,7 @@ static bool allocate_user_region(const struct mmu_user_held *writer,
       return false;
     }
     void *page = (void *)((vaddr_t)address + i);
-    if (!user_map_page(writer, page, frame | flags | MMU_FLAG_PRESENT)) {
+    if (!user_map_page(writer, page, frame | flags | MMU_FLAG_PRESENT, alloc)) {
       // Charged but in no PTE, so mmu_unmap_frames() cannot find it.
       frame_free(frame);
       mmu_unmap_frames(address, i, true);
@@ -2351,7 +2424,7 @@ struct mmu_directory *mmu_directory_create(struct object *alloc) {
     return NULL;
   }
   paddr_t physical;
-  struct PML4T *pml4t = safe_allocation(sizeof(struct PML4T), &physical);
+  struct PML4T *pml4t = table_new(sizeof(struct PML4T), &physical, alloc);
   if (!pml4t) {
     kfree(dir);
     return NULL;
@@ -2437,7 +2510,7 @@ bool mmu_fork_range(const struct mmu_user_held *parent,
         continue;
       }
       if (!to) {
-        to = pt_build(child, p);
+        to = pt_build(child, p, alloc);
         if (!to) {
           return false;
         }
@@ -2478,13 +2551,13 @@ void mmu_fork_abort(struct mmu_directory *child) {
             frame_free(frame);
           }
         }
-        pt_meta_release(pt, sizeof(*pt));
+        user_table_free(pt, sizeof(*pt));
       }
-      pt_meta_release(pdt, sizeof(*pdt));
+      user_table_free(pdt, sizeof(*pdt));
     }
     child->pml4t->physical[i] = 0;
     child->pml4t->pdpt[i] = NULL;
-    pt_meta_release(pdpt, sizeof(*pdpt));
+    user_table_free(pdpt, sizeof(*pdpt));
   }
   mmu_free_directory(child);
 }

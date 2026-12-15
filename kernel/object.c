@@ -415,24 +415,29 @@ WARN_UNUSED err_t object_ipc_recv(struct object *obj, struct ubuf buffer,
 // A successful mmap takes a reference on `obj`, released by the munmap.
 // `out_mapped` is how much really went in, which is not always `length`: a
 // DMA object is an all-or-nothing region whose size the caller may not
-// know. task_mmap() records that, not the request.
+// know. task_mmap() records that, not the request. The page tables the
+// mapping needs are charged to `payer`.
 WARN_UNUSED err_t object_mmap(struct object *obj, void *addr, size_t length,
                               int prot, int flags, size_t offset,
-                              size_t *out_mapped, void **out) {
+                              size_t *out_mapped, void **out,
+                              struct object *payer) {
   err_t err;
   switch (obj->type) {
   case OBJECT_TYPE_DMA:
-    err = dma_mmap(obj, addr, length, prot, flags, offset, out_mapped, out);
+    err = dma_mmap(obj, addr, length, prot, flags, offset, out_mapped, out,
+                   payer);
     break;
   case OBJECT_TYPE_MMIO:
-    err = mmio_mmap(obj, addr, length, prot, flags, offset, out_mapped, out);
+    err = mmio_mmap(obj, addr, length, prot, flags, offset, out_mapped, out,
+                    payer);
     break;
   case OBJECT_TYPE_FRAMEBUFFER:
     err = framebuffer_mmap(obj, addr, length, prot, flags, offset, out_mapped,
-                           out);
+                           out, payer);
     break;
   case OBJECT_TYPE_SHM:
-    err = shm_mmap(obj, addr, length, prot, flags, offset, out_mapped, out);
+    err = shm_mmap(obj, addr, length, prot, flags, offset, out_mapped, out,
+                   payer);
     break;
   case OBJECT_TYPE_NONE:
   case OBJECT_TYPE_CHANNEL_READER:

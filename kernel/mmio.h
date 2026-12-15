@@ -15,6 +15,7 @@ WARN_UNUSED err_t mmio_object_create(paddr_t physical, u64 size, u32 cache,
 // Called from object_mmap().
 WARN_UNUSED err_t mmio_mmap(struct object *obj, void *addr, size_t length,
                             int prot, int flags, size_t offset,
-                            size_t *out_mapped, void **out);
+                            size_t *out_mapped, void **out,
+                            struct object *payer);
 
 #endif // MMIO_H
