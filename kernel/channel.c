@@ -266,9 +266,10 @@ static bool would_cycle(struct channel *c, struct object *const *objects,
     lock_release(&x->lock);
     if (x == c || 0 != held) {
       struct process *p = get_current_task()->process;
+      char name_buffer[PROCESS_NAME_MAX];
+      struct sv name = process_name_copy(p, name_buffer);
       klog(LOG_NOTE, "%.*s (pid %llu): ipc_send refused a reader %s",
-           (int)p->program_name.length, p->program_name.s,
-           (unsigned long long)p->pid,
+           (int)name.length, name.s, (unsigned long long)p->pid,
            x == c ? "over its own channel" : "with readers queued in it");
       return true;
     }

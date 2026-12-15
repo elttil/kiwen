@@ -321,6 +321,9 @@ void task_delete_maps(struct process *p);
 // `keep` is `count` addresses.
 WARN_UNUSED err_t task_munmap_all_except(struct ubuf keep, u64 count);
 WARN_UNUSED err_t task_set_name(struct sv name, struct object *alloc);
+// Copies p's name into `buffer`, PROCESS_NAME_MAX bytes, and returns it
+// there: task_set_name() frees the old name as it swaps in the new.
+struct sv process_name_copy(struct process *p, char *buffer);
 WARN_UNUSED bool task_clone_mapping_order(struct process *p,
                                           const struct process *parent,
                                           struct object *alloc);

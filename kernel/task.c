@@ -1351,6 +1351,15 @@ WARN_UNUSED err_t task_set_name(struct sv name, struct object *alloc) {
   return ERROR_SUCCESS;
 }
 
+struct sv process_name_copy(struct process *p, char *buffer) {
+  ticket_lock_acquire(&task_list_lock);
+  size_t length = p->program_name.length;
+  sa_assert_check(length <= PROCESS_NAME_MAX);
+  memcpy(buffer, p->program_name.s, length);
+  ticket_lock_release(&task_list_lock);
+  return sv_init(buffer, length);
+}
+
 #define KEEP_CHUNK 32
 
 WARN_UNUSED err_t task_od_close_all_except(struct ubuf keep, u64 count) {
@@ -1491,7 +1500,9 @@ static WARN_UNUSED err_t process_fork(struct object *alloc, struct task *task,
   if (!p) {
     return ERROR_NO_MEMORY;
   }
-  if (!sv_clone_from(alloc, parent->program_name, &p->program_name)) {
+  char name_buffer[PROCESS_NAME_MAX];
+  struct sv name = process_name_copy(parent, name_buffer);
+  if (!sv_clone_from(alloc, name, &p->program_name)) {
     err = ERROR_NO_MEMORY;
     goto fail_process;
   }
