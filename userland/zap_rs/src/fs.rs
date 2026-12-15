@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::task::{Context, Poll, Waker};
+use std::task::{ready, Context, Poll, Waker};
 
 use crate::fsproto::{self, ERROR_SUCCESS, FS_OP_CTL, FS_OP_OPEN, FS_OP_READ, FS_OP_STAT, FS_OP_WRITE};
 use crate::reactor::Reactor;
@@ -14,8 +14,19 @@ use crate::syscall;
 
 enum State {
     NotSubmitted,
+    /// Leaving this state, by a transition or by dropping the future, closes reply_reader and forgets
+    /// reg.
     Waiting { reply_reader: i32, reg: u64 },
     Finished,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        if let State::Waiting { reply_reader, reg } = *self {
+            Reactor::current().forget(reg);
+            let _ = syscall::close(reply_reader);
+        }
+    }
 }
 
 /// `offered` travels after the reply channel and stays the caller's to close.
@@ -45,10 +56,12 @@ fn submit(target: i32, wire: &[u8], offered: Option<i32>, waker: Waker) -> io::R
     Ok((reply_reader, reg))
 }
 
-/// On `Pending` reply_reader stays open and the caller must re-register; `Done` closed it.
+type Reply = (fsproto::ReplyHeader, Vec<u8>, Option<i32>);
+
+/// Either way reply_reader stays open; on `Pending` the caller must re-register.
 enum Recv {
     Pending,
-    Done(io::Result<(fsproto::ReplyHeader, Vec<u8>, Option<i32>)>),
+    Done(io::Result<Reply>),
 }
 
 fn recv_and_check(reply_reader: i32) -> Recv {
@@ -59,7 +72,6 @@ fn recv_and_check(reply_reader: i32) -> Recv {
             return Recv::Pending;
         }
     }
-    let _ = syscall::close(reply_reader);
     let (received, attached) = match result {
         Ok(received) => received,
         Err(e) => return Recv::Done(Err(e)),
@@ -73,6 +85,28 @@ fn recv_and_check(reply_reader: i32) -> Recv {
             Recv::Done(Err(e))
         }
     }
+}
+
+/// Takes a Waiting `state` to Finished once the reply is in; a spurious poll re-arms it and stays Waiting.
+fn poll_reply(state: &mut State, cx: &mut Context<'_>) -> Poll<io::Result<Reply>> {
+    let State::Waiting { reply_reader, reg } = state else {
+        panic!("poll_reply() on a request that is not waiting");
+    };
+    let Recv::Done(recv) = recv_and_check(*reply_reader) else {
+        Reactor::current().forget(*reg);
+        match Reactor::current().register_readable(*reply_reader, cx.waker().clone()) {
+            Ok(new_reg) => {
+                *reg = new_reg;
+                return Poll::Pending;
+            }
+            Err(e) => {
+                *state = State::Finished;
+                return Poll::Ready(Err(e));
+            }
+        }
+    };
+    *state = State::Finished;
+    Poll::Ready(recv)
 }
 
 fn check_reply(reply: &[u8]) -> io::Result<fsproto::ReplyHeader> {
@@ -181,26 +215,8 @@ impl Future for AsyncOpen {
                     }
                 }
             }
-            State::Waiting { reply_reader, reg } => {
-                let (reply_reader, reg) = (*reply_reader, *reg);
-                let recv = recv_and_check(reply_reader);
-                let Recv::Done(recv) = recv else {
-                    // Spurious poll: re-arm and stay Waiting.
-                    Reactor::current().forget(reg);
-                    match Reactor::current().register_readable(reply_reader, cx.waker().clone()) {
-                        Ok(reg) => {
-                            self.state = State::Waiting { reply_reader, reg };
-                            return Poll::Pending;
-                        }
-                        Err(e) => {
-                            self.state = State::Finished;
-                            let _ = syscall::close(reply_reader);
-                            return Poll::Ready(Err(e));
-                        }
-                    }
-                };
-                Reactor::current().forget(reg);
-                self.state = State::Finished;
+            State::Waiting { .. } => {
+                let recv = ready!(poll_reply(&mut self.state, cx));
                 // No od in a successful reply: the server took the connection we offered.
                 let kept = self.kept_writer.take();
                 match (recv, kept) {
@@ -316,26 +332,8 @@ impl Future for AsyncStat {
                     }
                 }
             }
-            State::Waiting { reply_reader, reg } => {
-                let (reply_reader, reg) = (*reply_reader, *reg);
-                let recv = recv_and_check(reply_reader);
-                let Recv::Done(recv) = recv else {
-                    // Spurious poll: re-arm and stay Waiting.
-                    Reactor::current().forget(reg);
-                    match Reactor::current().register_readable(reply_reader, cx.waker().clone()) {
-                        Ok(reg) => {
-                            self.state = State::Waiting { reply_reader, reg };
-                            return Poll::Pending;
-                        }
-                        Err(e) => {
-                            self.state = State::Finished;
-                            let _ = syscall::close(reply_reader);
-                            return Poll::Ready(Err(e));
-                        }
-                    }
-                };
-                Reactor::current().forget(reg);
-                self.state = State::Finished;
+            State::Waiting { .. } => {
+                let recv = ready!(poll_reply(&mut self.state, cx));
                 match recv {
                     Ok((header, reply_buf, _)) => {
                         let start = fsproto::FS_REPLY_HEADER_SIZE;
@@ -385,26 +383,8 @@ impl<'a> Future for AsyncRead<'a> {
                     }
                 }
             }
-            State::Waiting { reply_reader, reg } => {
-                let (reply_reader, reg) = (*reply_reader, *reg);
-                let recv = recv_and_check(reply_reader);
-                let Recv::Done(recv) = recv else {
-                    // Spurious poll: re-arm and stay Waiting.
-                    Reactor::current().forget(reg);
-                    match Reactor::current().register_readable(reply_reader, cx.waker().clone()) {
-                        Ok(reg) => {
-                            self.state = State::Waiting { reply_reader, reg };
-                            return Poll::Pending;
-                        }
-                        Err(e) => {
-                            self.state = State::Finished;
-                            let _ = syscall::close(reply_reader);
-                            return Poll::Ready(Err(e));
-                        }
-                    }
-                };
-                Reactor::current().forget(reg);
-                self.state = State::Finished;
+            State::Waiting { .. } => {
+                let recv = ready!(poll_reply(&mut self.state, cx));
                 match recv {
                     Ok((header, reply_buf, _)) => {
                         let n = (header.length as usize).min(self.buf.len()).min(fsproto::FS_DATA_MAX);
@@ -434,15 +414,6 @@ impl AsyncCtl {
     }
 }
 
-impl Drop for AsyncCtl {
-    fn drop(&mut self) {
-        if let State::Waiting { reply_reader, reg, .. } = self.state {
-            Reactor::current().forget(reg);
-            let _ = syscall::close(reply_reader);
-        }
-    }
-}
-
 impl Future for AsyncCtl {
     type Output = io::Result<(Vec<u8>, Option<i32>)>;
 
@@ -461,26 +432,8 @@ impl Future for AsyncCtl {
                     }
                 }
             }
-            State::Waiting { reply_reader, reg } => {
-                let (reply_reader, reg) = (*reply_reader, *reg);
-                let recv = recv_and_check(reply_reader);
-                let Recv::Done(recv) = recv else {
-                    // Spurious poll: re-arm and stay Waiting.
-                    Reactor::current().forget(reg);
-                    match Reactor::current().register_readable(reply_reader, cx.waker().clone()) {
-                        Ok(reg) => {
-                            self.state = State::Waiting { reply_reader, reg };
-                            return Poll::Pending;
-                        }
-                        Err(e) => {
-                            self.state = State::Finished;
-                            let _ = syscall::close(reply_reader);
-                            return Poll::Ready(Err(e));
-                        }
-                    }
-                };
-                Reactor::current().forget(reg);
-                self.state = State::Finished;
+            State::Waiting { .. } => {
+                let recv = ready!(poll_reply(&mut self.state, cx));
                 match recv {
                     Ok((header, reply_buf, attached)) => {
                         let n = (header.length as usize).min(fsproto::FS_DATA_MAX);
@@ -528,26 +481,8 @@ impl<'a> Future for AsyncWrite<'a> {
                     }
                 }
             }
-            State::Waiting { reply_reader, reg } => {
-                let (reply_reader, reg) = (*reply_reader, *reg);
-                let recv = recv_and_check(reply_reader);
-                let Recv::Done(recv) = recv else {
-                    // Spurious poll: re-arm and stay Waiting.
-                    Reactor::current().forget(reg);
-                    match Reactor::current().register_readable(reply_reader, cx.waker().clone()) {
-                        Ok(reg) => {
-                            self.state = State::Waiting { reply_reader, reg };
-                            return Poll::Pending;
-                        }
-                        Err(e) => {
-                            self.state = State::Finished;
-                            let _ = syscall::close(reply_reader);
-                            return Poll::Ready(Err(e));
-                        }
-                    }
-                };
-                Reactor::current().forget(reg);
-                self.state = State::Finished;
+            State::Waiting { .. } => {
+                let recv = ready!(poll_reply(&mut self.state, cx));
                 match recv {
                     Ok((header, _, _)) => Poll::Ready(Ok(header.length as usize)),
                     Err(e) => Poll::Ready(Err(e)),
