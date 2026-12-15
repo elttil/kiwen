@@ -167,6 +167,8 @@ extern void *_kernel_end;
 // First address of the canonical hole: one bound rejects non-canonical and
 // kernel addresses at once.
 #define MMU_USER_SPACE_LIMIT ((vaddr_t)0x0000800000000000ULL)
+// First address past the canonical hole.
+#define MMU_KERNEL_SPACE_BASE ((vaddr_t)0xFFFF800000000000ULL)
 
 // Raw PTE value for `address` in the calling task's active address space,
 // or 0 (every flag clear, PRESENT included) if some level of the walk
@@ -268,6 +270,11 @@ bool mmu_kernel_pointer_mapped(const void *ptr, size_t length) {
   vaddr_t start = (vaddr_t)ptr;
   vaddr_t end;
   if (__builtin_add_overflow(start, (vaddr_t)length, &end)) {
+    return false;
+  }
+  // pt_lookup() reads only bits 47:12, so a non-canonical address finds the
+  // entry of a canonical one, and the access it vouches for is a #GP.
+  if (end > MMU_USER_SPACE_LIMIT && start < MMU_KERNEL_SPACE_BASE) {
     return false;
   }
 
