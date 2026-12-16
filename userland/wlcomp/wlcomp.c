@@ -1796,11 +1796,16 @@ static void shadows_draw(const struct frame *f, struct rect clip,
   if (0 == size) {
     return;
   }
+  // Where each shadow_alpha() can be above 0: `size` past the outline after
+  // it falls a third of `size` down.
+  struct rect reach[count];
   struct rect area = {0, 0, 0, 0};
   for (int i = 0; i < count; i++) {
     struct rect o = outers[i];
-    area = rect_union(area, (struct rect){o.x0 - size, o.y0 - size, o.x1 + size,
-                                          o.y1 + 2 * size});
+    int32_t fall = size / 3;
+    reach[i] = (struct rect){o.x0 - size, o.y0 + fall - size, o.x1 + size,
+                             o.y1 + fall + size};
+    area = rect_union(area, reach[i]);
   }
   area = rect_intersect(area, clip);
   float strength = (float)theme.window_shadow_opacity / 100.0f;
@@ -1815,7 +1820,15 @@ static void shadows_draw(const struct frame *f, struct rect clip,
         struct rect o = outers[i];
         if (x >= o.x0 && x < o.x1 && y >= o.y0 + radius && y < o.y1 - radius) {
           covered = true;
+          // So is the rest of the row inside it.
+          x = o.x1 - 1;
           break;
+        }
+        if (x < reach[i].x0 || x >= reach[i].x1) {
+          continue;
+        }
+        if (y < reach[i].y0 || y >= reach[i].y1) {
+          continue;
         }
         float here =
             shadow_alpha(o.x0, o.y0, o.x1, o.y1, radius, size, strength, x, y);
