@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include <assert.h>
+#include <emmintrin.h>
 #include <errno.h>
 #include <math.h>
 #include <stdbool.h>
@@ -1557,6 +1558,32 @@ static uint32_t fade(uint32_t p, int32_t percent) {
   return out;
 }
 
+// `count` pixels at `in` made `percent` darker into `out`, each as fade()
+// makes it, four at a time with SSE2. `percent` is from 1 to 100. Each
+// channel is widened to 16 bits and multiplied by k = ceil(keep * 65536 /
+// 100), keeping the top 16 bits: that is channel * keep / 100 exactly for
+// every channel and every keep below 100.
+static void fade_row(uint32_t *out, const uint8_t *in, int32_t count,
+                     int32_t percent) {
+  uint32_t keep = (uint32_t)(100 - percent);
+  __m128i k = _mm_set1_epi16((short)((keep * 65536 + 99) / 100));
+  __m128i opaque = _mm_set1_epi32((int)0xff000000u);
+  __m128i zero = _mm_setzero_si128();
+  int32_t x = 0;
+  for (; x + 4 <= count; x += 4) {
+    __m128i v = _mm_loadu_si128((const __m128i *)(in + (size_t)x * 4));
+    __m128i lo = _mm_mulhi_epu16(_mm_unpacklo_epi8(v, zero), k);
+    __m128i hi = _mm_mulhi_epu16(_mm_unpackhi_epi8(v, zero), k);
+    _mm_storeu_si128((__m128i *)(out + x),
+                     _mm_or_si128(_mm_packus_epi16(lo, hi), opaque));
+  }
+  for (; x < count; x++) {
+    uint32_t p;
+    memcpy(&p, in + (size_t)x * 4, sizeof(p));
+    out[x] = fade(p, percent);
+  }
+}
+
 // Premultiplied `p` over `below`.
 static uint32_t over(uint32_t below, uint32_t p) {
   uint32_t keep = 255 - (p >> 24);
@@ -1596,12 +1623,15 @@ static void blit(const struct frame *f, struct rect clip,
       data += stride;
       continue;
     }
+    if (!alpha) {
+      fade_row(out, data, r.x1 - r.x0, dim);
+      data += stride;
+      continue;
+    }
     for (int32_t x = 0; x < r.x1 - r.x0; x++) {
       uint32_t p;
       memcpy(&p, data + (size_t)x * sizeof(uint32_t), sizeof(p));
-      if (alpha) {
-        p = over(out[x], p);
-      }
+      p = over(out[x], p);
       if (0 != dim) {
         p = fade(p, dim);
       }
