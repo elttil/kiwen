@@ -202,16 +202,25 @@ static u32 slot_find(struct block_pool *p, u32 block_num) {
   return BLOCK_NONE;
 }
 
-// Takes the least recently used slot the running step has not fetched,
-// submitting its write-back first if it is dirty; the submit does not
-// wait. The slot is invalid until slot_install() names its block.
+// The running step fetched it, or the device is reading into it.
+static bool slot_held(const struct block_slot *s) {
+  if (s->loading) {
+    return true;
+  }
+  return s->valid && step_id == s->pinned_step;
+}
+
+// Takes the least recently used slot that is not held, submitting its
+// write-back first if it is dirty; the submit does not wait. The slot is
+// invalid until slot_install() names its block.
 static u32 slot_claim(struct block_pool *p) {
   u32 i = p->lru_tail;
-  for (; p->slot[i].valid && step_id == p->slot[i].pinned_step;) {
+  for (; slot_held(&p->slot[i]);) {
     i = p->slot[i].lru_prev;
     if (BLOCK_NONE == i) {
-      // A step fetches a few blocks of a pool, never all of them.
-      LOG("every slot of a pool is held by one step\n");
+      // A step fetches a few blocks of a pool, and reads take at most half
+      // of it: never all of them.
+      LOG("every slot of a pool is held\n");
       abort();
     }
   }
@@ -240,18 +249,8 @@ static void slot_install(struct block_pool *p, u32 i, u32 block_num) {
   p->buckets[b] = i;
 }
 
-// --- Fetches: blocks read from the device into a pool without waiting. A
-// completion steps every started request again. ---
-
-static void slot_store(struct block_pool *p, u32 block_num, const void *data) {
-  // A cached copy is at least as new, and newer if dirty.
-  if (BLOCK_NONE != slot_find(p, block_num)) {
-    return;
-  }
-  u32 i = slot_claim(p);
-  memcpy(p->slot[i].data, data, p->block_size);
-  slot_install(p, i, block_num);
-}
+// --- Fetches: blocks read from the device straight into claimed slots,
+// without waiting. A completion steps every started request again. ---
 
 static bool fetch_in_flight(const struct block_pool *p, u32 block_num) {
   for (int i = 0; i < BLOCK_FETCH_MAX; i++) {
@@ -275,24 +274,42 @@ static void fetch_collect(struct block_pool *p, int i) {
       f->reply_od, f->block_num, f->count, (unsigned long)n, e);
 #endif
   f->in_use = false;
-  // On failure, whoever still needs these blocks fetches them again.
-  if (ERROR_SUCCESS != e) {
-    f->retired = ERROR_TIMEOUT == e;
+  // The device may still write the slots of a read that timed out, so they
+  // stay as they are: loading, for good.
+  if (ERROR_TIMEOUT == e) {
     return;
   }
-  u32 got = (u32)(n / p->block_size);
+  u32 got = 0;
+  if (ERROR_SUCCESS == e) {
+    got = (u32)(n / p->block_size);
+  }
   if (got > f->count) {
     got = f->count;
   }
   if (got > 0 && got < f->count) {
     p->fetch_run_max = got;
   }
-  const u8 *from = p->fetch_buffer.base + (size_t)i * BLOCK_FETCH_SLOT_BYTES;
-  for (u32 b = 0; b < got; b++) {
+  // The device reads into one range only: from here on, a block at a time.
+  if (ERROR_OPERATION_NOT_SUPPORTED == e) {
+    p->fetch_run_max = 1;
+  }
+  // A slot whose block did not arrive, or arrived older than what is
+  // cached, is left invalid for the next claim. On failure, whoever still
+  // needs these blocks fetches them again.
+  for (u32 b = 0; b < f->count; b++) {
+    p->slot[f->slot[b]].loading = false;
+    p->loading--;
+    if (b >= got) {
+      continue;
+    }
     if (f->superseded[b / 64] & ((u64)1 << (b % 64))) {
       continue;
     }
-    slot_store(p, f->block_num + b, from + (size_t)b * p->block_size);
+    // A cached copy is at least as new, and newer if dirty.
+    if (BLOCK_NONE != slot_find(p, f->block_num + b)) {
+      continue;
+    }
+    slot_install(p, f->slot[b], f->block_num + b);
   }
 }
 
@@ -329,49 +346,86 @@ static void on_fetch_ready(int od) {
   abort();
 }
 
-static bool fetch_slot_free(const struct block_pool *p) {
+// How many more blocks may be read at once: a free fetch, and reads holding
+// at most half the pool's slots, so a step always finds one to claim.
+static u32 fetch_room(const struct block_pool *p) {
+  bool free_fetch = false;
   for (int i = 0; i < BLOCK_FETCH_MAX; i++) {
-    if (!p->fetch[i].in_use && !p->fetch[i].retired) {
-      return true;
+    if (!p->fetch[i].in_use) {
+      free_fetch = true;
+      break;
     }
   }
-  return false;
+  if (!free_fetch) {
+    return 0;
+  }
+  if (p->loading >= p->slots / 2) {
+    return 0;
+  }
+  return p->slots / 2 - p->loading;
 }
 
-// Reads `count` disk-contiguous blocks into `p` without waiting. False if
-// no completion will arrive for the request; with every fetch slot busy it
-// sends nothing, and the caller's retry comes from whichever read completes
-// first.
+// Reads `count` disk-contiguous blocks into slots claimed for them, without
+// waiting; `count` is at most fetch_room(). False if no completion will
+// arrive for the request.
 static bool fetch_start(struct block_pool *p, u32 block_num, u32 count) {
+  struct fs_buf_range ranges[BLOCK_FETCH_BLOCKS];
+  size_t num_ranges = 0;
   int slot = -1;
   for (int i = 0; i < BLOCK_FETCH_MAX; i++) {
-    if (!p->fetch[i].in_use && !p->fetch[i].retired) {
+    if (!p->fetch[i].in_use) {
       slot = i;
       break;
     }
   }
-  if (-1 == slot) {
-    return true;
-  }
-  int reply_od;
-  err_t e = pread_buf_async(p->dev, p->fetch_buffer.handle,
-                            (size_t)slot * BLOCK_FETCH_SLOT_BYTES,
-                            (size_t)count * p->block_size,
-                            (size_t)block_num * p->block_size, &reply_od);
-  if (ERROR_SUCCESS != e) {
-    LOG("fetch of block %u failed: %s (%d)\n", block_num, error_name(e), e);
-    return false;
-  }
-#if BLOCK_FETCH_DIAG_LOGGING
-  LOG("DIAG fetch create reply_od=%d block_num=%u count=%u\n", reply_od,
-      block_num, count);
-#endif
   struct block_fetch *f = &p->fetch[slot];
+  for (u32 b = 0; b < count; b++) {
+    u32 i = slot_claim(p);
+    p->slot[i].loading = true;
+    p->loading++;
+    f->slot[b] = i;
+    u64 at = (u64)i * p->block_size;
+    // Slots next to each other in the pool are one range.
+    if (num_ranges > 0 &&
+        ranges[num_ranges - 1].buffer_offset + ranges[num_ranges - 1].length ==
+            at) {
+      ranges[num_ranges - 1].length += p->block_size;
+      continue;
+    }
+    ranges[num_ranges].buffer_offset = at;
+    ranges[num_ranges].length = p->block_size;
+    num_ranges++;
+  }
   f->in_use = true;
   f->block_num = block_num;
   f->count = count;
-  f->reply_od = reply_od;
   memset(f->superseded, 0, sizeof(f->superseded));
+
+  size_t offset = (size_t)block_num * p->block_size;
+  int reply_od;
+  err_t e;
+  if (1 == num_ranges) {
+    e = pread_buf_async(p->dev, p->cache.handle, ranges[0].buffer_offset,
+                        ranges[0].length, offset, &reply_od);
+  } else {
+    e = pread_bufv_async(p->dev, p->cache.handle, ranges, num_ranges, offset,
+                         &reply_od);
+  }
+  if (ERROR_SUCCESS != e) {
+    LOG("fetch of block %u failed: %s (%d)\n", block_num, error_name(e), e);
+    // Nothing was sent, so nothing will write the slots.
+    f->in_use = false;
+    for (u32 b = 0; b < count; b++) {
+      p->slot[f->slot[b]].loading = false;
+      p->loading--;
+    }
+    return false;
+  }
+#if BLOCK_FETCH_DIAG_LOGGING
+  LOG("DIAG fetch create reply_od=%d block_num=%u count=%u ranges=%lu\n",
+      reply_od, block_num, count, (unsigned long)num_ranges);
+#endif
+  f->reply_od = reply_od;
   // Unwatched, nothing would ever collect the reply or free the slot.
   if (!fs_server_watch_od(reply_od, on_fetch_ready)) {
     fetch_collect(p, slot);
@@ -394,8 +448,6 @@ static bool fetch_needed(struct block_pool *p, u32 block_num) {
 
 bool block_pool_init(struct block_pool *p, int dev, u32 block_size,
                      size_t bytes) {
-  size_t fetch_bytes = (size_t)BLOCK_FETCH_MAX * BLOCK_FETCH_SLOT_BYTES;
-  u8 *arena;
   err_t e;
   if (block_size > BLOCK_SIZE_MAX) {
     LOG("block size %u too large for a block pool\n", block_size);
@@ -418,9 +470,10 @@ bool block_pool_init(struct block_pool *p, int dev, u32 block_size,
   if (!p->buckets) {
     goto err_block_pool_init_memory;
   }
-  arena = malloc((size_t)p->slots * block_size);
-  if (!arena) {
-    goto err_block_pool_init_memory;
+  e = fs_buffer_open(&p->cache, dev, sa_default_allocator(),
+                     (size_t)p->slots * block_size);
+  if (ERROR_SUCCESS != e) {
+    goto err_block_pool_init_cache;
   }
   for (u32 b = 0; b < buckets; b++) {
     p->buckets[b] = BLOCK_NONE;
@@ -428,25 +481,21 @@ bool block_pool_init(struct block_pool *p, int dev, u32 block_size,
   p->lru_head = BLOCK_NONE;
   p->lru_tail = BLOCK_NONE;
   for (u32 i = 0; i < p->slots; i++) {
-    p->slot[i].data = arena + (size_t)i * block_size;
+    p->slot[i].data = p->cache.base + (size_t)i * block_size;
     p->slot[i].hash_next = BLOCK_NONE;
     lru_push_front(p, i);
   }
-
-  e = fs_buffer_open(&p->fetch_buffer, dev, sa_default_allocator(),
-                     fetch_bytes);
-  if (ERROR_SUCCESS != e) {
-    goto err_block_pool_init_fetch;
-  }
-  p->fetch_run_max = BLOCK_FETCH_SLOT_BYTES / block_size;
+  p->fetch_run_max = BLOCK_FETCH_BYTES / block_size;
   p->next = pools;
   pools = p;
   return true;
 err_block_pool_init_memory:
   LOG("no memory for a block pool of %lu bytes\n", (unsigned long)bytes);
   return false;
-err_block_pool_init_fetch:
-  LOG("fetch buffer setup failed: %s (%d)\n", error_name(e), e);
+err_block_pool_init_cache:
+  LOG("no memory shared with the device for a block pool of %lu bytes: "
+      "%s (%d)\n",
+      (unsigned long)bytes, error_name(e), e);
   return false;
 }
 
@@ -464,6 +513,10 @@ err_t block_fetch(struct block_pool *p, u32 block_num, u8 **data) {
     return ERROR_SUCCESS;
   }
   if (fetch_in_flight(p, block_num)) {
+    return ERROR_COMPLETES_LATER;
+  }
+  // The retry comes from whichever read completes first.
+  if (0 == fetch_room(p)) {
     return ERROR_COMPLETES_LATER;
   }
   if (!fetch_start(p, block_num, 1)) {
@@ -495,15 +548,19 @@ void block_dirty(struct block_pool *p, u32 block_num) {
 
 void block_prefetch(struct block_pool *p, const u32 *blocks, u32 n) {
   for (u32 i = 0; i < n;) {
-    if (!fetch_slot_free(p)) {
+    u32 room = fetch_room(p);
+    if (0 == room) {
       return;
     }
     if (!fetch_needed(p, blocks[i])) {
       i++;
       continue;
     }
+    if (room > p->fetch_run_max) {
+      room = p->fetch_run_max;
+    }
     u32 count = 1;
-    for (; i + count < n && count < p->fetch_run_max; count++) {
+    for (; i + count < n && count < room; count++) {
       if (blocks[i + count] != blocks[i] + count) {
         break;
       }
