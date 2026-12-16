@@ -51,8 +51,7 @@ u32 netd_ip = IPV4(10, 0, 2, 15);
 u32 netd_gateway = IPV4(10, 0, 2, 2);
 u32 netd_netmask = IPV4(255, 255, 255, 0);
 
-u64 nic_buffer;
-u8 *nic_buffer_base;
+struct fs_buffer nic_buffer;
 
 #define NIC_BUFFER_BYTES ((size_t)(1 + NIC_TX_SLOTS) * nic_slot_bytes)
 
@@ -88,24 +87,12 @@ static void nic_buffer_get(void) {
         e);
     return;
   }
-  u64 buffer;
-  int memory;
-  e = fs_get_buf_once(nic, allocator, NIC_BUFFER_BYTES, &buffer, &memory);
+  e = fs_buffer_open(&nic_buffer, nic, allocator, NIC_BUFFER_BYTES);
   close(allocator);
   if (ERROR_SUCCESS != e) {
-    LOG("NIC gave no buffer: %s (%d)\n", error_name(e), e);
+    LOG("no buffer shared with the NIC: %s (%d)\n", error_name(e), e);
     return;
   }
-  void *base;
-  if (ERROR_SUCCESS !=
-      (e = sa_mmap(NULL, NIC_BUFFER_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED,
-                   memory, 0, &base))) {
-    LOG("mapping the NIC buffer failed: %s (%d)\n", error_name(e), e);
-    close(memory);
-    return;
-  }
-  nic_buffer = buffer;
-  nic_buffer_base = base;
   LOG("sharing a %lu KiB buffer with the NIC\n",
       (unsigned long)(NIC_BUFFER_BYTES / 1024));
 }
@@ -129,8 +116,9 @@ static void arm_nic_watch(void) {
 
 static void arm_nic_read(void) {
   int reply_od;
-  if (nic_buffer_base) {
-    err_t e = pread_buf_async(nic, nic_buffer, 0, nic_slot_bytes, 0, &reply_od);
+  if (nic_buffer.base) {
+    err_t e = pread_buf_async(nic, nic_buffer.handle, 0, nic_slot_bytes, 0,
+                              &reply_od);
     if (ERROR_SUCCESS != e) {
       LOG("pread_buf_async(nic) failed: %s (%d)\n", error_name(e), e);
       return;
@@ -162,12 +150,12 @@ static void nic_on_frame_ready(int od) {
         (unsigned long)lu);
 #endif // NETD_MALLOC_STATS_LOGGING
   }
-  if (nic_buffer_base) {
+  if (nic_buffer.base) {
     size_t n = 0;
     err_t e = pread_buf_result(nic_read_reply_od, &n);
     if (ERROR_SUCCESS == e && 0 < n && n <= sizeof(frame)) {
       // Parsed from a private copy: the NIC can rewrite the slot at any time.
-      memcpy(frame, nic_buffer_base, n);
+      memcpy(frame, nic_buffer.base, n);
       ethernet_handle_frame(frame, n);
     }
   } else {

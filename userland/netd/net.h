@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #ifndef NETD_NET_H
 #define NETD_NET_H
+#include <fs_buffer.h>
 #include <stdbool.h>
 #include <sys/netproto.h>
 #include <typedefs.h>
@@ -23,12 +24,11 @@ extern u32 netd_ip;
 extern u32 netd_gateway;
 extern u32 netd_netmask;
 
-// The buffer netd shares with the NIC, NULL when the NIC gave none. Slot 0
-// receives; TX slot i is slot 1 + i.
+// The buffer netd shares with the NIC, its `base` NULL when there is none.
+// Slot 0 receives; TX slot i is slot 1 + i.
 extern size_t nic_slot_bytes;
 #define NIC_TX_SLOTS 256
-extern u64 nic_buffer;
-extern u8 *nic_buffer_base;
+extern struct fs_buffer nic_buffer;
 
 // True once the RX pump owns nic's incoming frames.
 bool nic_pump_is_active(void);

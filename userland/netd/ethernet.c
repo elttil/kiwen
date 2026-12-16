@@ -106,8 +106,8 @@ void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
   }
   size_t at = (size_t)(1 + i) * nic_slot_bytes;
   u8 *frame = local;
-  if (nic_buffer_base) {
-    frame = nic_buffer_base + at;
+  if (nic_buffer.base) {
+    frame = nic_buffer.base + at;
   }
 
   struct eth_header *eth = (struct eth_header *)frame;
@@ -122,8 +122,8 @@ void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
 #endif
 
   int reply_od;
-  if (nic_buffer_base) {
-    err_t e = pwrite_buf_async(nic, nic_buffer, at, total, 0, &reply_od);
+  if (nic_buffer.base) {
+    err_t e = pwrite_buf_async(nic, nic_buffer.handle, at, total, 0, &reply_od);
     if (ERROR_SUCCESS != e) {
       LOG("ethernet_send: pwrite_buf_async() failed: %s (%d)\n", error_name(e),
           e);
