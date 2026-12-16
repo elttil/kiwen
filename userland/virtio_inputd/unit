@@ -1,0 +1,4 @@
+exec     = /bin/virtio_inputd /pci /input
+device   = pci vendor=1af4 device=1052 as /pci
+requires = input as /input
+memory   = 1M reserved
