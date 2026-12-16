@@ -120,7 +120,7 @@ static u32 inode_size;
 // Blocking; the client read path uses pread_async() itself instead.
 static bool sda_read(void *buf, size_t length, size_t offset) {
   u8 *p = buf;
-  while (length > 0) {
+  for (; length > 0;) {
     size_t chunk = length > FS_DATA_MAX ? FS_DATA_MAX : length;
     int reply_od;
     if (-1 == pread_async(sda_fd, chunk, offset, &reply_od)) {
@@ -217,7 +217,7 @@ static err_t parse_superblock(void) {
 
 static bool sda_write(const void *buf, size_t length, size_t offset) {
   const u8 *p = buf;
-  while (length > 0) {
+  for (; length > 0;) {
     size_t chunk = length > FS_DATA_MAX ? FS_DATA_MAX : length;
     ssize_t n = pwrite(sda_fd, p, chunk, (off_t)offset);
     if (n < 0) {
@@ -795,7 +795,7 @@ static bool lookup_matches(const struct lookup *l, const direntry_header_t *e) {
 // record that does not fit ends the block.
 static bool lookup_in_block(struct lookup *l, const u8 *data) {
   u32 offset = 0;
-  while (entry_fits(data, offset)) {
+  for (; entry_fits(data, offset);) {
     const direntry_header_t *e = (const direntry_header_t *)(data + offset);
     if (lookup_matches(l, e)) {
       l->offset = offset;
@@ -907,7 +907,7 @@ static void dir_remove(u32 block, u32 offset) {
   u8 *data = held(&data_pool, block);
   u32 prev = UINT32_MAX;
   u32 at = 0;
-  while (at != offset) {
+  for (; at != offset;) {
     if (!entry_fits(data, at)) {
       LOG("entry %u of block %u is not on the block's chain\n", offset, block);
       abort();
@@ -946,7 +946,10 @@ static err_t dir_accepts_entries(const inode_t *dir) {
 }
 
 static err_t name_check(struct sv name) {
-  if (0 == sv_length(name) || sv_length(name) > 255) {
+  if (0 == sv_length(name)) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  if (sv_length(name) > 255) {
     return ERROR_INVALID_ARGUMENT;
   }
   return ERROR_SUCCESS;
@@ -1547,7 +1550,7 @@ static err_t walk_try(struct pending *p, u32 start, struct sv path,
   u32 cur = start;
   u8 type = TYPE_INDICATOR_DIRECTORY;
   struct sv rest = path;
-  while (!sv_isempty(rest)) {
+  for (; !sv_isempty(rest);) {
     struct sv name = sv_split_delim(rest, &rest, '/');
     const struct lookup *entry;
     if (sv_isempty(name)) {
@@ -1573,7 +1576,10 @@ static err_t walk_try(struct pending *p, u32 start, struct sv path,
 static err_t parent_try(struct pending *p, u32 start, const char *path,
                         u32 *out_dir, struct sv *out_name) {
   struct sv full = sv_init(path, strlen(path));
-  while (sv_length(full) > 0 && '/' == sv_buffer(full)[sv_length(full) - 1]) {
+  for (; sv_length(full) > 0;) {
+    if ('/' != sv_buffer(full)[sv_length(full) - 1]) {
+      break;
+    }
     full = sv_init(sv_buffer(full), sv_length(full) - 1);
   }
   if (0 == sv_length(full)) {
@@ -1667,11 +1673,15 @@ static bool pending_conflict(const struct pending *a, const struct pending *b) {
       return true;
     }
   }
-  if (a->names && !pending_is_io(b)) {
-    return true;
+  if (a->names) {
+    if (!pending_is_io(b)) {
+      return true;
+    }
   }
-  if (b->names && !pending_is_io(a)) {
-    return true;
+  if (b->names) {
+    if (!pending_is_io(a)) {
+      return true;
+    }
   }
   return false;
 }
@@ -1748,7 +1758,7 @@ static bool pending_prepare(struct pending *p) {
 
 static void pending_free(struct pending *p) {
   struct lookup *l = p->lookups;
-  while (l) {
+  for (; l;) {
     struct lookup *next = l->next;
     free(l);
     l = next;
@@ -1794,7 +1804,7 @@ static void pending_finish(struct pending *p, err_t status) {
 
 static void pending_append(struct pending **list, struct pending *p) {
   p->next = NULL;
-  while (*list) {
+  for (; *list;) {
     list = &(*list)->next;
   }
   *list = p;
@@ -1805,7 +1815,7 @@ static void pending_append(struct pending **list, struct pending *p) {
 static bool start_queued(void) {
   bool any = false;
   struct pending **link = &queued;
-  while (*link) {
+  for (; *link;) {
     struct pending *q = *link;
     if (!pending_can_start(q)) {
       link = &q->next;
@@ -1827,10 +1837,10 @@ static err_t pending_step(struct pending *p);
 
 void ext2fsd_pump(void) {
   bool changed = true;
-  while (changed) {
+  for (; changed;) {
     changed = false;
     struct pending **link = &started;
-    while (*link) {
+    for (; *link;) {
       struct pending *p = *link;
       block_step();
       err_t status = pending_step(p);
@@ -1992,7 +2002,7 @@ static err_t write_step(struct pending *p) {
     }
     p->prepared = true;
   }
-  while (p->done < p->count) {
+  for (; p->done < p->count;) {
     block_step();
     err_t e = write_chunk(p);
     if (ERROR_COMPLETES_LATER == e) {
@@ -2097,6 +2107,14 @@ static err_t open_not_in_directory(struct pending *p, u32 dir_num) {
   return ERROR_NO_FILE;
 }
 
+// A path naming the directory it resolves from: "" or "/".
+static bool path_is_start(struct sv path) {
+  if (sv_isempty(path)) {
+    return true;
+  }
+  return sv_eq(path, C_TO_SV("/"));
+}
+
 static err_t open_step(struct pending *p) {
   struct fs_server_request *r = p->request;
   u32 dir_num;
@@ -2106,7 +2124,7 @@ static err_t open_step(struct pending *p) {
     return open_truncate(p);
   }
   struct sv full = sv_init(r->path, strlen(r->path));
-  if (sv_isempty(full) || sv_eq(full, C_TO_SV("/"))) {
+  if (path_is_start(full)) {
     if (r->flags & O_TRUNC) {
       return ERROR_IS_A_DIRECTORY;
     }
@@ -2123,7 +2141,10 @@ static err_t open_step(struct pending *p) {
   }
   u32 found = entry->inode;
   bool is_dir = TYPE_INDICATOR_DIRECTORY == entry->type;
-  bool wants_dir = ends_in_slash(r->path) || 0 != (r->flags & O_DIRECTORY);
+  bool wants_dir = 0 != (r->flags & O_DIRECTORY);
+  if (ends_in_slash(r->path)) {
+    wants_dir = true;
+  }
   if (wants_dir && !is_dir) {
     return ERROR_NOT_A_DIRECTORY;
   }
@@ -2178,7 +2199,7 @@ static err_t getdent_step(struct pending *p) {
     TRY(status);
     u64 base = (u64)p->bi * block_byte_size;
     u32 offset = 0;
-    while (entry_fits(data, offset)) {
+    for (; entry_fits(data, offset);) {
       const direntry_header_t *e = (const direntry_header_t *)(data + offset);
       u64 cookie = base + offset;
       offset += e->size;
