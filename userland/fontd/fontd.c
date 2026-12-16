@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fs_buffer.h>
 #include <log.h>
 #include <mount_table.h>
 #include <stdbool.h>
@@ -41,12 +42,9 @@ struct face {
   unsigned char *data;
   size_t len;
   int fd;
-  // `data`'s memory, attached to `fd` as `buffer` so the file's server
-  // reads chunks straight into it. Not attached: chunks are read with
-  // pread() instead.
-  int shm;
-  u64 buffer;
-  bool attached;
+  // `data`'s memory, shared with `fd`'s server, which reads chunks straight
+  // into it.
+  struct fs_buffer buffer;
   u8 *loaded;
   u8 *wanted;
   stbtt_fontinfo info;
@@ -135,25 +133,11 @@ static bool face_read_run(struct face *f, size_t start, size_t length) {
   return true;
 }
 
-// [start, start + length) into `data` through the attached buffer, asking
-// again for what each reply falls short of. The bytes that arrived.
+// [start, start + length) into `data` through the buffer. The bytes that
+// arrived.
 static size_t face_read_buf(struct face *f, size_t start, size_t length) {
   size_t got = 0;
-  while (got < length) {
-    int request;
-    size_t n = 0;
-    if (ERROR_SUCCESS != pread_buf_async(f->fd, f->buffer, start + got,
-                                         length - got, start + got, &request)) {
-      break;
-    }
-    if (ERROR_SUCCESS != pread_buf_result(request, &n)) {
-      break;
-    }
-    if (0 == n) {
-      break;
-    }
-    got += n;
-  }
+  UNUSED(fs_buffer_read(&f->buffer, start, length, start, &got));
   return got;
 }
 
@@ -205,11 +189,9 @@ static bool face_fetch(struct face *f) {
     c += run - 1;
     // Not sent: face_collect() reads it with pread().
     r->sent = false;
-    if (f->attached) {
-      if (ERROR_SUCCESS == pread_buf_async(f->fd, f->buffer, r->start,
-                                           r->length, r->start, &r->request)) {
-        r->sent = true;
-      }
+    if (ERROR_SUCCESS == pread_buf_async(f->fd, f->buffer.handle, r->start,
+                                         r->length, r->start, &r->request)) {
+      r->sent = true;
     }
     if (FACE_FETCH_MAX == num_runs) {
       for (size_t i = 0; i < num_runs; i++) {
@@ -335,29 +317,21 @@ static bool face_ensure_glyph(struct face *f, int glyph) {
   return true;
 }
 
-// Shared memory, so the file's server can read into it, and lazily backed,
-// so pages no chunk is read into are never backed. Attaching it to `fd` may
-// fail; chunks are then read with pread().
+// Shared with the file's server, so it can read into it. Every page of it
+// is backed from here on, read into or not.
 static bool face_memory(struct face *f, int fd, size_t len) {
-  void *mapped;
-  if (ERROR_SUCCESS != sa_shm_create(len, &f->shm)) {
+  if (ERROR_SUCCESS !=
+      fs_buffer_open(&f->buffer, fd, sa_default_allocator(), len)) {
     return false;
   }
-  if (ERROR_SUCCESS != sa_mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED,
-                               f->shm, 0, &mapped)) {
-    sa_close(f->shm);
-    return false;
-  }
-  f->data = mapped;
+  f->data = f->buffer.base;
   f->len = len;
-  f->attached = ERROR_SUCCESS == fs_attach_once(fd, f->shm, len, &f->buffer);
   return true;
 }
 
-// Before `fd` closes, which ends the attachment.
+// Before `fd` closes: the detach goes over it.
 static void face_memory_free(struct face *f) {
-  (void)sa_munmap(f->data, f->len);
-  sa_close(f->shm);
+  fs_buffer_close(&f->buffer);
 }
 
 static bool face_load(const char *name, int *out_slot) {
