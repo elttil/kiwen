@@ -52,6 +52,7 @@ for d in $SERVICES; do
   esac
 done
 
+mkdir -p sysroot/home/user
 mkdir -p sysroot/share/fonts
 cp thirdparty/fonts/Iosevka-Regular.ttf thirdparty/fonts/LiberationMono-Regular.ttf \
   thirdparty/fonts/OpenMono-Regular.ttf sysroot/share/fonts/

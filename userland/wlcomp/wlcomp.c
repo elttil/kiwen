@@ -2992,6 +2992,17 @@ int main(int argc, char **argv) {
   }
   wl_event_source_timer_update(frame_timer, FRAME_MS);
 
+  // The programs started from here inherit it. A HOME already set, as on
+  // Linux, is kept.
+  if (-1 == setenv("HOME", "/home/user", 0)) {
+    LOG("setenv(HOME) failed: %s (errno %d)\n", strerror(errno), errno);
+    return 1;
+  }
+  char *home = getenv("HOME");
+  if (-1 == chdir(home)) {
+    LOG("chdir(%s) failed: %s (errno %d)\n", home, strerror(errno), errno);
+    return 1;
+  }
   if (argc > 1) {
     binding_program = argv[1];
   }
