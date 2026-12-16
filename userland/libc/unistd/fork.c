@@ -18,6 +18,9 @@ void __pthread_live_fork_lock(void);
 void __pthread_live_fork_unlock(void);
 void __cloexec_fork_lock(void);
 void __cloexec_fork_unlock(void);
+void __fs_buffer_fork_lock(void);
+void __fs_buffer_fork_unlock(void);
+void __fs_buffer_fork_child(void);
 
 // No other thread may be inside libc's own state as the address space is
 // copied. In nesting order: a flush under the stream list can allocate.
@@ -28,8 +31,10 @@ static err_t fork_locked(pid_t *pid, int *out_child, int allocator,
   __mount_table_fork_lock();
   __pthread_live_fork_lock();
   __cloexec_fork_lock();
+  __fs_buffer_fork_lock();
   err_t e = syscall(SYS_FORK, (u64)pid, (u64)out_child, allocator,
                     handle_allocator, 0);
+  __fs_buffer_fork_unlock();
   __cloexec_fork_unlock();
   __pthread_live_fork_unlock();
   __mount_table_fork_unlock();
@@ -37,6 +42,7 @@ static err_t fork_locked(pid_t *pid, int *out_child, int allocator,
   if (ERROR_SUCCESS == e && 0 == *pid) {
     __pthread_fork_child();
     __stdio_fork_child();
+    __fs_buffer_fork_child();
   } else {
     __stdio_fork_parent();
   }

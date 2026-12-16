@@ -4,10 +4,17 @@
 #include <errno.h>
 #include <unistd.h>
 
+bool __fs_buffer_read(int fd, void *buf, size_t count, u64 offset,
+                      ssize_t *out_n);
+
 ssize_t pread(int fd, void *buf, size_t count, off_t offset) {
   if (offset < 0) {
     errno = EINVAL;
     return -1;
+  }
+  ssize_t through_buffer;
+  if (__fs_buffer_read(fd, buf, count, (u64)offset, &through_buffer)) {
+    return through_buffer;
   }
   u8 *p = buf;
   size_t total = 0;

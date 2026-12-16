@@ -10,7 +10,14 @@ static bool is_regular_file(int fd) {
   return ERROR_SUCCESS == fs_stat_once(fd, &st) && S_ISREG(st.st_mode);
 }
 
+bool __fs_buffer_read(int fd, void *buf, size_t count, u64 offset,
+                      ssize_t *out_n);
+
 ssize_t read(int fd, void *buf, size_t count) {
+  ssize_t through_buffer;
+  if (__fs_buffer_read(fd, buf, count, FS_OFFSET_CURSOR, &through_buffer)) {
+    return through_buffer;
+  }
   u8 *p = buf;
   size_t total = 0;
 

@@ -11,6 +11,8 @@ bool __pthread_main_holds_od(int od);
 void __pthread_main_replace_od(int old_od, int new_od);
 bool __pthread_live_holds_od(int od);
 void __pthread_live_replace_od(int old_od, int new_od);
+bool __fs_buffer_holds_od(int od);
+void __fs_buffer_replace_od(int old_od, int new_od);
 
 // The ods libc holds for itself, which the program never opened.
 static bool is_internal(int od) {
@@ -18,7 +20,8 @@ static bool is_internal(int od) {
     return false;
   }
   return od == sa_default_allocator() || __mount_table_holds_od(od) ||
-         __pthread_main_holds_od(od) || __pthread_live_holds_od(od);
+         __pthread_main_holds_od(od) || __pthread_live_holds_od(od) ||
+         __fs_buffer_holds_od(od);
 }
 
 static void replace_internal(int old_od, int new_od) {
@@ -26,6 +29,7 @@ static void replace_internal(int old_od, int new_od) {
   __default_allocator_replace(old_od, new_od);
   __pthread_main_replace_od(old_od, new_od);
   __pthread_live_replace_od(old_od, new_od);
+  __fs_buffer_replace_od(old_od, new_od);
 }
 
 err_t __internal_od_move(int od, bool *out_moved) {

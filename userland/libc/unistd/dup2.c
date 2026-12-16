@@ -7,8 +7,14 @@
 #include <unistd.h>
 
 void __cloexec_forget(int od);
+void __fs_buffer_forget(int od);
 
 err_t sa_dup2(int old_od, int new_od) {
+  // Before new_od is replaced: detaching its buffer needs the connection it
+  // still is.
+  if (old_od != new_od) {
+    __fs_buffer_forget(new_od);
+  }
   err_t e =
       syscall(SYS_DUP2, old_od, new_od, (u64)sa_default_allocator(), 0, 0);
   if (ERROR_SUCCESS == e && old_od != new_od) {

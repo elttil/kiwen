@@ -704,8 +704,11 @@ err_t __exec_prepare(int allocator, const void *addr, size_t length,
 }
 
 void __cloexec_close_marked(void);
+void __fs_buffer_forget_all(void);
 
 __attribute__((noreturn)) void __exec_enter(struct exec_plan *plan) {
+  // The new image knows of no buffer, so none may stay attached.
+  __fs_buffer_forget_all();
   __cloexec_close_marked();
   // Handlers belong to the old image; pending signals stay with the task.
   UNUSED(sa_signal_dispatch(NULL));

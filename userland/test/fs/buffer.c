@@ -329,3 +329,82 @@ TEST(fs_buffer_transfers_where_asked) {
   free(want);
   scratch_done(dir);
 }
+
+struct forked_read {
+  int fd;
+  const uint8_t *want;
+};
+
+static int read_in_child(void *arg) {
+  struct forked_read *r = arg;
+  uint8_t *got = malloc(FILE_BYTES);
+  if (!got) {
+    return 1;
+  }
+  if ((ssize_t)FILE_BYTES != pread(r->fd, got, FILE_BYTES, 0)) {
+    return 2;
+  }
+  if (0 != memcmp(got, r->want, FILE_BYTES)) {
+    return 3;
+  }
+  return 0;
+}
+
+// After fs_buffer_use() the POSIX calls carry the same bytes as before, in
+// pieces of the buffer when a transfer is larger than it.
+TEST(fs_buffer_use_carries_read_and_write) {
+  char dir[FS_PATH], path[FS_PATH];
+  scratch_make(dir, sizeof(dir), "fsu");
+  path_join(path, sizeof(path), dir, "f");
+  uint8_t *want = malloc(FILE_BYTES);
+  uint8_t *got = malloc(FILE_BYTES);
+  REQUIRE(want && got);
+  pattern_fill(want, FILE_BYTES, 11, 0);
+
+  int allocator = sa_default_allocator();
+  int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+  REQUIRE_POSIX(fd);
+  CHECK_ERR(fs_buffer_use(fd, allocator, 0, 0), ERROR_INVALID_ARGUMENT);
+  REQUIRE_OK(fs_buffer_use(fd, allocator, 64u << 10, 16u << 10));
+  CHECK_ERR(fs_buffer_use(fd, allocator, 4096, 4096), ERROR_INVALID_ARGUMENT);
+
+  CHECK_EQ(write(fd, want, FILE_BYTES), (ssize_t)FILE_BYTES);
+  CHECK_EQ(lseek(fd, 0, SEEK_SET), 0);
+  memset(got, 0, FILE_BYTES);
+  CHECK_EQ(read(fd, got, FILE_BYTES), (ssize_t)FILE_BYTES);
+  CHECK_MEM_EQ(got, want, FILE_BYTES);
+  CHECK_EQ(read(fd, got, 100), 0);
+
+  CHECK_EQ(pread(fd, got, 5000, 777), 5000);
+  CHECK_MEM_EQ(got, want + 777, 5000);
+
+  pattern_fill(want + 100001, 20000, 12, 0);
+  CHECK_EQ(pwrite(fd, want + 100001, 20000, 100001), 20000);
+  CHECK_EQ(pread(fd, got, FILE_BYTES, 0), (ssize_t)FILE_BYTES);
+  CHECK_MEM_EQ(got, want, FILE_BYTES);
+
+  // A forked child reads the same fd without the buffer, and the parent's
+  // still works afterwards.
+  struct forked_read r = {fd, want};
+  CHECK_EQ(isolated(read_in_child, &r, 10000), 0);
+  memset(got, 0, FILE_BYTES);
+  CHECK_EQ(pread(fd, got, FILE_BYTES, 0), (ssize_t)FILE_BYTES);
+  CHECK_MEM_EQ(got, want, FILE_BYTES);
+
+  close(fd);
+  check_file(path, want, FILE_BYTES);
+
+  // Closing forgot the buffer: the number is free to get another, here one
+  // far smaller than the read.
+  fd = open(path, O_RDONLY);
+  REQUIRE_POSIX(fd);
+  REQUIRE_OK(fs_buffer_use(fd, allocator, 4096, 0));
+  memset(got, 0, FILE_BYTES);
+  CHECK_EQ(read(fd, got, FILE_BYTES), (ssize_t)FILE_BYTES);
+  CHECK_MEM_EQ(got, want, FILE_BYTES);
+  close(fd);
+
+  free(want);
+  free(got);
+  scratch_done(dir);
+}

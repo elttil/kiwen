@@ -4,7 +4,14 @@
 #include <errno.h>
 #include <unistd.h>
 
+bool __fs_buffer_write(int fd, const void *buf, size_t count, u64 offset,
+                       ssize_t *out_n);
+
 ssize_t write(int fd, const void *buf, size_t count) {
+  ssize_t through_buffer;
+  if (__fs_buffer_write(fd, buf, count, FS_OFFSET_CURSOR, &through_buffer)) {
+    return through_buffer;
+  }
   const u8 *p = buf;
   size_t total = 0;
 

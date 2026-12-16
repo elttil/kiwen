@@ -47,6 +47,18 @@ err_t fs_buffer_read(struct fs_buffer *b, size_t at, size_t count, u64 offset,
 err_t fs_buffer_write(struct fs_buffer *b, size_t at, size_t count, u64 offset,
                       size_t *out_n);
 
+// From here until `fd` closes, read() and pread() on it go through
+// `read_length` bytes of shared memory and write() and pwrite() through
+// `write_length`, both charged to `allocator`. A direction given 0 stays as
+// it was. A transfer larger than its direction's length goes in pieces of
+// it. ERROR_INVALID_ARGUMENT for an `fd` that already has one.
+//
+// The buffer is this process's: a forked child's `fd` is back to messages,
+// and so is every fd after close_all_except(). No thread may be inside
+// read() or write() on `fd` while another closes it.
+err_t fs_buffer_use(int fd, int allocator, size_t read_length,
+                    size_t write_length);
+
 #ifdef __cplusplus
 }
 #endif

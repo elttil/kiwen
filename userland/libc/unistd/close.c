@@ -6,10 +6,12 @@
 #include <unistd.h>
 
 void __cloexec_forget(int od);
+void __fs_buffer_forget(int od);
 
 err_t sa_close(int od) {
   // Before the close: after it, another thread's open can take this number
   // and mark it.
+  __fs_buffer_forget(od);
   __cloexec_forget(od);
   return syscall(SYS_CLOSE, od, 0, 0, 0, 0);
 }
