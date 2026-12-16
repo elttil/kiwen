@@ -62,6 +62,8 @@ WARN_UNUSED u64 *frame_payer_close(struct object *alloc);
 // the idle frames at the end of its run, down to the new limit. False,
 // changing nothing, when it is below what is already charged.
 WARN_UNUSED bool frame_payer_lower(struct object *alloc, u64 limit);
+// What a draw on `alloc` could ever hold and could take now, in frames.
+void frame_payer_measure(struct object *alloc, u64 *limit, u64 *left);
 // The closed allocators with nothing charged, linked through dead_next, now
 // the caller's to free.
 struct object *frame_take_dead(void);

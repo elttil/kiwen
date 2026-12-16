@@ -13,6 +13,8 @@ WARN_UNUSED err_t task_alloc_resolve(int alloc_od, struct object **out);
 WARN_UNUSED err_t task_alloc_mint(int parent_od, u64 tier, u64 limit,
                                   struct ubuf out_od);
 WARN_UNUSED err_t task_alloc_reduce(int od, u64 limit);
+WARN_UNUSED err_t task_alloc_query(int od, struct ubuf out_limit,
+                                   struct ubuf out_left);
 WARN_UNUSED err_t alloc_root_object_create(struct object **out);
 
 // For an OBJECT_TYPE_ALLOCATOR whose last reference is gone. The object

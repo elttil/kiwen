@@ -3,6 +3,7 @@
 #include <alloc.h>
 #include <arch/amd64/apic.h>
 #include <arch/amd64/idt.h>
+#include <arch/amd64/smp.h>
 #include <csprng.h>
 #include <error.h>
 #include <group.h>
@@ -113,6 +114,14 @@ static WARN_UNUSED err_t syscall_alloc_reduce(int od, u64 limit) {
   return task_alloc_reduce(od, limit);
 }
 
+static WARN_UNUSED err_t syscall_alloc_query(int od, u64 out_limit_addr,
+                                             u64 out_left_addr) {
+  struct ubuf out_limit, out_left;
+  TRY(ubuf_user(out_limit_addr, sizeof(u64), &out_limit));
+  TRY(ubuf_user(out_left_addr, sizeof(u64), &out_left));
+  return task_alloc_query(od, out_limit, out_left);
+}
+
 static WARN_UNUSED err_t syscall_shm_create(u64 length, int alloc_od,
                                             u64 out_od) {
   struct ubuf out;
@@ -150,6 +159,13 @@ static WARN_UNUSED err_t syscall_tsc_mhz(u64 out_mhz) {
   TRY(ubuf_user(out_mhz, sizeof(u64), &out));
   u64 mhz = timer_get_tsc_mhz();
   return UBUF_PUT(out, mhz);
+}
+
+static WARN_UNUSED err_t syscall_core_count(u64 out_addr) {
+  struct ubuf out;
+  TRY(ubuf_user(out_addr, sizeof(u64), &out));
+  u64 cores = smp_cores_alive();
+  return UBUF_PUT(out, cores);
 }
 
 static WARN_UNUSED err_t syscall_mmap(void *addr, size_t length, int prot,
@@ -655,6 +671,8 @@ static WARN_UNUSED err_t syscall_dispatch(struct syscall_arguments *regs) {
     return syscall_alloc_mint(od_arg(args[0]), args[1], args[2], args[3]);
   case SYS_ALLOC_REDUCE:
     return syscall_alloc_reduce(od_arg(args[0]), args[1]);
+  case SYS_ALLOC_QUERY:
+    return syscall_alloc_query(od_arg(args[0]), args[1], args[2]);
   case SYS_SHM_CREATE:
     return syscall_shm_create(args[0], od_arg(args[2]), args[1]);
   case SYS_IO_PORT_READ:
@@ -697,6 +715,8 @@ static WARN_UNUSED err_t syscall_dispatch(struct syscall_arguments *regs) {
     return syscall_kpoll_create(args[0], od_arg(args[1]));
   case SYS_TSC_MHZ:
     return syscall_tsc_mhz(args[0]);
+  case SYS_CORE_COUNT:
+    return syscall_core_count(args[0]);
   case SYS_IPC_CONTROL:
     return syscall_ipc_control(od_arg(args[0]), (int)args[1], args[2]);
   case SYS_SIGNAL_SEND:

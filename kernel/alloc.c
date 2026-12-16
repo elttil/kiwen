@@ -73,6 +73,20 @@ WARN_UNUSED err_t task_alloc_reduce(int od, u64 limit) {
   return ERROR_SUCCESS;
 }
 
+WARN_UNUSED err_t task_alloc_query(int od, struct ubuf out_limit,
+                                   struct ubuf out_left) {
+  struct object *a;
+  GET_OD(od, &a);
+  if (OBJECT_TYPE_ALLOCATOR != a->type) {
+    return ERROR_INVALID_OD;
+  }
+  u64 limit;
+  u64 left;
+  frame_payer_measure(a, &limit, &left);
+  TRY(UBUF_PUT(out_limit, limit));
+  return UBUF_PUT(out_left, left);
+}
+
 void alloc_closed(struct object *obj) {
   // Nothing will allocate from its heap again, so its empty pages go now
   // and any that empties later goes as it does.

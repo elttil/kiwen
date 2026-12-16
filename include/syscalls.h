@@ -253,6 +253,14 @@ enum alloc_tier {
 // SYS_PROCESS_PARENT_PID(u64 *out_pid): the caller's parent's pid, init's
 // once that parent has exited, and 0 for init itself.
 #define SYS_PROCESS_PARENT_PID 107
+// SYS_ALLOC_QUERY(od, u64 *out_limit, u64 *out_left): the most frames a
+// draw on `od` could ever hold, and how many it could take now. Each is the
+// lowest along the allocators a draw is charged to, and with no reserve
+// among them, also what the machine has and has free.
+#define SYS_ALLOC_QUERY 108
+// SYS_CORE_COUNT(u64 *out): the cores running. Not gated: the machine's
+// shape, as SYS_TSC_MHZ is.
+#define SYS_CORE_COUNT 109
 #define SYS_ADJTIME 170
 
 // Signal numbers are the POSIX ones.

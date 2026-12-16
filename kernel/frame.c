@@ -641,6 +641,34 @@ u64 *frame_payer_close(struct object *alloc) {
   return bits;
 }
 
+// The walk charge() makes.
+void frame_payer_measure(struct object *alloc, u64 *limit, u64 *left) {
+  struct frame_held held = frame_lock_acquire();
+  struct object *pool = pool_of(alloc);
+  u64 lowest_limit = ALLOC_NO_LIMIT;
+  u64 lowest_left = ALLOC_NO_LIMIT;
+  for (struct object *a = alloc; a; a = a->as.allocator.minter) {
+    if (ALLOC_NO_LIMIT != a->as.allocator.limit) {
+      u64 cap = a->as.allocator.limit;
+      u64 room = cap - a->as.allocator.usage;
+      lowest_limit = (cap < lowest_limit) ? cap : lowest_limit;
+      lowest_left = (room < lowest_left) ? room : lowest_left;
+    }
+    if (a == pool) {
+      break;
+    }
+  }
+  if (!pool) {
+    u64 total = frame_count_total();
+    u64 unused = frame_count_free();
+    lowest_limit = (total < lowest_limit) ? total : lowest_limit;
+    lowest_left = (unused < lowest_left) ? unused : lowest_left;
+  }
+  frame_lock_release(&held);
+  *limit = lowest_limit;
+  *left = lowest_left;
+}
+
 bool frame_payer_lower(struct object *alloc, u64 limit) {
   struct frame_held held = frame_lock_acquire();
   if (limit > alloc->as.allocator.limit) {

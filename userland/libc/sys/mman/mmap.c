@@ -46,6 +46,11 @@ err_t sa_alloc_reduce(int allocator, u64 limit) {
   return syscall(SYS_ALLOC_REDUCE, allocator, limit, 0, 0, 0);
 }
 
+err_t sa_alloc_query(int allocator, u64 *out_limit, u64 *out_left) {
+  return syscall(SYS_ALLOC_QUERY, allocator, (u64)out_limit, (u64)out_left, 0,
+                 0);
+}
+
 err_t sa_mmap(void *addr, size_t length, int prot, int flags, int od,
               size_t offset, void **out) {
   return sa_mmap_from(g_default_allocator, addr, length, prot, flags, od,
