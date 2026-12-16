@@ -86,6 +86,13 @@ err_t fs_get_buf_once(int connection, int allocator, size_t length,
 err_t pread_buf_async(int connection, u64 buffer, size_t buffer_offset,
                       size_t count, size_t offset, int *out_reply_od);
 err_t pread_buf_result(int reply_od, size_t *out_n);
+// pread_buf_async() into `count` ranges of the buffer at once: the resource's
+// bytes from `offset` on fill ranges[0], then ranges[1], and so on. Collected
+// with pread_buf_result(), whose *out_n is the bytes read in all.
+// ERROR_OPERATION_NOT_SUPPORTED from a server that has no such read.
+err_t pread_bufv_async(int connection, u64 buffer,
+                       const struct fs_buf_range *ranges, size_t count,
+                       size_t offset, int *out_reply_od);
 err_t pwrite_buf_async(int connection, u64 buffer, size_t buffer_offset,
                        size_t count, size_t offset, int *out_reply_od);
 err_t pwrite_buf_result(int reply_od, size_t *out_n);

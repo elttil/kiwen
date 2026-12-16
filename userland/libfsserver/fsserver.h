@@ -61,6 +61,12 @@ struct fs_server_request {
   // CTL: where the answer goes, at most `out_max` bytes. As a READ's `buf`.
   void *out;
   size_t out_max;
+  // READ_BUFV: the ranges of the client's buffer the answer goes to, in
+  // order, as offsets from `buf`, which is the start of that buffer. At
+  // most `count` bytes go in, however much the ranges hold. Valid until the
+  // request is answered.
+  const struct fs_buf_range *ranges;
+  size_t range_count;
 
   // The bytes put at `buf` or `out` (READ, GETDENT, CTL) or written (WRITE).
   size_t length;
@@ -117,6 +123,9 @@ struct fs_server_ops {
   // O_NONBLOCK connection (fs_server_current_oflags()): it answers
   // ERROR_READ_WOULD_BLOCK at once instead. Waiting on a device is not that.
   err_t (*read)(struct fs_server_request *r);
+  // FS_OP_READ_BUFV: a read into r->ranges. Optional, may be NULL: the
+  // client is told ERROR_OPERATION_NOT_SUPPORTED and reads range by range.
+  err_t (*read_bufv)(struct fs_server_request *r);
   // Same O_NONBLOCK rule, with ERROR_WRITE_WOULD_BLOCK.
   err_t (*write)(struct fs_server_request *r);
   void (*close)(int connection); // optional, may be NULL

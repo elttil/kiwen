@@ -134,6 +134,8 @@ static size_t fs_request_wire_size(const struct fs_request *req) {
   case FS_OP_READ_BUF:
   case FS_OP_WRITE_BUF:
     return FS_REQUEST_HEADER_SIZE + sizeof(req->buffer_offset);
+  case FS_OP_READ_BUFV:
+    return FS_REQUEST_HEADER_SIZE + (size_t)req->arg * sizeof(req->ranges[0]);
   default:
     return FS_REQUEST_HEADER_SIZE;
   }
@@ -525,6 +527,21 @@ err_t pread_buf_async(int connection, u64 buffer, size_t buffer_offset,
 
 err_t pread_buf_result(int reply_od, size_t *out_n) {
   return buffer_result(reply_od, out_n);
+}
+
+err_t pread_bufv_async(int connection, u64 buffer,
+                       const struct fs_buf_range *ranges, size_t count,
+                       size_t offset, int *out_reply_od) {
+  if (0 == count || count > FS_BUFV_MAX) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
+  g_req.op = FS_OP_READ_BUFV;
+  g_req.handle = buffer;
+  g_req.arg = count;
+  g_req.offset = offset;
+  memcpy(g_req.ranges, ranges, count * sizeof(ranges[0]));
+  return send_request_status_ex(connection, &g_req, out_reply_od, -1);
 }
 
 err_t pwrite_buf_async(int connection, u64 buffer, size_t buffer_offset,

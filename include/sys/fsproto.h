@@ -89,7 +89,21 @@ enum {
   // dropped. The server closes its end when the directory is removed or a
   // message cannot be paid for. Optional (ERROR_OPERATION_NOT_SUPPORTED).
   FS_OP_WATCH = 23,
+  // FS_OP_READ_BUF into several ranges of buffer `handle` at once: the
+  // resource's bytes from `offset` on fill ranges[0], then ranges[1], and so
+  // on. `arg` is how many ranges there are, at most FS_BUFV_MAX.
+  // reply.length is the bytes read in all, which may end inside any range.
+  // Optional (ERROR_OPERATION_NOT_SUPPORTED): a caller then reads each range
+  // with its own FS_OP_READ_BUF.
+  FS_OP_READ_BUFV = 24,
 };
+
+// One range of a buffer, for FS_OP_READ_BUFV.
+struct fs_buf_range {
+  u64 buffer_offset;
+  u64 length;
+};
+#define FS_BUFV_MAX 256
 
 // One GETDENT record: a struct dirent cut after its name's NUL, padded so the
 // next record's d_off is aligned.
@@ -120,6 +134,7 @@ struct fs_request {
     char path[FS_PATH_MAX]; // OPEN, MKDIR, UNLINK, RMDIR, RENAME, WATCH
     u8 data[FS_DATA_MAX];   // WRITE, RENAME, CTL
     u64 buffer_offset;      // READ_BUF, WRITE_BUF
+    struct fs_buf_range ranges[FS_BUFV_MAX]; // READ_BUFV
   };
 };
 _Static_assert(32 == offsetof(struct fs_request, path), "fs_request is ABI");

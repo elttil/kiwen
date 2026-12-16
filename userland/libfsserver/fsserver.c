@@ -725,6 +725,7 @@ bool fs_server_complete(struct fs_server_request *r, err_t status) {
     reply->length = data_len;
     break;
   case FS_OP_READ_BUF:
+  case FS_OP_READ_BUFV:
   case FS_OP_WRITE_BUF:
     reply->length = length < r->count ? length : r->count;
     break;
@@ -1033,6 +1034,67 @@ static void handle_read_buf(struct fs_server_request *r, struct fs_request *req,
   r->buf = at;
   r->count = req->arg < g_transfer_max ? req->arg : g_transfer_max;
   run_read(r, req);
+}
+
+// Every range inside the buffer, and the bytes they hold in all.
+static bool bufv_ranges(const struct fs_server_buffer *b,
+                        const struct fs_buf_range *ranges, u64 count,
+                        u64 *out_total) {
+  u64 total = 0;
+  for (u64 i = 0; i < count; i++) {
+    if (ranges[i].buffer_offset > b->length ||
+        ranges[i].length > b->length - ranges[i].buffer_offset) {
+      return false;
+    }
+    if (__builtin_add_overflow(total, ranges[i].length, &total)) {
+      return false;
+    }
+  }
+  *out_total = total;
+  return true;
+}
+
+static void handle_read_bufv(struct fs_server_request *r,
+                             struct fs_request *req, size_t body_len) {
+  u64 total;
+  if (!g_ops->read_bufv) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  if (0 == req->arg || req->arg > FS_BUFV_MAX ||
+      body_len < req->arg * sizeof(req->ranges[0])) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  struct fs_server_buffer *buffer = buffer_find(r->conn, req->handle);
+  if (!buffer) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  if (!bufv_ranges(buffer, req->ranges, req->arg, &total)) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  if (!fs_conn_readable(r->conn)) {
+    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    return;
+  }
+  if (!request_offset(r->conn, req->offset, &r->at_cursor, &r->offset)) {
+    fs_server_complete(r, ERROR_OD_HAS_NO_LSEEK);
+    return;
+  }
+  buffer->in_flight++;
+  r->transfer = buffer;
+  r->buf = buffer->base;
+  r->count = total < g_transfer_max ? total : g_transfer_max;
+  // The ranges lie in the received request, held until it is answered.
+  r->ranges = req->ranges;
+  r->range_count = req->arg;
+  r->input = g_receive;
+  g_receive->held = true;
+  r->flags = r->conn->oflags;
+  cursor_begin(r);
+  op_returned(r, g_ops->read_bufv(r));
 }
 
 static void run_write(struct fs_server_request *r, struct fs_request *req) {
@@ -1388,6 +1450,9 @@ static void handle(struct fs_server_request *r, struct fs_request *req,
     return;
   case FS_OP_READ_BUF:
     handle_read_buf(r, req, body_len);
+    return;
+  case FS_OP_READ_BUFV:
+    handle_read_bufv(r, req, body_len);
     return;
   case FS_OP_WRITE:
     handle_write(r, req, body_len);
