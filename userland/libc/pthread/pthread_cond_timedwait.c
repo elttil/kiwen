@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include "abstime.h"
+#include <errno.h>
 #include <error.h>
 #include <futex.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <time.h>
 
@@ -55,6 +57,9 @@ int pthread_cond_timedwait(pthread_cond_t *restrict cond,
 
   pthread_mutex_lock(&cond->m);
 
+  // Still linked: nothing woke us, so the deadline passed.
+  bool timed_out = (1 == node.barrier);
+
   // barrier is still 1 only while the node is linked; signal and broadcast
   // unlink before clearing it, so the waiter must not unlink again.
   if (1 == node.barrier) {
@@ -78,6 +83,9 @@ int pthread_cond_timedwait(pthread_cond_t *restrict cond,
 
   if (mutex) {
     pthread_mutex_lock(mutex);
+  }
+  if (timed_out) {
+    return ETIMEDOUT;
   }
   return 0;
 }
