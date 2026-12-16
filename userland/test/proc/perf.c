@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mount_table.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/usage.h>
 #include <sys/usageproto.h>
@@ -155,4 +157,67 @@ TEST_CASE(metric_usage_snapshot_cost, 60000, TEST_NO_STRESS) {
   test_metric("usaged_processes_ns",
               (int64_t)time_usaged(od, USAGE_OP_PROCESSES, &processes,
                                    sizeof(processes)));
+}
+
+#define OKSH_RUNS 300
+
+// From fork to reap, with the output read off a pipe as the shell writes it.
+static u64 oksh_echo_ns(void) {
+  char *argv[] = {"/bin/oksh", "-c", "echo hello world", NULL};
+  int ends[2];
+  REQUIRE_POSIX(pipe(ends));
+  fflush(NULL);
+  u64 start = test_now_ns();
+  int child;
+  pid_t pid = fork_handle(&child);
+  REQUIRE_POSIX(pid);
+  if (0 == pid) {
+    close(ends[0]);
+    if (1 != ends[1]) {
+      dup2(ends[1], 1);
+      close(ends[1]);
+    }
+    execv(argv[0], argv);
+    _exit(CHILD_EXEC_RETURNED);
+  }
+  close(ends[1]);
+  char out[32];
+  size_t length = 0;
+  for (;;) {
+    ssize_t n = read(ends[0], out + length, sizeof(out) - 1 - length);
+    if (n <= 0) {
+      break;
+    }
+    length += (size_t)n;
+  }
+  u8 code = 0;
+  CHECK_OK(waitod(child, &code, NULL));
+  u64 ns = test_now_ns() - start;
+  close(child);
+  close(ends[0]);
+  out[length] = '\0';
+  CHECK_EQ(code, 0);
+  CHECK_STR_EQ(out, "hello world\n");
+  return ns;
+}
+
+static int u64_compare(const void *a, const void *b) {
+  u64 x = *(const u64 *)a;
+  u64 y = *(const u64 *)b;
+  return (x > y) - (x < y);
+}
+
+// The median and minimum, as runs right after boot are slowed by services
+// still starting.
+TEST_CASE(metric_oksh_echo, 60000, TEST_NO_STRESS | TEST_SERIAL) {
+  // Fetches oksh from the disk for the runs after.
+  (void)oksh_echo_ns();
+
+  static u64 ns[OKSH_RUNS];
+  for (int i = 0; i < OKSH_RUNS; i++) {
+    ns[i] = oksh_echo_ns();
+  }
+  qsort(ns, OKSH_RUNS, sizeof(ns[0]), u64_compare);
+  test_metric("oksh_echo_median_us", (int64_t)(ns[OKSH_RUNS / 2] / 1000));
+  test_metric("oksh_echo_min_us", (int64_t)(ns[0] / 1000));
 }
