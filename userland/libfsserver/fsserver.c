@@ -37,6 +37,10 @@ enum { FS_SERVER_ENTRY_CLIENT, FS_SERVER_ENTRY_WATCHED, FS_SERVER_ENTRY_POLL };
 struct fs_server_entry {
   bool in_use;
   int od;
+  // Unique to this use of the slot, and the kpoll identifier it is
+  // registered under. The od and the slot can both be reused within one
+  // kpoll batch; this cannot.
+  u64 generation;
   int kind;
   // KEVENT_* mask. Dispatch matches on it too, since one od can hold
   // more than one entry.
@@ -81,6 +85,7 @@ static int g_entries_cap;
 // Highest index ever used, +1, and the bound of every scan. Monotonic:
 // freed slots below it are reused.
 static int g_entries_high_water = 0;
+static u64 g_next_generation = 0;
 // Lazy, so fs_server_watch_od() works before fs_server_run() starts.
 static int g_kpoll_od = -1;
 
@@ -149,6 +154,7 @@ static struct fs_server_entry *add_entry(int od, int kind,
   *e = (struct fs_server_entry){
       .in_use = true,
       .od = od,
+      .generation = ++g_next_generation,
       .kind = kind,
       .flags = flags,
       .on_ready = on_ready,
@@ -174,6 +180,7 @@ static struct fs_server_entry *add_entry(int od, int kind,
   ev.flags = flags;
   // Echoed back on every event, so dispatch finds the entry directly.
   ev.object = e;
+  ev.identifier = e->generation;
   // NULL nchanges: apply the change without waiting.
   err_t err;
   if (ERROR_SUCCESS != (err = kpoll(g_kpoll_od, &ev, 1, NULL, 0))) {
@@ -195,9 +202,8 @@ static bool buffer_held(const u64 *held, u64 id) {
   return 0 != (held[id / 64] & ((u64)1 << (id % 64)));
 }
 
-// Removes every entry for `od`, not just the first: KEVENT_DEL_OD
-// tears down every listener on that od in one call, so a surviving row
-// would be stale and never fire again.
+// Removes every entry for `od`, not just the first. KEVENT_DEL_OD matches
+// (od, identifier), so each entry's listener is torn down on its own.
 static void remove_entry(int od) {
   bool found = false;
   bool was_client = false;
@@ -208,6 +214,12 @@ static void remove_entry(int od) {
       continue;
     }
     e->in_use = false;
+    struct kevent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.od = od;
+    ev.mod = KEVENT_DEL_OD;
+    ev.identifier = e->generation;
+    kpoll(g_kpoll_od, &ev, 1, NULL, 0);
     for (int w = 0; w < FS_SERVER_BUFFER_WORDS; w++) {
       held[w] |= e->buffers[w];
       e->buffers[w] = 0;
@@ -222,12 +234,6 @@ static void remove_entry(int od) {
   if (!found) {
     return;
   }
-
-  struct kevent ev;
-  memset(&ev, 0, sizeof(ev));
-  ev.od = od;
-  ev.mod = KEVENT_DEL_OD;
-  kpoll(g_kpoll_od, &ev, 1, NULL, 0);
 
   if (was_client) {
     buffers_drop(held);
@@ -464,6 +470,7 @@ static bool client_listen(struct fs_server_entry *conn, bool listen) {
   ev.mod = listen ? KEVENT_ADD_OD : KEVENT_DEL_OD;
   ev.flags = conn->flags;
   ev.object = conn;
+  ev.identifier = conn->generation;
   err_t e;
   if (ERROR_SUCCESS != (e = kpoll(g_kpoll_od, &ev, 1, NULL, 0))) {
     LOG("listen od=%d %d failed: %s (%d)\n", conn->od, (int)listen,
@@ -1539,10 +1546,12 @@ void fs_server_dispatch(void) {
 
   for (size_t i = 0; i < nevents; i++) {
     int od = g_events[i].od;
+    u64 generation = g_events[i].identifier;
     struct fs_server_entry *e = g_events[i].object;
     // An earlier event in this batch can have removed the entry, or
-    // removed it and handed the slot to another od.
-    if (!e || !e->in_use || e->od != od || e->held ||
+    // removed it and handed the slot to a new entry, even one on the same
+    // reused od.
+    if (!e || !e->in_use || e->generation != generation || e->held ||
         (e->flags && !(g_events[i].flags & e->flags))) {
 #if FS_SERVER_DIAG
       logmsg("fsserver", "DIAG stale event od=%d flags=%u object=%p\n", od,
@@ -1581,7 +1590,7 @@ void fs_server_dispatch(void) {
       g_current_ctx = NULL;
       g_current_ctx_type = 0;
       g_current_oflags = 0;
-      if (!handled || !e->in_use || e->od != od || e->held ||
+      if (!handled || !e->in_use || e->generation != generation || e->held ||
           -1 != e->cursor_reply) {
         break;
       }
