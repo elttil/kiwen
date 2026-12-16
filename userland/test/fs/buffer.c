@@ -3,6 +3,7 @@
 #include <async_fs.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fs_buffer.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -282,6 +283,49 @@ TEST_CASE(read_buf_survives_truncation, 120000, 0) {
   }
   close(fd);
   CHECK_EQ(test_wait(child, 60000), 0);
+  free(want);
+  scratch_done(dir);
+}
+
+// fs_buffer_read() and fs_buffer_write() move the bytes to and from where
+// in the buffer the caller says, and nowhere else.
+TEST(fs_buffer_transfers_where_asked) {
+  char dir[FS_PATH], path[FS_PATH];
+  scratch_make(dir, sizeof(dir), "fsb");
+  path_join(path, sizeof(path), dir, "f");
+  uint8_t *want = malloc(FILE_BYTES);
+  REQUIRE(want);
+  pattern_fill(want, FILE_BYTES, 7, 0);
+  REQUIRE(make_file(path, want, FILE_BYTES));
+
+  int fd = open(path, O_RDWR);
+  REQUIRE_POSIX(fd);
+  struct fs_buffer b;
+  REQUIRE_OK(fs_buffer_open(&b, fd, sa_default_allocator(), BUFFER_BYTES));
+
+  // More than the file holds: every reply short of it is asked again.
+  size_t n = 0;
+  CHECK_OK(fs_buffer_read(&b, 0, BUFFER_BYTES, 0, &n));
+  CHECK_EQ(n, FILE_BYTES);
+  CHECK_EQ(pattern_find_mismatch(b.base, FILE_BYTES, 7, 0), -1);
+
+  // Unaligned on both sides, past the first read, which it leaves alone.
+  CHECK_OK(fs_buffer_read(&b, 400001, 5000, 777, &n));
+  CHECK_EQ(n, 5000);
+  CHECK_EQ(pattern_find_mismatch(b.base + 400001, 5000, 7, 777), -1);
+  CHECK_EQ(pattern_find_mismatch(b.base, FILE_BYTES, 7, 0), -1);
+
+  CHECK_OK(fs_buffer_read(&b, 0, 100, FILE_BYTES, &n));
+  CHECK_EQ(n, 0);
+
+  pattern_fill(b.base + 450000, 10000, 9, 0);
+  CHECK_OK(fs_buffer_write(&b, 450000, 10000, 50, &n));
+  CHECK_EQ(n, 10000);
+  pattern_fill(want + 50, 10000, 9, 0);
+
+  fs_buffer_close(&b);
+  close(fd);
+  check_file(path, want, FILE_BYTES);
   free(want);
   scratch_done(dir);
 }

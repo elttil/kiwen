@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: 0BSD
+// Copyright (C) 2026 Anton Kling <anton@kling.gg>
+#ifndef FS_BUFFER_H
+#define FS_BUFFER_H
+#ifdef __cplusplus
+extern "C" {
+#endif
+#include <error.h>
+#include <stddef.h>
+#include <typedefs.h>
+
+// Memory shared with the server behind one connection: the server reads a
+// resource's bytes straight into it and writes them straight out of it, so
+// they never travel in a message. The caller decides what lies where in it.
+struct fs_buffer {
+  // The caller's, and it stays open until fs_buffer_close().
+  int connection;
+  int shm;
+  // What pread_buf_async() and pwrite_buf_async() take.
+  u64 handle;
+  // Our mapping of it.
+  u8 *base;
+  size_t length;
+};
+
+// Creates `length` bytes of shared memory charged to `allocator`, maps it
+// here and attaches it to `connection`. Every page of it is backed from then
+// on. It never grows.
+err_t fs_buffer_open(struct fs_buffer *b, int connection, int allocator,
+                     size_t length);
+// Detaches, unmaps and closes the memory. Not `connection`.
+void fs_buffer_close(struct fs_buffer *b);
+// fs_buffer_close() that hands the memory's od to the caller instead of
+// closing it, for a caller that passes the bytes on, such as to an exec.
+int fs_buffer_take(struct fs_buffer *b);
+
+// The resource's bytes [offset, offset + count) to b->base + at. Waits
+// without limit, and asks again for what a reply falls short of, so
+// *out_n < count is the end of the resource; on a pipe or socket that means
+// waiting for all of `count`. `offset` may be FS_OFFSET_CURSOR. On an error
+// *out_n is what arrived before it.
+err_t fs_buffer_read(struct fs_buffer *b, size_t at, size_t count, u64 offset,
+                     size_t *out_n);
+// The `count` bytes the caller put at b->base + at, to the resource at
+// `offset`. As fs_buffer_read(), with *out_n < count only when the server
+// takes no more.
+err_t fs_buffer_write(struct fs_buffer *b, size_t at, size_t count, u64 offset,
+                      size_t *out_n);
+
+#ifdef __cplusplus
+}
+#endif
+#endif // FS_BUFFER_H

@@ -86,7 +86,7 @@ SYS_OBJ=sys/ioctl.o sys/select.o sys/time/gettimeofday.o sys/random/randomfill.o
 
 CTYPE_OBJ=ctype/isalnum.o ctype/isblank.o ctype/isgraph.o ctype/ispunct.o ctype/isxdigit.o ctype/isalpha.o ctype/iscntrl.o ctype/islower.o ctype/isspace.o ctype/tolower.o ctype/isascii.o  ctype/isdigit.o  ctype/isprint.o  ctype/isupper.o  ctype/toupper.o
 
-OBJ=crti.o crt0.o crt1.o crtn.o systemcall.o setup.o tls.o ubsan.o mount_table.o path_resolve.o sandbox.o async_fs.o embedded_blob.o log.o $(STDIO_OBJ) $(STRING_OBJ) $(UNISTD_OBJ) $(ERRNO_OBJ) $(FCNTL_OBJ) $(ASSERT_OBJ) $(SIGNAL_OBJ) $(SETJMP_OBJ) $(MALLOC_OBJ) $(SYS_OBJ) $(MATH_OBJ) $(TB_OBJ) $(CTYPE_OBJ) $(STDLIB_OBJ) $(DIRENT_OBJ) $(TIME_OBJ) $(ARPA_OBJ) $(LIBGEN_OBJ) $(POLL_OBJ) $(SOCKET_OBJ) $(TERMIOS_OBJ) $(PWD_OBJ) $(PTHREAD_OBJ) $(SA_THREAD_OBJ) $(FUTEX_OBJ) $(SCHED_OBJ) $(NETDB_OBJ)
+OBJ=crti.o crt0.o crt1.o crtn.o systemcall.o setup.o tls.o ubsan.o mount_table.o path_resolve.o sandbox.o async_fs.o fs_buffer.o embedded_blob.o log.o $(STDIO_OBJ) $(STRING_OBJ) $(UNISTD_OBJ) $(ERRNO_OBJ) $(FCNTL_OBJ) $(ASSERT_OBJ) $(SIGNAL_OBJ) $(SETJMP_OBJ) $(MALLOC_OBJ) $(SYS_OBJ) $(MATH_OBJ) $(TB_OBJ) $(CTYPE_OBJ) $(STDLIB_OBJ) $(DIRENT_OBJ) $(TIME_OBJ) $(ARPA_OBJ) $(LIBGEN_OBJ) $(POLL_OBJ) $(SOCKET_OBJ) $(TERMIOS_OBJ) $(PWD_OBJ) $(PTHREAD_OBJ) $(SA_THREAD_OBJ) $(FUTEX_OBJ) $(SCHED_OBJ) $(NETDB_OBJ)
 all: libc.a crt0.o
 
 ifeq ($(IPC_CALL_SYSCALL),1)
