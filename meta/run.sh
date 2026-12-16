@@ -58,6 +58,7 @@ SMP_ARGS="-smp $CORES,sockets=1,cores=$CORES,threads=1,maxcpus=$CORES"
 
 $QEMU -enable-kvm -cpu qemu64,+invtsc $MACHINE_ARGS $SMP_ARGS -no-reboot -no-shutdown -m 2G $DISPLAY_ARGS $AUDIO_ARGS\
 	-chardev stdio,id=char0,logfile=$LOG_FILE,signal=off \
+	-device virtio-keyboard-pci -device virtio-mouse-pci \
 	-serial chardev:char0 \
 	-drive id=disk,file=$DISK_IMG,if=none \
 	-device ahci,id=ahci -device ide-hd,drive=disk,bus=ahci.0 \
