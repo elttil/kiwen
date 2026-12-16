@@ -31,6 +31,8 @@ struct stream {
   int reply_od;
   u32 have, pos;
   u8 buf[512];
+  // Its server went away or broke the protocol: nothing more is read.
+  bool ended;
 };
 
 // struct display_request is sent to the display driver on it.
@@ -51,11 +53,31 @@ static int present_reply = -1;
 // The display driver sends a struct display_event on it when the screen
 // changes.
 static int listener;
-// struct input_key and struct input_mouse from ps2d.
-static struct stream keyboard, mouse;
+// Input drivers send a struct input_announce on it for each of their
+// streams.
+static int input_od;
+
+// One announced stream of struct input_key or struct input_mouse.
+struct source {
+  u32 kind; // INPUT_SOURCE_*
+  struct stream stream;
+  // INPUT_SOURCE_KEYBOARD: the keys it holds down.
+  bool down[OUTPUT_KEY_CODES];
+  // INPUT_SOURCE_MOUSE: the OUTPUT_BUTTON_* it holds down.
+  uint32_t buttons;
+};
+#define MAX_SOURCES 8
+static struct source sources[MAX_SOURCES];
+static size_t num_sources;
+
+// How many sources hold each key down. A key is pressed for the clients when
+// the first source presses it and released when the last one lets it go.
+static u8 key_holders[OUTPUT_KEY_CODES];
+
 // The mouse only says how far it moved; where the pointer is, is kept here.
 static int32_t pointer_x, pointer_y;
-static uint32_t buttons; // OUTPUT_BUTTON_* held now
+// The OUTPUT_BUTTON_* any source holds down, as the clients were last told.
+static uint32_t buttons;
 
 // The od mounted at `path`, which the programs started from here then no
 // longer find by that name.
@@ -178,19 +200,13 @@ bool output_open(void) {
   if (!take_mount("/ipc/display", &display_od)) {
     return false;
   }
-  if (!take_mount("/ipc/keyboard", &keyboard.od)) {
-    return false;
-  }
-  if (!take_mount("/ipc/mouse", &mouse.od)) {
+  if (!take_mount("/ipc/input", &input_od)) {
     return false;
   }
   if (!keep_private(display_od)) {
     return false;
   }
-  if (!keep_private(keyboard.od)) {
-    return false;
-  }
-  if (!keep_private(mouse.od)) {
+  if (!keep_private(input_od)) {
     return false;
   }
 
@@ -275,21 +291,42 @@ static bool listener_poll(void) {
 }
 
 // The next `size`-byte event of `s`, never waiting. False if there is none
-// yet.
+// yet, or none ever again once s->ended is set.
 static bool stream_next(struct stream *s, void *out, size_t size) {
   size_t want = sizeof(s->buf) / size * size;
   if (s->pos + size > s->have) {
     s->have = 0;
     s->pos = 0;
+    if (s->ended) {
+      return false;
+    }
     if (s->pending) {
       size_t n = 0;
       if (0 == pread_result_poll(s->reply_od, s->buf, want, &n)) {
         return false;
       }
       s->pending = false;
+      // A read for whole events is answered with at least one.
+      if (0 == n) {
+        LOG("input source on od %d ended: %s (errno %d)\n", s->od,
+            strerror(errno), errno);
+        s->ended = true;
+        return false;
+      }
+      if (0 != n % size) {
+        LOG("input source on od %d sent %zu bytes, not whole %zu-byte "
+            "events\n",
+            s->od, n, size);
+        s->ended = true;
+        return false;
+      }
       s->have = (u32)n;
     }
-    if (-1 != read_async(s->od, want, &s->reply_od)) {
+    if (-1 == read_async(s->od, want, &s->reply_od)) {
+      LOG("reading input source on od %d failed: %s (errno %d)\n", s->od,
+          strerror(errno), errno);
+      s->ended = true;
+    } else {
       s->pending = true;
       // The answer arrives on an od of its own.
       keep_private(s->reply_od);
@@ -303,36 +340,141 @@ static bool stream_next(struct stream *s, void *out, size_t size) {
   return true;
 }
 
-bool output_poll(struct output_events *out) {
-  out->resized = false;
-  out->num_keys = 0;
-  out->num_pointer = 0;
-  out->pointer_tail_is_motion = false;
-  if (-1 != present_reply) {
-    if (!present_poll()) {
-      return false;
+// Adds every source announced on input_od since the last call.
+static void input_accept(void) {
+  for (;;) {
+    struct input_announce a;
+    u64 length = 0;
+    int od = -1;
+    u64 n_ods = 0;
+    err_t e = sa_ipc_recv(input_od, &a, sizeof(a), &length, &od, 1, &n_ods, 0);
+    if (ERROR_READ_WOULD_BLOCK == e) {
+      return;
     }
-  }
-  if (!listener_poll()) {
-    return false;
-  }
-  for (; out->num_keys < OUTPUT_MAX_KEYS;) {
-    struct input_key key;
-    if (!stream_next(&keyboard, &key, sizeof(key))) {
-      break;
+    if (ERROR_SUCCESS != e) {
+      LOG("receiving input sources failed, taking no more: %s (%d)\n",
+          error_name(e), e);
+      sa_close(input_od);
+      input_od = -1;
+      return;
     }
-    // A Wayland client repeats a held key itself.
-    if (INPUT_KEY_REPEATED == key.value) {
+    if (1 != n_ods) {
+      LOG("an input source was announced with %lu ods\n", (unsigned long)n_ods);
+      sa_close(od);
       continue;
     }
-    out->keys[out->num_keys].code = key.code;
-    out->keys[out->num_keys].pressed = INPUT_KEY_PRESSED == key.value;
-    out->num_keys++;
+    if (sizeof(a) != length) {
+      LOG("an input source was announced in %lu bytes\n",
+          (unsigned long)length);
+      sa_close(od);
+      continue;
+    }
+    if (INPUT_SOURCE_KEYBOARD != a.kind) {
+      if (INPUT_SOURCE_MOUSE != a.kind) {
+        LOG("an input source of unknown kind %u was announced\n", a.kind);
+        sa_close(od);
+        continue;
+      }
+    }
+    if (MAX_SOURCES == num_sources) {
+      LOG("more than %d input sources, ignoring a new one\n", MAX_SOURCES);
+      sa_close(od);
+      continue;
+    }
+    if (!keep_private(od)) {
+      sa_close(od);
+      continue;
+    }
+    struct source *src = &sources[num_sources];
+    memset(src, 0, sizeof(*src));
+    src->kind = a.kind;
+    src->stream.od = od;
+    num_sources++;
+    LOG("input source %s on od %d\n",
+        INPUT_SOURCE_KEYBOARD == a.kind ? "keyboard" : "mouse", od);
   }
+}
+
+static void key_emit(struct output_events *out, u16 code, bool pressed) {
+  out->keys[out->num_keys].code = code;
+  out->keys[out->num_keys].pressed = pressed;
+  out->num_keys++;
+}
+
+static void key_press(struct source *src, u16 code, struct output_events *out) {
+  if (src->down[code]) {
+    return;
+  }
+  src->down[code] = true;
+  key_holders[code]++;
+  if (1 == key_holders[code]) {
+    key_emit(out, code, true);
+  }
+}
+
+// A key the source does not hold, such as one held since before its driver
+// started, is ignored.
+static void key_release(struct source *src, u16 code,
+                        struct output_events *out) {
+  if (!src->down[code]) {
+    return;
+  }
+  src->down[code] = false;
+  key_holders[code]--;
+  if (0 == key_holders[code]) {
+    key_emit(out, code, false);
+  }
+}
+
+// Tells the clients where the pointer is and what every source holds now.
+static void pointer_emit(struct output_events *out) {
+  uint32_t held = 0;
+  for (size_t i = 0; i < num_sources; i++) {
+    held |= sources[i].buttons;
+  }
+  bool is_motion = held == buttons;
+  buttons = held;
+  output_pointer_add(out, pointer_x, pointer_y, buttons, is_motion);
+}
+
+// Reads `src` as far as `out` has room.
+static void keyboard_read(struct source *src, struct output_events *out) {
+  for (; out->num_keys < OUTPUT_MAX_KEYS;) {
+    struct input_key key;
+    if (!stream_next(&src->stream, &key, sizeof(key))) {
+      return;
+    }
+    // Clients are told of no key past these.
+    if (key.code >= OUTPUT_KEY_CODES) {
+      continue;
+    }
+    switch (key.value) {
+    case INPUT_KEY_PRESSED:
+      key_press(src, key.code, out);
+      break;
+    case INPUT_KEY_RELEASED:
+      key_release(src, key.code, out);
+      break;
+    // A Wayland client repeats a held key itself.
+    case INPUT_KEY_REPEATED:
+      break;
+    default:
+      LOG("input source on od %d sent key value %u\n", src->stream.od,
+          key.value);
+      // Nothing more it sent is believed.
+      src->stream.ended = true;
+      src->stream.have = 0;
+      src->stream.pos = 0;
+      return;
+    }
+  }
+}
+
+static void mouse_read(struct source *src, struct output_events *out) {
   for (; out->num_pointer < OUTPUT_MAX_POINTER;) {
     struct input_mouse moved;
-    if (!stream_next(&mouse, &moved, sizeof(moved))) {
-      break;
+    if (!stream_next(&src->stream, &moved, sizeof(moved))) {
+      return;
     }
     pointer_x += moved.dx;
     pointer_y += moved.dy;
@@ -349,9 +491,70 @@ bool output_poll(struct output_events *out) {
       pointer_y = (int32_t)info.height - 1;
     }
     // INPUT_MOUSE_* and OUTPUT_BUTTON_* are the same bits.
-    bool is_motion = moved.buttons == buttons;
-    buttons = moved.buttons;
-    output_pointer_add(out, pointer_x, pointer_y, buttons, is_motion);
+    src->buttons = moved.buttons;
+    pointer_emit(out);
+  }
+}
+
+// Lets go of what an ended source holds, as far as `out` has room. True once
+// it holds nothing.
+static bool source_let_go(struct source *src, struct output_events *out) {
+  for (u16 code = 0; code < OUTPUT_KEY_CODES; code++) {
+    if (!src->down[code]) {
+      continue;
+    }
+    if (OUTPUT_MAX_KEYS == out->num_keys) {
+      return false;
+    }
+    key_release(src, code, out);
+  }
+  if (0 != src->buttons) {
+    if (OUTPUT_MAX_POINTER == out->num_pointer) {
+      return false;
+    }
+    src->buttons = 0;
+    pointer_emit(out);
+  }
+  return true;
+}
+
+bool output_poll(struct output_events *out) {
+  out->resized = false;
+  out->num_keys = 0;
+  out->num_pointer = 0;
+  out->pointer_tail_is_motion = false;
+  if (-1 != present_reply) {
+    if (!present_poll()) {
+      return false;
+    }
+  }
+  if (!listener_poll()) {
+    return false;
+  }
+  if (-1 != input_od) {
+    input_accept();
+  }
+  for (size_t i = 0; i < num_sources;) {
+    struct source *src = &sources[i];
+    if (INPUT_SOURCE_KEYBOARD == src->kind) {
+      keyboard_read(src, out);
+    } else {
+      mouse_read(src, out);
+    }
+    if (!src->stream.ended) {
+      i++;
+      continue;
+    }
+    if (!source_let_go(src, out)) {
+      i++;
+      continue;
+    }
+    if (src->stream.pending) {
+      sa_close(src->stream.reply_od);
+    }
+    sa_close(src->stream.od);
+    num_sources--;
+    *src = sources[num_sources];
   }
   return true;
 }

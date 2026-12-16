@@ -1,8 +1,7 @@
 exec     = /bin/wlcomp /bin/terminal
 provides = wayland as /ipc/wayland
+provides = input as /ipc/input
 requires = display as /ipc/display
-requires = keyboard as /ipc/keyboard ro
-requires = mouse as /ipc/mouse ro
 requires = root:/ as /
 requires = dev:/ as /dev/ optional
 requires = net as /ipc/net optional

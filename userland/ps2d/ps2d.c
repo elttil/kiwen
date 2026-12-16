@@ -523,28 +523,32 @@ static const struct fs_server_ops ps2d_ops = {
 };
 
 int main(int argc, char **argv) {
-  if (argc < 5) {
-    printf("usage: %s <keyboard-attach-path> <mouse-attach-path> "
-           "<data-port-path> <status-port-path>\n",
+  if (argc < 4) {
+    printf("usage: %s <input-path> <data-port-path> <status-port-path> "
+           "[<keyboard-irq-path> <mouse-irq-path>]\n",
            argc > 0 ? argv[0] : "ps2d");
     return 1;
   }
 
   LOG("started\n");
 
-  if (-1 == mount_table_resolve(argv[1], &keyboard_conn, NULL) ||
-      -1 == mount_table_resolve(argv[2], &mouse_conn, NULL) ||
-      -1 == mount_table_resolve(argv[3], &ps2d_data_port, NULL) ||
-      -1 == mount_table_resolve(argv[4], &ps2d_status_port, NULL)) {
-    LOG("one of our expected capabilities isn't in our mount table: %s "
-        "(errno %d)\n",
-        strerror(errno), errno);
+  int input;
+  if (-1 == mount_table_resolve(argv[1], &input, NULL)) {
+    LOG("'%s' not in our mount table\n", argv[1]);
+    return 1;
+  }
+  if (-1 == mount_table_resolve(argv[2], &ps2d_data_port, NULL)) {
+    LOG("'%s' not in our mount table\n", argv[2]);
+    return 1;
+  }
+  if (-1 == mount_table_resolve(argv[3], &ps2d_status_port, NULL)) {
+    LOG("'%s' not in our mount table\n", argv[3]);
     return 1;
   }
 
-  if (argc >= 7) {
-    if (-1 == mount_table_resolve(argv[5], &irqs[0].od, NULL) ||
-        -1 == mount_table_resolve(argv[6], &irqs[1].od, NULL)) {
+  if (argc >= 6) {
+    if (-1 == mount_table_resolve(argv[4], &irqs[0].od, NULL) ||
+        -1 == mount_table_resolve(argv[5], &irqs[1].od, NULL)) {
       LOG("no IRQ capabilities, polling only: %s (errno %d)\n", strerror(errno),
           errno);
       irqs[0].od = irqs[1].od = -1;
@@ -555,7 +559,24 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  LOG("serving '%s' and '%s'\n", argv[1], argv[2]);
+  // The compositor gets the writer of each new channel and reads events from
+  // it; we serve the reader.
+  err_t e;
+  struct input_announce keyboard = {.kind = INPUT_SOURCE_KEYBOARD};
+  if (ERROR_SUCCESS !=
+      (e = sa_ipc_call(input, &keyboard, sizeof(keyboard), NULL, 0,
+                       &keyboard_conn, TIMEOUT_IPC_DEFAULT))) {
+    LOG("announcing the keyboard failed: %s (%d)\n", error_name(e), e);
+    return 1;
+  }
+  struct input_announce mouse = {.kind = INPUT_SOURCE_MOUSE};
+  if (ERROR_SUCCESS != (e = sa_ipc_call(input, &mouse, sizeof(mouse), NULL, 0,
+                                        &mouse_conn, TIMEOUT_IPC_DEFAULT))) {
+    LOG("announcing the mouse failed: %s (%d)\n", error_name(e), e);
+    return 1;
+  }
+  sa_close(input);
+  LOG("announced a keyboard and a mouse on '%s'\n", argv[1]);
 
   int server_channels[] = {keyboard_conn, mouse_conn};
   irq_watch();

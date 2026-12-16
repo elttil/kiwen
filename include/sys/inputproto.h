@@ -4,7 +4,20 @@
 #define SYS_INPUTPROTO_H
 #include <typedefs.h>
 
-// What a read of "/ipc/keyboard" gives: one struct input_key for every key
+// An input driver reaches the compositor by sending a struct input_announce
+// on "input" for each stream it serves, with the writer of that stream's
+// channel attached. Reads of the channel then give events of `kind`.
+
+#define INPUT_SOURCE_KEYBOARD 1 // struct input_key
+#define INPUT_SOURCE_MOUSE 2    // struct input_mouse
+
+struct input_announce {
+  u32 kind; // INPUT_SOURCE_*
+  u32 reserved;
+};
+_Static_assert(8 == sizeof(struct input_announce), "input_announce is ABI");
+
+// What a read of a keyboard source gives: one struct input_key for every key
 // that went down or up, in order.
 
 #define INPUT_KEY_RELEASED 0
@@ -22,7 +35,7 @@ struct input_key {
 };
 _Static_assert(4 == sizeof(struct input_key), "input_key is ABI");
 
-// What a read of "/ipc/mouse" gives: one struct input_mouse for every
+// What a read of a mouse source gives: one struct input_mouse for every
 // movement or button change, in order.
 
 #define INPUT_MOUSE_LEFT (1 << 0)
