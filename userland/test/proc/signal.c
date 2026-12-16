@@ -184,7 +184,7 @@ static int signal_outside_subtree(void *arg) {
   CHECK_ERR(signal_by_pid(OD_SELF, getppid(), 0), ERROR_TASK_NOT_FOUND);
   errno = 0;
   CHECK_EQ(kill(sibling, SIGKILL), -1);
-  CHECK_EQ(errno, EPERM);
+  CHECK_EQ(errno, ESRCH);
   CHECK_OK(signal_by_pid(OD_SELF, getpid(), 0));
   CHECK_EQ(kill(getpid(), 0), 0);
   return CHILD_OK;
