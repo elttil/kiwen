@@ -16,6 +16,7 @@ int exec_mem_sandboxed_from_shm(int shm, size_t length, char *const argv[],
                                 const struct sandbox *sandbox) {
   struct sandbox_resolved resolved;
   if (-1 == __sandbox_resolve(sandbox, &resolved)) {
+    UNUSED(sa_close(shm));
     return -1;
   }
 
@@ -25,6 +26,7 @@ int exec_mem_sandboxed_from_shm(int shm, size_t length, char *const argv[],
 
   struct sv *args = allocarray(sizeof(struct sv), argc);
   if (!args && argc > 0) {
+    UNUSED(sa_close(shm));
     __sandbox_resolved_abandon(&resolved);
     __sandbox_resolved_free(&resolved);
     errno = ENOMEM;
@@ -81,6 +83,7 @@ int exec_mem_sandboxed_from_shm(int shm, size_t length, char *const argv[],
   return -1;
 
 abandon:
+  UNUSED(sa_close(shm));
   __sandbox_resolved_abandon(&resolved);
   __sandbox_resolved_free(&resolved);
   free(blob);

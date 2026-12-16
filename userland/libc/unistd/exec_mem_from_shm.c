@@ -17,6 +17,7 @@ int exec_mem_from_shm(int shm, size_t length, char *const argv[]) {
 
   struct sv *args = allocarray(sizeof(struct sv), argc);
   if (!args && argc > 0) {
+    UNUSED(sa_close(shm));
     errno = ENOMEM;
     return -1;
   }
@@ -27,6 +28,7 @@ int exec_mem_from_shm(int shm, size_t length, char *const argv[]) {
   size_t env_array_length;
   struct sv *env_array = __getenv_array(&env_array_length);
   if (!env_array) {
+    UNUSED(sa_close(shm));
     free(args);
     errno = ENOMEM;
     return -1;
@@ -35,6 +37,7 @@ int exec_mem_from_shm(int shm, size_t length, char *const argv[]) {
   size_t mounts_length;
   void *mounts = mount_table_export(&mounts_length);
   if (!mounts) {
+    UNUSED(sa_close(shm));
     __getenv_array_free(env_array, env_array_length);
     free(args);
     errno = ENOMEM;

@@ -227,6 +227,8 @@ err_t sa_exec_shm_from(int allocator, int shm, size_t length, struct sv *args,
 err_t sa_exec_shm(int shm, size_t length, struct sv *args, u32 number_of_args,
                   struct sv *envs, u32 number_of_envs, const void *mounts,
                   u64 mounts_length);
+// The same with the caller's environment and mount table. `shm` is consumed
+// here too, whatever fails.
 int exec_mem_from_shm(int shm, size_t length, char *const argv[]);
 
 // Closes every od except those in `keep`.
@@ -238,7 +240,7 @@ int close_all_except(const int *keep, size_t count);
 int exec_mem_sandboxed(const void *addr, size_t length, char *const argv[],
                        const struct sandbox *sandbox);
 // From a shared-memory object; `shm` survives the strip whether `sandbox` keeps
-// it or not.
+// it or not, and is consumed, success or failure.
 int exec_mem_sandboxed_from_shm(int shm, size_t length, char *const argv[],
                                 const struct sandbox *sandbox);
 
