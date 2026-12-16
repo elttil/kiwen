@@ -235,6 +235,9 @@ static void handle_event(const struct virtio_input_event *ev) {
   }
 }
 
+// Buffers handed back since the device was last kicked.
+static size_t unannounced;
+
 // Every event the device has put in the queue, each buffer handed back.
 static void drain_events(void) {
   u16 id;
@@ -250,7 +253,15 @@ static void drain_events(void) {
     memcpy(&ev, p, sizeof(ev));
     handle_event(&ev);
     virtq_push(&eventq, id);
+    unannounced++;
   }
+  // A kick traps out of the guest, which costs more than the events it is
+  // for. Kicked once half the ring is back, the device knows of the other
+  // half at all times.
+  if (unannounced < eventq.queue_size / 2) {
+    return;
+  }
+  unannounced = 0;
   virtq_kick(&eventq);
 }
 
