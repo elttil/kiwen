@@ -1435,7 +1435,6 @@ static void term_poll(void) {
   if (gfx_take_resized(&win)) {
     term_refit();
     dirty = true;
-    LOG("resized to %ux%u (%dx%d cells)\n", win.width, win.height, cols, rows);
   }
   // The cursor is drawn differently with and without the keyboard.
   if (win.focused != drawn_focused) {
