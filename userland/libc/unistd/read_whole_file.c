@@ -180,5 +180,5 @@ void read_whole_file_free(void *addr, int shm) {
     free(addr);
     return;
   }
-  // The exec consumed shm; closing it would hit a reused od number.
+  // A shm is the caller's to close.
 }

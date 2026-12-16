@@ -244,25 +244,16 @@ int exec_mem_sandboxed(const void *addr, size_t length, char *const argv[],
 int exec_mem_sandboxed_from_shm(int shm, size_t length, char *const argv[],
                                 const struct sandbox *sandbox);
 
-// Execs whatever read_whole_file() produced: `shm` if it is not -1, else
-// addr/size.
-int exec_mem_from_fetch(void *addr, size_t size, int shm, char *const argv[]);
-int exec_mem_sandboxed_from_fetch(void *addr, size_t size, int shm,
-                                  char *const argv[],
-                                  const struct sandbox *sandbox);
-
 // Fetches through the caller's namespace, then execs with `sandbox`'s.
 int execv_sandboxed(const char *pathname, char *const argv[],
                     const struct sandbox *sandbox);
 
-// The fetch half of execv(), for a caller that drops capabilities between
-// fetch and exec. Either *out_shm is a shared-memory od and *out_addr is unset,
-// or *out_shm is -1 and *out_addr/*out_size are a malloc()'d copy.
+// The whole of `path`. Either *out_shm is a shared-memory od and *out_addr is
+// unset, or *out_shm is -1 and *out_addr/*out_size are a malloc()'d copy.
 int read_whole_file(const char *path, void **out_addr, size_t *out_size,
                     int *out_shm);
 
-// Only after a failed *_from_fetch() exec, which consumed any `shm`. A
-// `shm` never handed to an exec still needs close().
+// Frees a malloc()'d copy. A `shm` is the caller's to close.
 void read_whole_file_free(void *addr, int shm);
 
 __attribute__((noreturn)) void _exit(int status);
