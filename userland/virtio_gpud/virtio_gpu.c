@@ -126,7 +126,8 @@ static bool gpu_command(void *request, size_t request_length, void *response,
   request_header->fence_id = next_fence_id;
   next_fence_id++;
 
-  // Only one command is ever in flight, so the queue always has two free.
+  // At most QUEUED_MAX commands are ever in flight, so the queue always has
+  // two free.
   u16 request_id;
   u16 response_id;
   sa_assert_check(virtq_pop_free(&controlq, &request_id));
@@ -181,6 +182,117 @@ static bool gpu_command(void *request, size_t request_length, void *response,
   return true;
 }
 
+// A command gpu_queue() put in the ring, which gpu_send() sends.
+struct queued {
+  u16 request_id;
+  u16 response_id;
+  u32 type; // the request's
+  bool used;
+};
+#define QUEUED_MAX 3
+static struct queued queued[QUEUED_MAX];
+static u32 n_queued;
+
+// Adds `request`, which is answered with only a header, without telling the
+// device.
+static void gpu_queue(void *request, size_t request_length) {
+  sa_assert_check(request_length <= CONTROLQ_BUFFER_SIZE);
+  sa_assert_check(n_queued < QUEUED_MAX);
+  struct queued *q = &queued[n_queued];
+  sa_assert_check(virtq_pop_free(&controlq, &q->request_id));
+  sa_assert_check(virtq_pop_free(&controlq, &q->response_id));
+
+  memcpy(virtq_get_address(&controlq, q->request_id), request, request_length);
+  controlq.desc[q->request_id].len = request_length;
+  controlq.desc[q->request_id].flags = VIRTQ_DESC_F_NEXT;
+  controlq.desc[q->request_id].next = q->response_id;
+
+  controlq.desc[q->response_id].len = sizeof(struct virtio_gpu_ctrl_hdr);
+  controlq.desc[q->response_id].flags = VIRTQ_DESC_F_WRITE;
+
+  q->type = ((struct virtio_gpu_ctrl_hdr *)request)->type;
+  q->used = false;
+  n_queued++;
+}
+
+// The queued command whose request is descriptor `id`.
+static struct queued *queued_of(u16 id) {
+  for (u32 i = 0; i < n_queued; i++) {
+    if (queued[i].request_id != id) {
+      continue;
+    }
+    if (queued[i].used) {
+      break;
+    }
+    return &queued[i];
+  }
+  LOG("device used descriptor %u, which is not in flight\n", id);
+  virtio_device_fault(&v_ctx);
+}
+
+// Sends what gpu_queue() added with one kick and waits for every reply. Only
+// the last command carries VIRTIO_GPU_FLAG_FENCE. True if every reply is
+// VIRTIO_GPU_RESP_OK_NODATA.
+static bool gpu_send(void) {
+  sa_assert_check(n_queued > 0);
+  u64 fence_id = next_fence_id;
+  next_fence_id++;
+  struct virtio_gpu_ctrl_hdr *fenced =
+      (struct virtio_gpu_ctrl_hdr *)virtq_get_address(
+          &controlq, queued[n_queued - 1].request_id);
+  fenced->flags |= VIRTIO_GPU_FLAG_FENCE;
+  fenced->fence_id = fence_id;
+
+  for (u32 i = 0; i < n_queued; i++) {
+    virtq_push(&controlq, queued[i].request_id);
+  }
+  virtq_kick(&controlq);
+
+  // Looked at again after every interrupt: an INTx line can be shared, so
+  // one does not have to mean our reply.
+  for (u32 left = n_queued; left > 0;) {
+    u16 id;
+    u8 *p;
+    u32 len;
+    if (!virtq_get_used(&controlq, &id, &p, &len)) {
+      gpu_wait_for_interrupt();
+      continue;
+    }
+    struct queued *q = queued_of(id);
+    if (len < sizeof(struct virtio_gpu_ctrl_hdr)) {
+      LOG("device wrote a %u-byte reply\n", len);
+      virtio_device_fault(&v_ctx);
+    }
+    q->used = true;
+    left--;
+  }
+
+  u32 count = n_queued;
+  n_queued = 0;
+  struct virtio_gpu_ctrl_hdr replies[QUEUED_MAX];
+  for (u32 i = 0; i < count; i++) {
+    memcpy(&replies[i], virtq_get_address(&controlq, queued[i].response_id),
+           sizeof(replies[i]));
+    virtq_add_free(&controlq, queued[i].response_id);
+    virtq_add_free(&controlq, queued[i].request_id);
+  }
+
+  struct virtio_gpu_ctrl_hdr *last = &replies[count - 1];
+  if (!(last->flags & VIRTIO_GPU_FLAG_FENCE) || last->fence_id != fence_id) {
+    LOG("reply to fence %lu is not fenced or names fence %lu\n",
+        (unsigned long)fence_id, (unsigned long)last->fence_id);
+    virtio_device_fault(&v_ctx);
+  }
+  for (u32 i = 0; i < count; i++) {
+    if (VIRTIO_GPU_RESP_OK_NODATA != replies[i].type) {
+      LOG("command 0x%x: got reply 0x%x, expected 0x%x\n", queued[i].type,
+          replies[i].type, VIRTIO_GPU_RESP_OK_NODATA);
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool gpu_command_nodata(void *request, size_t request_length) {
   struct virtio_gpu_ctrl_hdr response;
   return gpu_command(request, request_length, &response, sizeof(response),
@@ -230,31 +342,33 @@ static bool gpu_attach_backing(u32 id, u64 address, u32 length) {
   return gpu_command_nodata(&req, sizeof(req));
 }
 
-static bool gpu_set_scanout(u32 scanout, u32 id, struct virtio_gpu_rect r) {
+static void gpu_queue_set_scanout(u32 scanout, u32 id,
+                                  struct virtio_gpu_rect r) {
   struct virtio_gpu_set_scanout req = {0};
   req.hdr.type = VIRTIO_GPU_CMD_SET_SCANOUT;
   req.r = r;
   req.scanout_id = scanout;
   req.resource_id = id;
-  return gpu_command_nodata(&req, sizeof(req));
+  gpu_queue(&req, sizeof(req));
 }
 
 // `offset` is where r's top-left pixel is in the backing.
-static bool gpu_transfer_to_host(u32 id, struct virtio_gpu_rect r, u64 offset) {
+static void gpu_queue_transfer_to_host(u32 id, struct virtio_gpu_rect r,
+                                       u64 offset) {
   struct virtio_gpu_transfer_to_host_2d req = {0};
   req.hdr.type = VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D;
   req.r = r;
   req.offset = offset;
   req.resource_id = id;
-  return gpu_command_nodata(&req, sizeof(req));
+  gpu_queue(&req, sizeof(req));
 }
 
-static bool gpu_resource_flush(u32 id, struct virtio_gpu_rect r) {
+static void gpu_queue_resource_flush(u32 id, struct virtio_gpu_rect r) {
   struct virtio_gpu_resource_flush req = {0};
   req.hdr.type = VIRTIO_GPU_CMD_RESOURCE_FLUSH;
   req.r = r;
   req.resource_id = id;
-  return gpu_command_nodata(&req, sizeof(req));
+  gpu_queue(&req, sizeof(req));
 }
 
 static bool gpu_resource_unref(u32 id) {
@@ -355,20 +469,33 @@ bool gpu_screen_present(struct gpu_screen *s, u32 index,
   sa_assert_check(0 != shown->resource);
   struct virtio_gpu_rect full = {0, 0, s->width, s->height};
 
+  // The spec lets the device run these in any order, and only a fence
+  // says a command is done. So technically we can't batch the commands
+  // and would have to wait for each one. However, this is incredibly
+  // costly, since each command needs its own kick and a wait for its
+  // interrupt. And, perhaps because of this massive performance penalty,
+  // Linux doesn't care about the spec and sends the commands all at once,
+  // and QEMU is nice enough to run them in order.
+  //
+  // Usually I would eat the cost and follow the spec no matter what, but
+  // in this case the performance gains were too good to ignore.
+  //
+  // In practice this isn't a problem at all, since any device that
+  // reorders commands wouldn't work properly on Linux anyway, and is
+  // therefore useless. That is, until my OS dominates the wor^H^H^HOS
+  // market share and I can finally enforce the pedantic spec compliance
+  // that I dream of.
   struct virtio_gpu_rect r = rect_bounding(damage, shown->stale);
   if (!rect_empty(r)) {
     u64 offset = (u64)r.y * s->width * 4 + (u64)r.x * 4;
-    if (!gpu_transfer_to_host(shown->resource, r, offset)) {
-      return false;
-    }
+    gpu_queue_transfer_to_host(shown->resource, r, offset);
   }
-  if (!gpu_set_scanout(s->scanout, shown->resource, full)) {
-    return false;
-  }
+  gpu_queue_set_scanout(s->scanout, shown->resource, full);
   if (!rect_empty(damage)) {
-    if (!gpu_resource_flush(shown->resource, damage)) {
-      return false;
-    }
+    gpu_queue_resource_flush(shown->resource, damage);
+  }
+  if (!gpu_send()) {
+    return false;
   }
   struct virtio_gpu_rect none = {0, 0, 0, 0};
   for (u32 i = 0; i < s->n_buffers; i++) {
