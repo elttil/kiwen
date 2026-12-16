@@ -317,15 +317,11 @@ int main(int argc, char **argv) {
     LOG("'%s' not in our mount table\n", argv[2]);
     return 1;
   }
-  // netd is handed the writer; its requests arrive on the reader.
-  int serve_reader, serve_writer;
-  if (ERROR_SUCCESS != (e = sa_channel(&serve_reader, &serve_writer))) {
-    LOG("channel failed: %s (%d)\n", error_name(e), e);
-    return 1;
-  }
-  e = sa_ipc_send(nics, NULL, 0, &serve_writer, 1, NULL, TIMEOUT_IPC_DEFAULT);
-  sa_close(serve_writer);
-  if (ERROR_SUCCESS != e) {
+  // netd is handed the writer of a new channel; its requests arrive on the
+  // reader.
+  int serve_reader;
+  if (ERROR_SUCCESS != (e = sa_ipc_call(nics, NULL, 0, NULL, 0, &serve_reader,
+                                        TIMEOUT_IPC_DEFAULT))) {
     LOG("announcing on '%s' failed: %s (%d)\n", argv[2], error_name(e), e);
     return 1;
   }
