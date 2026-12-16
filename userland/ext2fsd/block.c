@@ -8,7 +8,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/shm.h>
 #include <unistd.h>
 
 #include "../libfsserver/fsserver.h"
@@ -288,7 +287,7 @@ static void fetch_collect(struct block_pool *p, int i) {
   if (got > 0 && got < f->count) {
     p->fetch_run_max = got;
   }
-  const u8 *from = p->fetch_buf + (size_t)i * BLOCK_FETCH_SLOT_BYTES;
+  const u8 *from = p->fetch_buffer.base + (size_t)i * BLOCK_FETCH_SLOT_BYTES;
   for (u32 b = 0; b < got; b++) {
     if (f->superseded[b / 64] & ((u64)1 << (b % 64))) {
       continue;
@@ -355,7 +354,7 @@ static bool fetch_start(struct block_pool *p, u32 block_num, u32 count) {
     return true;
   }
   int reply_od;
-  err_t e = pread_buf_async(p->dev, p->fetch_buffer,
+  err_t e = pread_buf_async(p->dev, p->fetch_buffer.handle,
                             (size_t)slot * BLOCK_FETCH_SLOT_BYTES,
                             (size_t)count * p->block_size,
                             (size_t)block_num * p->block_size, &reply_od);
@@ -397,8 +396,6 @@ bool block_pool_init(struct block_pool *p, int dev, u32 block_size,
                      size_t bytes) {
   size_t fetch_bytes = (size_t)BLOCK_FETCH_MAX * BLOCK_FETCH_SLOT_BYTES;
   u8 *arena;
-  int shm;
-  void *mapped;
   err_t e;
   if (block_size > BLOCK_SIZE_MAX) {
     LOG("block size %u too large for a block pool\n", block_size);
@@ -436,20 +433,11 @@ bool block_pool_init(struct block_pool *p, int dev, u32 block_size,
     lru_push_front(p, i);
   }
 
-  e = sa_shm_create(fetch_bytes, &shm);
+  e = fs_buffer_open(&p->fetch_buffer, dev, sa_default_allocator(),
+                     fetch_bytes);
   if (ERROR_SUCCESS != e) {
     goto err_block_pool_init_fetch;
   }
-  e = sa_mmap(NULL, fetch_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0,
-              &mapped);
-  if (ERROR_SUCCESS != e) {
-    goto err_block_pool_init_fetch;
-  }
-  e = fs_attach_once(dev, shm, fetch_bytes, &p->fetch_buffer);
-  if (ERROR_SUCCESS != e) {
-    goto err_block_pool_init_fetch;
-  }
-  p->fetch_buf = mapped;
   p->fetch_run_max = BLOCK_FETCH_SLOT_BYTES / block_size;
   p->next = pools;
   pools = p;

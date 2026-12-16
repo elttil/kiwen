@@ -5,6 +5,7 @@
 #ifndef EXT2FSD_BLOCK_H
 #define EXT2FSD_BLOCK_H
 #include <error.h>
+#include <fs_buffer.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -64,10 +65,9 @@ struct block_pool {
   u32 lru_tail; // next to evict
 
   struct block_fetch fetch[BLOCK_FETCH_MAX];
-  // fetch[i] reads into fetch_buf + i * BLOCK_FETCH_SLOT_BYTES, which is
-  // attached to `dev` as fetch_buffer.
-  u8 *fetch_buf;
-  u64 fetch_buffer;
+  // Shared with `dev`: fetch[i] reads into its bytes from
+  // i * BLOCK_FETCH_SLOT_BYTES on.
+  struct fs_buffer fetch_buffer;
   // Blocks per read: a whole fetch slot until the device answers short,
   // then what it answered.
   u32 fetch_run_max;
