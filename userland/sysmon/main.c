@@ -12,6 +12,7 @@
 #include <log.h>
 #include <mount_table.h>
 #include <string.h>
+#include <sys/kpoll.h>
 #include <sys/uptime.h>
 #include <sys/usageproto.h>
 #include <unistd.h>
@@ -27,6 +28,9 @@ static struct usage_processes_reply reply;
 // The watch on THEME_PATH, -1 for none.
 static int theme_od = -1;
 
+// kevent identifiers.
+enum { WAIT_COMPOSITOR, WAIT_THEME };
+
 static bool theme_read(struct theme *theme) {
   struct theme_msgs msgs;
   bool read = theme_load(THEME_PATH, theme, &msgs);
@@ -40,7 +44,7 @@ static bool theme_read(struct theme *theme) {
 }
 
 // THEME_PATH changed since the last call.
-static bool theme_poll(void) {
+static bool theme_poll(int kpoll_od) {
   if (-1 == theme_od) {
     return false;
   }
@@ -48,6 +52,12 @@ static bool theme_poll(void) {
   err_t e;
   if (ERROR_SUCCESS != (e = theme_watch_take(theme_od, &changed))) {
     LOG("stopped following %s: %s (%d)\n", THEME_PATH, error_name(e), e);
+    struct kevent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.od = theme_od;
+    ev.mod = KEVENT_DEL_OD;
+    ev.identifier = WAIT_THEME;
+    UNUSED(kpoll(kpoll_od, &ev, 1, NULL, 0));
     sa_close(theme_od);
     theme_od = -1;
   }
@@ -112,6 +122,40 @@ static bool sample(int usage) {
   return true;
 }
 
+// Has kpoll() on `kpoll_od` wake for the compositor and the theme.
+static bool kpoll_watch(int kpoll_od, struct gfx_window *win) {
+  int od;
+  if (1 != gfx_pending_ods(win, &od, 1)) {
+    LOG("no connection to the compositor\n");
+    return false;
+  }
+  struct kevent ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.od = od;
+  ev.mod = KEVENT_ADD_OD;
+  ev.flags = KEVENT_CAN_READ;
+  ev.identifier = WAIT_COMPOSITOR;
+  err_t e;
+  if (ERROR_SUCCESS != (e = kpoll(kpoll_od, &ev, 1, NULL, 0))) {
+    LOG("watching the compositor failed: %s (%d)\n", error_name(e), e);
+    return false;
+  }
+  if (-1 == theme_od) {
+    return true;
+  }
+  memset(&ev, 0, sizeof(ev));
+  ev.od = theme_od;
+  ev.mod = KEVENT_ADD_OD;
+  ev.flags = KEVENT_CAN_READ;
+  ev.identifier = WAIT_THEME;
+  if (ERROR_SUCCESS != (e = kpoll(kpoll_od, &ev, 1, NULL, 0))) {
+    LOG("not following %s: %s (%d)\n", THEME_PATH, error_name(e), e);
+    sa_close(theme_od);
+    theme_od = -1;
+  }
+  return true;
+}
+
 int main(void) {
   struct gfx_window win;
   err_t e;
@@ -121,7 +165,6 @@ int main(void) {
     return 1;
   }
   UNUSED(gfx_set_title(&win, "System monitor"));
-  gfx_set_target_fps(&win, 20);
 
   if (ERROR_SUCCESS != (e = theme_watch(&theme_od))) {
     LOG("not following %s: %s (%d)\n", THEME_PATH, error_name(e), e);
@@ -146,14 +189,27 @@ int main(void) {
   struct ui_ctx ui;
   ui_init(&ui, backend, &font);
 
+  int kpoll_od;
+  if (ERROR_SUCCESS != (e = sa_kpoll_create(&kpoll_od))) {
+    LOG("kpoll_create failed: %s (%d)\n", error_name(e), e);
+    goto err_font;
+  }
+  if (!kpoll_watch(kpoll_od, &win)) {
+    goto err_kpoll;
+  }
+
+  // Redraws only after a sample, input or a theme change: nothing else moves
+  // what is on screen.
   int usage = -1;
-  u64 last_sample = 0;
+  // The first sample is due at once. Wraps if uptime is under SAMPLE_MS, and
+  // the subtraction below wraps back.
+  u64 last_sample = uptime_ms() - SAMPLE_MS;
   for (;;) {
-    if (theme_poll()) {
+    if (theme_poll(kpoll_od)) {
       theme_reload(&theme, &font);
     }
     u64 now = uptime_ms();
-    if (!model.have_sample || now - last_sample >= SAMPLE_MS) {
+    if (now - last_sample >= SAMPLE_MS) {
       last_sample = now;
       if (-1 == usage) {
         const char *remainder;
@@ -171,9 +227,30 @@ int main(void) {
     }
     sysmon_panel(&ui, &model);
     ui_end(&ui);
+
+    u64 since = uptime_ms() - last_sample;
+    i32 timeout_ms = since < SAMPLE_MS ? (i32)(SAMPLE_MS - since) : 0;
+    i32 window_ms = gfx_wait_ms(&win);
+    if (-1 != window_ms && window_ms < timeout_ms) {
+      timeout_ms = window_ms;
+    }
+    struct kevent ev[2];
+    memset(ev, 0, sizeof(ev));
+    size_t n = 0;
+    if (ERROR_SUCCESS != (e = kpoll(kpoll_od, ev, 2, &n, timeout_ms))) {
+      LOG("kpoll failed: %s (%d)\n", error_name(e), e);
+      goto err_kpoll;
+    }
   }
 
+  sa_close(kpoll_od);
   ui_font_close(&font);
   gfx_window_close(&win);
   return 0;
+err_kpoll:
+  sa_close(kpoll_od);
+err_font:
+  ui_font_close(&font);
+  gfx_window_close(&win);
+  return 1;
 }
