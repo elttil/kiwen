@@ -386,6 +386,7 @@ struct layout {
   u64 span_start;
   u64 span_end;
   u64 stack_size;
+  u64 file_end;
 };
 
 // Unbiased: an ET_DYN's addresses still need the base added.
@@ -406,6 +407,7 @@ static err_t parse(const u8 *blob, size_t length, struct layout *out) {
 
   out->run_count = 0;
   out->stack_size = STACK_SIZE;
+  out->file_end = 0;
   for (u16 i = 0; i < h->e_phnum; i++) {
     elf_phdr ph;
     read_phdr(blob, h, i, &ph);
@@ -423,6 +425,9 @@ static err_t parse(const u8 *blob, size_t length, struct layout *out) {
         __builtin_add_overflow(ph.p_vaddr, ph.p_memsz, &memory_end) ||
         !align_up(memory_end, &end) || EXEC_MAX_SEGMENTS == out->run_count) {
       return ERROR_INVALID_ELF_HEADER;
+    }
+    if (file_end > out->file_end) {
+      out->file_end = file_end;
     }
     // Sorted by start, merging spans that share a page: each run is one
     // MAP_FIXED mapping, and two cannot claim the same page.
@@ -643,15 +648,15 @@ err_t __exec_prepare(int allocator, const void *addr, size_t length,
   plan->keep[1] = (u64)stack;
   plan->keep_length[1] = l.stack_size;
   if (ERROR_SUCCESS !=
-      (e = map_clear_of(allocator, &l, base, length, PROT_READ | PROT_WRITE,
+      (e = map_clear_of(allocator, &l, base, l.file_end, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS, &copy))) {
     __exec_abandon(plan);
     return e;
   }
   plan->keep[2] = (u64)copy;
-  plan->keep_length[2] = length;
+  plan->keep_length[2] = l.file_end;
 
-  memcpy(copy, blob, length);
+  memcpy(copy, blob, l.file_end);
   UNUSED(relocate(blob, length, &l.header, base, copy));
 
   plan->stack_pointer =
