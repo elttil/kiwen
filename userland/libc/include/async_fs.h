@@ -90,6 +90,13 @@ err_t pwrite_buf_async(int connection, u64 buffer, size_t buffer_offset,
                        size_t count, size_t offset, int *out_reply_od);
 err_t pwrite_buf_result(int reply_od, size_t *out_n);
 
+// One blocking round trip of the same, waiting without limit as
+// fs_read_once() does. `offset` may be FS_OFFSET_CURSOR.
+err_t fs_read_buf_once(int connection, u64 buffer, size_t buffer_offset,
+                       size_t count, size_t offset, size_t *out_n);
+err_t fs_write_buf_once(int connection, u64 buffer, size_t buffer_offset,
+                        size_t count, size_t offset, size_t *out_n);
+
 // open_result() that never waits. 1 once the reply is in (a failed open sets
 // *out_fd -1 and errno), 0 while in flight, with both ods still the caller's.
 int open_result_poll(int reply_od, int connection, int *out_fd);

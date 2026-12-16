@@ -494,15 +494,20 @@ err_t fs_detach_once(int connection, u64 buffer) {
   return recv_reply(reply_od, &g_reply, NULL);
 }
 
-static err_t buffer_request(int connection, int op, u64 buffer,
-                            size_t buffer_offset, size_t count, size_t offset,
-                            int *out_reply_od) {
+static void buffer_request_fill(int op, u64 buffer, size_t buffer_offset,
+                                size_t count, size_t offset) {
   memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = op;
   g_req.handle = buffer;
   g_req.arg = count;
   g_req.offset = offset;
   g_req.buffer_offset = buffer_offset;
+}
+
+static err_t buffer_request(int connection, int op, u64 buffer,
+                            size_t buffer_offset, size_t count, size_t offset,
+                            int *out_reply_od) {
+  buffer_request_fill(op, buffer, buffer_offset, count, offset);
   return send_request_status_ex(connection, &g_req, out_reply_od, -1);
 }
 
@@ -663,6 +668,36 @@ err_t fs_read_once(int fd, void *buf, size_t count, size_t offset,
   err_t result = fs_read_once_impl(fd, buf, count, offset, out_read);
   perf_record(&fs_read_once_perf, rdtsc_cycles() - t0);
   return result;
+}
+
+static err_t buffer_once(int connection, int op, u64 buffer,
+                         size_t buffer_offset, size_t count, size_t offset,
+                         size_t *out_n) {
+  buffer_request_fill(op, buffer, buffer_offset, count, offset);
+  u64 reply_len;
+  TRY(fs_call(connection, TIMEOUT_IPC_FOREVER, &reply_len));
+  if (reply_len < FS_REPLY_HEADER_SIZE) {
+    return ERROR_GENERIC_TODO;
+  }
+  TRY(g_reply.status);
+  // More than was asked for: nothing this server says can be relied on.
+  if (g_reply.length > count) {
+    return ERROR_GENERIC_TODO;
+  }
+  *out_n = g_reply.length;
+  return ERROR_SUCCESS;
+}
+
+err_t fs_read_buf_once(int connection, u64 buffer, size_t buffer_offset,
+                       size_t count, size_t offset, size_t *out_n) {
+  return buffer_once(connection, FS_OP_READ_BUF, buffer, buffer_offset, count,
+                     offset, out_n);
+}
+
+err_t fs_write_buf_once(int connection, u64 buffer, size_t buffer_offset,
+                        size_t count, size_t offset, size_t *out_n) {
+  return buffer_once(connection, FS_OP_WRITE_BUF, buffer, buffer_offset, count,
+                     offset, out_n);
 }
 
 err_t fs_control_once(int fd, const void *in, size_t in_len, void *out,
