@@ -468,6 +468,22 @@ static void ahcid_pump_read_queue(void) {
   }
 }
 
+// The first `count` bytes at `src`, into the request's ranges in order.
+// TODO: once the kernel can tell this device where a client's buffer is,
+// each range becomes one PRDT entry of the command and this copy goes.
+static void copy_to_ranges(const struct fs_server_request *r, const u8 *src,
+                           size_t count) {
+  for (size_t i = 0; i < r->range_count && count > 0; i++) {
+    size_t n = r->ranges[i].length;
+    if (n > count) {
+      n = count;
+    }
+    memcpy((u8 *)r->buf + r->ranges[i].buffer_offset, src, n);
+    src += n;
+    count -= n;
+  }
+}
+
 // PxSACT, not the interrupt, says a tag is done: QEMU can raise SDBS before
 // the data is ready.
 static u32 ahcid_complete_done_tags(const char *via) {
@@ -484,9 +500,12 @@ static u32 ahcid_complete_done_tags(const char *via) {
     LOG("DIAG ahcid completion tag=%u reply_od=%d via=%s\n", tag,
         done.request->reply_od, via);
 #endif
-    // An attached buffer gets the bytes; a plain read is answered from the
-    // slot, which stays untouched until the completion returns.
-    if (done.request->buf) {
+    // An attached buffer gets the bytes, in one piece or over its ranges; a
+    // plain read is answered from the slot, which stays untouched until the
+    // completion returns.
+    if (done.request->ranges) {
+      copy_to_ranges(done.request, src, done.byte_count);
+    } else if (done.request->buf) {
       memcpy(done.request->buf, src, done.byte_count);
     } else {
       done.request->buf = src;
@@ -575,7 +594,8 @@ static void ahcid_arm_irq(void) {
   active_port->ie = AHCI_PxIE_DHRE | AHCI_PxIE_SDBE | HBA_PxIS_TFES;
 }
 
-// Answered from ncq_buf[tag] once the command completes.
+// Answered from ncq_buf[tag] once the command completes. Also a read into
+// several ranges: where the bytes go is settled at the completion.
 static err_t ahcid_read(struct fs_server_request *r) {
   size_t count = r->count;
   size_t offset = r->offset;
@@ -708,6 +728,8 @@ static bool ahci_find_and_setup_port(void) {
 static const struct fs_server_ops ahcid_ops = {
     .open = NULL,
     .read = ahcid_read,
+    // One command for the whole range, as a read into one piece is.
+    .read_bufv = ahcid_read,
     .write = ahcid_write,
     .close = NULL,
 };
