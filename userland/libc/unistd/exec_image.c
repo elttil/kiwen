@@ -477,6 +477,54 @@ static err_t parse(const u8 *blob, size_t length, struct layout *out) {
   return relocate(blob, length, h, 0, NULL);
 }
 
+bool __exec_table_range(const void *head, size_t n, u64 *out_offset,
+                        u64 *out_length) {
+  elf_header h;
+  u64 end;
+  if (n < sizeof(h)) {
+    return false;
+  }
+  if (0 != memcmp(head, ELF_MAGIC, 4)) {
+    return false;
+  }
+  memcpy(&h, head, sizeof(h));
+  if (sizeof(elf_phdr) != h.e_phentsize) {
+    return false;
+  }
+  // Nothing to load.
+  if (0 == h.e_phnum) {
+    return false;
+  }
+  u64 length = (u64)h.e_phnum * sizeof(elf_phdr);
+  if (__builtin_add_overflow(h.e_phoff, length, &end)) {
+    return false;
+  }
+  *out_offset = h.e_phoff;
+  *out_length = length;
+  return true;
+}
+
+bool __exec_file_extent(const void *table, u64 offset, u64 length,
+                        size_t *out) {
+  u64 extent = offset + length;
+  for (u64 at = 0; at < length; at += sizeof(elf_phdr)) {
+    elf_phdr ph;
+    u64 file_end;
+    memcpy(&ph, (const u8 *)table + at, sizeof(ph));
+    if (PT_LOAD != ph.p_type) {
+      continue;
+    }
+    if (__builtin_add_overflow(ph.p_offset, ph.p_filesz, &file_end)) {
+      return false;
+    }
+    if (file_end > extent) {
+      extent = file_end;
+    }
+  }
+  *out = extent;
+  return true;
+}
+
 static err_t choose_base(const struct layout *l, u64 *out) {
   if (ET_DYN != l->header.e_type) {
     if (l->span_start < MAP_FIXED_FLOOR || l->span_end > MAP_FIXED_LIMIT) {

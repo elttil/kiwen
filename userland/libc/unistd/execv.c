@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
-#include <stdlib.h>
 #include <unistd.h>
 
+#include "exec_image.h"
+
 int execv(const char *pathname, char *const argv[]) {
-  void *buf;
-  size_t len;
   int shm;
-  if (-1 == read_whole_file(pathname, &buf, &len, &shm)) {
+  size_t length;
+  if (-1 == __exec_fetch(pathname, &shm, &length)) {
     return -1;
   }
-  int rc = exec_mem_from_fetch(buf, len, shm, argv);
-  read_whole_file_free(buf, shm);
-  return rc;
+  return exec_mem_from_shm(shm, length, argv);
 }

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <syscall.h>
 #include <syscalls.h>
@@ -354,6 +355,54 @@ TEST_CASE(exec_rejects_corrupt_images, 30000, 0) {
   char byte = 0;
   CHECK_EQ(exec_mem(&byte, 0, argv), -1);
   CHECK_EQ(exec_mem(NULL, 0, argv), -1);
+}
+
+// libc's own: the fetch half of execv().
+int __exec_fetch(const char *path, int *out_shm, size_t *out_length);
+
+// The format lets the program header table lie anywhere in the file. Here
+// it is moved to the end, past what the fetch reads first, so the fetch has
+// to go back for it and then bring everything up to it.
+TEST(exec_fetch_finds_a_table_past_the_head) {
+  size_t length = 0;
+  char *image = read_file("/bin/false", &length);
+  REQUIRE(image);
+  REQUIRE_GE(length, 4096);
+  u16 phnum;
+  memcpy(&phnum, image + E_PHNUM, 2);
+  size_t table_length = (size_t)phnum * PH_SIZE;
+  size_t moved_length = length + table_length;
+  char *moved = malloc(moved_length);
+  REQUIRE(moved);
+  memcpy(moved, image, length);
+  memcpy(moved + length, image + get64(image + E_PHOFF), table_length);
+  put64(moved + E_PHOFF, length);
+
+  char far[96], cut[96];
+  scratch_path(far, sizeof(far), "fartable");
+  scratch_path(cut, sizeof(cut), "cuttable");
+  REQUIRE(write_file(far, moved, moved_length));
+  REQUIRE(write_file(cut, moved, moved_length - 1));
+
+  int shm = -1;
+  size_t fetched = 0;
+  REQUIRE_EQ(__exec_fetch(far, &shm, &fetched), 0);
+  CHECK_EQ(fetched, moved_length);
+  void *mapped = NULL;
+  REQUIRE_OK(
+      sa_mmap(NULL, moved_length, PROT_READ, MAP_SHARED, shm, 0, &mapped));
+  CHECK_MEM_EQ(mapped, moved, moved_length);
+  (void)sa_munmap(mapped, moved_length);
+  sa_close(shm);
+
+  errno = 0;
+  CHECK_EQ(__exec_fetch(cut, &shm, &fetched), -1);
+  CHECK_EQ(errno, ENOEXEC);
+
+  CHECK_POSIX(unlink(far));
+  CHECK_POSIX(unlink(cut));
+  free(moved);
+  free(image);
 }
 
 TEST(exec_truncated_and_empty_files) {
