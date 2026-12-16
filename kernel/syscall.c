@@ -537,6 +537,12 @@ static WARN_UNUSED err_t syscall_process_pid(int od, u64 out_pid) {
   return usage_process_pid(od, out);
 }
 
+static WARN_UNUSED err_t syscall_process_parent_pid(u64 out_pid) {
+  struct ubuf out;
+  TRY(ubuf_user(out_pid, sizeof(u64), &out));
+  return usage_process_parent_pid(out);
+}
+
 static WARN_UNUSED err_t syscall_pci_list(int bus_od, u64 buf_addr,
                                           u64 capacity, u64 out_total_addr) {
   struct ubuf buf, out_total;
@@ -711,6 +717,8 @@ static WARN_UNUSED err_t syscall_dispatch(struct syscall_arguments *regs) {
                               args[4]);
   case SYS_PROCESS_PID:
     return syscall_process_pid(od_arg(args[0]), args[1]);
+  case SYS_PROCESS_PARENT_PID:
+    return syscall_process_parent_pid(args[0]);
   case SYS_PROCESS_MINT:
     return syscall_process_mint(od_arg(args[0]), args[1], args[2],
                                 od_arg(args[3]));

@@ -1059,6 +1059,13 @@ WARN_UNUSED err_t process_descendant_pin(struct process *root, u64 pid,
   return e;
 }
 
+u64 process_parent_pid(struct process *p) {
+  ticket_lock_acquire(&task_list_lock);
+  u64 pid = p->parent ? p->parent->pid : 0;
+  ticket_lock_release(&task_list_lock);
+  return pid;
+}
+
 // init ignores a kill request, so its `exiting` says nothing.
 static bool process_is_exiting(struct process *p) {
   if (p == pid1_process) {

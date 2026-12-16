@@ -70,6 +70,7 @@ int getentropy(void *buffer, size_t length);
 
 // The pid `process` names, or this process's own for OD_SELF.
 err_t sa_process_pid(int process, u64 *out_pid);
+err_t sa_process_parent_pid(u64 *out_pid);
 // What fault reports and process listings call this process.
 err_t sa_process_set_name(const char *name, u64 length);
 err_t sa_process_set_name_from(int allocator, const char *name, u64 length);

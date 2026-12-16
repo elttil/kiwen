@@ -28,6 +28,7 @@ WARN_UNUSED err_t usage_process_mint(int od, u32 rights, int alloc_od,
 WARN_UNUSED err_t usage_process_from_pid(int od, i64 pid, int alloc_od,
                                          struct ubuf out_od);
 WARN_UNUSED err_t usage_process_pid(int od, struct ubuf out_pid);
+WARN_UNUSED err_t usage_process_parent_pid(struct ubuf out_pid);
 // `buf` holds `capacity` records.
 WARN_UNUSED err_t usage_process_snapshot(int od, struct ubuf buf, u64 capacity,
                                          struct ubuf out_total, int alloc_od);

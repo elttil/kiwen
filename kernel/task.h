@@ -463,4 +463,5 @@ WARN_UNUSED err_t process_descendants_record(struct process *root,
 WARN_UNUSED err_t process_descendant_pin(struct process *root, u64 pid,
                                          struct process **out);
 WARN_UNUSED err_t process_signal_send(struct process *target, u64 signo);
+u64 process_parent_pid(struct process *p);
 #endif // TASK_H

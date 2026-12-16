@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
-#include "../sys/usage/usage_client.h"
+#include <syscall.h>
+#include <syscalls.h>
 #include <unistd.h>
 
-// 1 when usaged cannot say, as for a process whose parent has gone.
+err_t sa_process_parent_pid(u64 *out_pid) {
+  return syscall(SYS_PROCESS_PARENT_PID, (u64)out_pid, 0, 0, 0, 0);
+}
+
 pid_t getppid(void) {
-  struct usage_process p;
-  bool found;
-  if (!usage_client_process(getpid(), &p, &found) || !found ||
-      0 == p.parent_pid) {
-    return 1;
+  u64 pid;
+  err_t e;
+  if (ERROR_SUCCESS != (e = sa_process_parent_pid(&pid))) {
+    errno = error_to_errno(e);
+    return -1;
   }
-  return (pid_t)p.parent_pid;
+  return (pid_t)pid;
 }

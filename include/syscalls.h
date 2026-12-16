@@ -250,6 +250,9 @@ enum alloc_tier {
 // SYS_GROUP_SELF(int *out_od, allocator): the caller's own group, or
 // ERROR_NO_GROUP.
 #define SYS_GROUP_SELF 106
+// SYS_PROCESS_PARENT_PID(u64 *out_pid): the caller's parent's pid, init's
+// once that parent has exited, and 0 for init itself.
+#define SYS_PROCESS_PARENT_PID 107
 #define SYS_ADJTIME 170
 
 // Signal numbers are the POSIX ones.

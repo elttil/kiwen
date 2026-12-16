@@ -163,6 +163,11 @@ WARN_UNUSED err_t usage_process_pid(int od, struct ubuf out_pid) {
   return UBUF_PUT(out_pid, pid);
 }
 
+WARN_UNUSED err_t usage_process_parent_pid(struct ubuf out_pid) {
+  u64 pid = process_parent_pid(get_current_task()->process);
+  return UBUF_PUT(out_pid, pid);
+}
+
 // Gathered into a kernel copy under task_list_lock and copied out after it,
 // so no copy to user memory runs under the scheduler's lock.
 WARN_UNUSED err_t usage_process_snapshot(int od, struct ubuf buf, u64 capacity,
