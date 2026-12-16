@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "../libfsserver/fsserver.h"
+#include "block.h"
 
 #define LOG(fmt, ...) logmsg("ext2fsd", fmt, ##__VA_ARGS__)
 
@@ -145,521 +146,38 @@ static bool sda_read(void *buf, size_t length, size_t offset) {
   return true;
 }
 
-// Cache-miss fetches are frequent enough that logging them perturbs timing.
-#define EXT2FSD_FETCH_DIAG_LOGGING 0
-
 // Request-lifecycle tracing (creation/completion keyed by reply od).
 #define EXT2FSD_DIAG_LOGGING 0
-// LRU, and every block read or written goes through it.
-#define BLOCK_CACHE_BYTES (4u << 20)
-#define BLOCK_CACHE_BLOCK_MAX 4096
 
-// Flush order: the bitmap marking a block used, then the block, then the
-// inode pointing at it. The superblock goes last, separately.
-enum {
-  CACHE_KIND_ALLOC = 0, // bitmaps, group descriptors
-  CACHE_KIND_DATA,      // file and directory contents
-  CACHE_KIND_INODE,     // inode table
-  CACHE_KIND_COUNT
-};
-
-struct cache_slot {
-  bool valid;
-  bool dirty;
-  u8 kind;
-  u32 block_num;
-  // The step that last touched it; see step_begin().
-  u64 pinned_step;
-  int hash_next;
-  int lru_prev; // toward the most recently used end
-  int lru_next;
-  u8 *data;
-};
-static struct cache_slot *block_cache;
-static int block_cache_slots;
-static int *cache_buckets;
-static u32 cache_bucket_mask;
-static int lru_head = -1; // most recently used
-static int lru_tail = -1; // next to evict
+// One pool per kind of block, so reading a large file evicts only other
+// file contents. Flush order: alloc_pool, then data_pool, then inode_pool;
+// the superblock goes last, separately.
+#define ALLOC_POOL_BYTES (1u << 20)
+#define INODE_POOL_BYTES (4u << 20)
+#define DATA_POOL_BYTES (4u << 20)
+static struct block_pool alloc_pool; // bitmaps, group descriptors
+static struct block_pool inode_pool; // inode table
+static struct block_pool data_pool;  // file, directory and indirect blocks
+#define POOL_COUNT 3
+static struct block_pool *const pools_in_flush_order[POOL_COUNT] = {
+    &alloc_pool, &data_pool, &inode_pool};
 static bool superblock_dirty = false;
 
-// Uncollected writes. Their buffers are already copied; they are tracked
-// for errors, for durability, and because only *_result() closes their
-// reply ods.
-#define WRITEBACK_MAX 32
-static struct {
-  bool in_use;
-  int reply_od;
-  u32 block_num;
-  // Submission order, for FS_OP_SYNC.
-  u64 seq;
-} writebacks[WRITEBACK_MAX];
-static u32 writeback_failures;
-static u64 writeback_seq;
-
-static bool sda_write(const void *buf, size_t length, size_t offset);
-static void pump(void);
-
-static void writeback_collect(int reply_od, u32 block_num) {
-  if (pwrite_result(reply_od) < 0) {
-    // Unrecoverable: the slot that held these bytes belongs to another
-    // block by now.
-    writeback_failures++;
-    LOG("write-back of block %u failed: %s (errno %d), %u total\n", block_num,
-        strerror(errno), errno, writeback_failures);
-  }
-}
-
-static void ext2fsd_on_writeback_done(int od) {
-  for (int i = 0; i < WRITEBACK_MAX; i++) {
-    if (!writebacks[i].in_use) {
-      continue;
-    }
-    if (writebacks[i].reply_od != od) {
-      continue;
-    }
-    u32 block_num = writebacks[i].block_num;
-    writebacks[i].in_use = false;
-    writeback_collect(od, block_num);
-    // A sync may have been waiting for it.
-    pump();
-    return;
-  }
-  // Watched only while a slot holds it: writeback_drain() unwatches before
-  // it frees one.
-  LOG("write-back reply od %d is in no slot\n", od);
-  abort();
-}
-
-// Waits for every outstanding write to be acknowledged, releasing its
-// tracking slot and its reply od.
-static void writeback_drain(void) {
-  for (int i = 0; i < WRITEBACK_MAX; i++) {
-    if (!writebacks[i].in_use) {
-      continue;
-    }
-    int reply_od = writebacks[i].reply_od;
-    u32 block_num = writebacks[i].block_num;
-    writebacks[i].in_use = false;
-    fs_server_unwatch_od(reply_od);
-    writeback_collect(reply_od, block_num);
-  }
-}
-
-// Whether a write submitted before `seq` is still outstanding.
-static bool writeback_before(u64 seq) {
-  for (int i = 0; i < WRITEBACK_MAX; i++) {
-    if (!writebacks[i].in_use) {
-      continue;
-    }
-    if (writebacks[i].seq < seq) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Hands one block to the device without waiting for it. Never drops
-// the block: if there is nowhere to track the request it drains what
-// is outstanding first, and failing that writes synchronously.
-static bool writeback_submit(u32 block_num, const void *data) {
-  int slot = -1;
-  for (int i = 0; i < WRITEBACK_MAX; i++) {
-    if (!writebacks[i].in_use) {
-      slot = i;
-      break;
-    }
-  }
-  if (-1 == slot) {
-    writeback_drain();
-    slot = 0;
-  }
-
-  int reply_od;
-  if (-1 == pwrite_async(sda_fd, data, block_byte_size,
-                         (size_t)block_num * block_byte_size, &reply_od)) {
-    if (!sda_write(data, block_byte_size,
-                   (size_t)block_num * block_byte_size)) {
-      writeback_failures++;
-      return false;
-    }
-    return true;
-  }
-
-  // Unwatched, the reply would never be collected and its reply od would
-  // leak.
-  if (!fs_server_watch_od(reply_od, ext2fsd_on_writeback_done)) {
-    writeback_collect(reply_od, block_num);
-    return true;
-  }
-
-  writebacks[slot].in_use = true;
-  writebacks[slot].reply_od = reply_od;
-  writebacks[slot].block_num = block_num;
-  writebacks[slot].seq = writeback_seq++;
-  return true;
-}
-
-static u32 cache_bucket(u32 block_num) {
-  return (block_num * 2654435761u) & cache_bucket_mask;
-}
-
-static void lru_unlink(int i) {
-  struct cache_slot *c = &block_cache[i];
-  if (-1 != c->lru_prev) {
-    block_cache[c->lru_prev].lru_next = c->lru_next;
-  } else {
-    lru_head = c->lru_next;
-  }
-  if (-1 != c->lru_next) {
-    block_cache[c->lru_next].lru_prev = c->lru_prev;
-  } else {
-    lru_tail = c->lru_prev;
-  }
-}
-
-static void lru_push_front(int i) {
-  block_cache[i].lru_prev = -1;
-  block_cache[i].lru_next = lru_head;
-  if (-1 != lru_head) {
-    block_cache[lru_head].lru_prev = i;
-  } else {
-    lru_tail = i;
-  }
-  lru_head = i;
-}
-
-static void hash_remove(int i) {
-  int *pp = &cache_buckets[cache_bucket(block_cache[i].block_num)];
-  while (-1 != *pp && *pp != i) {
-    pp = &block_cache[*pp].hash_next;
-  }
-  if (*pp == i) {
-    *pp = block_cache[i].hash_next;
-  }
-}
-
-// Needs block_byte_size, so it runs from parse_superblock().
-static bool cache_init(void) {
-  if (block_byte_size > BLOCK_CACHE_BLOCK_MAX) {
-    LOG("block size %u too large for block cache\n", block_byte_size);
-    return false;
-  }
-  block_cache_slots = (int)(BLOCK_CACHE_BYTES / block_byte_size);
-  u32 buckets = 1;
-  while (buckets < (u32)block_cache_slots) {
-    buckets <<= 1;
-  }
-  cache_bucket_mask = buckets - 1;
-  block_cache = calloc((size_t)block_cache_slots, sizeof(*block_cache));
-  cache_buckets = malloc(buckets * sizeof(*cache_buckets));
-  u8 *arena = malloc((size_t)block_cache_slots * block_byte_size);
-  if (!block_cache || !cache_buckets || !arena) {
-    return false;
-  }
-  for (u32 b = 0; b < buckets; b++) {
-    cache_buckets[b] = -1;
-  }
-  for (int i = 0; i < block_cache_slots; i++) {
-    block_cache[i].data = arena + (size_t)i * block_byte_size;
-    block_cache[i].hash_next = -1;
-    lru_push_front(i);
-  }
-  return true;
-}
-
-// A hit becomes the most recently used block.
-static int cache_find(u32 block_num) {
-  for (int i = cache_buckets[cache_bucket(block_num)]; -1 != i;
-       i = block_cache[i].hash_next) {
-    if (block_cache[i].block_num == block_num) {
-      lru_unlink(i);
-      lru_push_front(i);
-      return i;
-    }
-  }
-  return -1;
-}
-
-// A step is one call of a request's step function, or one part of a long
-// one (see truncate_to()). A step first tries every block it needs - the
-// *_try() functions, which start fetches for what is missing - and only
-// once all are cached changes any, so a step that has to wait has changed
-// nothing. A block a step touched stays cached until the next step
-// begins: cache_claim_slot() never takes it.
-static u64 step_id = 1;
-
-static void step_begin(void) {
-  step_id++;
-}
-
-// Takes the least recently used slot the running step has not touched,
-// submitting its write-back first if it is dirty; the submit does not
-// wait. The slot is invalid until cache_install() names its block.
-static int cache_claim_slot(void) {
-  int i = lru_tail;
-  while (block_cache[i].valid && step_id == block_cache[i].pinned_step) {
-    i = block_cache[i].lru_prev;
-    if (-1 == i) {
-      // A step touches a few blocks, or one directory's, never the cache.
-      LOG("every cache slot is held by one step\n");
-      abort();
-    }
-  }
-  struct cache_slot *c = &block_cache[i];
-  if (c->valid) {
-    if (c->dirty) {
-      (void)writeback_submit(c->block_num, c->data);
-    }
-    hash_remove(i);
-  }
-  c->valid = false;
-  c->dirty = false;
-  lru_unlink(i);
-  lru_push_front(i);
-  return i;
-}
-
-static void cache_install(int i, u32 block_num) {
-  struct cache_slot *c = &block_cache[i];
-  c->valid = true;
-  c->dirty = false;
-  c->kind = CACHE_KIND_DATA;
-  c->block_num = block_num;
-  c->pinned_step = step_id;
-  u32 b = cache_bucket(block_num);
-  c->hash_next = cache_buckets[b];
-  cache_buckets[b] = i;
-}
-
-// --- Fetches: blocks read from the device into the cache without waiting.
-// A completion steps every started request again. ---
-
-#define FETCH_MAX 8
-static struct {
-  bool in_use;
-  // Its fetch timed out, so the device may still write the slot: never
-  // handed out again.
-  bool retired;
-  u32 block_num;
-  u32 count;
-  int reply_od;
-  // Bit b: block block_num + b was given new contents after the fetch was
-  // sent, so the fetched copy is older and must not be installed.
-  u64 superseded[(256u << 10) / 1024 / 64];
-} fetches[FETCH_MAX];
-
-// fetches[i] reads into slot i of a shared-memory object attached to the
-// block device as sda_buffer.
-#define FETCH_SLOT_BYTES (256u << 10)
-static u8 *fetch_slots;
-static u64 sda_buffer;
-// Blocks per fetch: a whole slot until the device answers short, then what
-// it answered.
-static u32 fetch_run_max;
-
-static void block_cache_store(u32 block_num, const void *data) {
-  // A resident copy is at least as new, and newer if dirty.
-  if (-1 != cache_find(block_num)) {
-    return;
-  }
-  int slot = cache_claim_slot();
-  memcpy(block_cache[slot].data, data, block_byte_size);
-  cache_install(slot, block_num);
-}
-
-static bool fetch_in_flight(u32 block_num) {
-  for (int i = 0; i < FETCH_MAX; i++) {
-    if (!fetches[i].in_use) {
-      continue;
-    }
-    if (block_num - fetches[i].block_num < fetches[i].count) {
-      return true;
-    }
-  }
-  return false;
-}
-
-static void fetch_collect(int i) {
-  size_t n = 0;
-  err_t e = pread_buf_result(fetches[i].reply_od, &n);
-#if EXT2FSD_FETCH_DIAG_LOGGING
-  LOG("DIAG fetch complete reply_od=%d block_num=%u count=%u n=%lu "
-      "status=%d\n",
-      fetches[i].reply_od, fetches[i].block_num, fetches[i].count,
-      (unsigned long)n, e);
-#endif
-  fetches[i].in_use = false;
-  // On failure, whoever still needs these blocks refetches on retry.
-  if (ERROR_SUCCESS != e) {
-    fetches[i].retired = ERROR_TIMEOUT == e;
-    return;
-  }
-  u32 got = (u32)(n / block_byte_size);
-  if (got > fetches[i].count) {
-    got = fetches[i].count;
-  }
-  if (got > 0 && got < fetches[i].count) {
-    fetch_run_max = got;
-  }
-  const u8 *slot = fetch_slots + (size_t)i * FETCH_SLOT_BYTES;
-  for (u32 b = 0; b < got; b++) {
-    if (fetches[i].superseded[b / 64] & ((u64)1 << (b % 64))) {
-      continue;
-    }
-    block_cache_store(fetches[i].block_num + b, slot + b * block_byte_size);
-  }
-}
-
-// `block_num` gets new contents while a fetch of it may still be in flight.
-static void fetch_supersede(u32 block_num) {
-  for (int i = 0; i < FETCH_MAX; i++) {
-    if (!fetches[i].in_use) {
-      continue;
-    }
-    u32 b = block_num - fetches[i].block_num;
-    if (b >= fetches[i].count) {
-      continue;
-    }
-    fetches[i].superseded[b / 64] |= (u64)1 << (b % 64);
-  }
-}
-
-static void ext2fsd_on_block_fetch_ready(int od) {
-  for (int i = 0; i < FETCH_MAX; i++) {
-    if (!fetches[i].in_use) {
-      continue;
-    }
-    if (fetches[i].reply_od != od) {
-      continue;
-    }
-    fetch_collect(i);
-    pump();
-    return;
-  }
-  // Watched only while a slot holds it.
-  LOG("fetch reply od %d is in no slot\n", od);
-  abort();
-}
-
-static bool fetch_slot_free(void) {
-  for (int i = 0; i < FETCH_MAX; i++) {
-    if (!fetches[i].in_use && !fetches[i].retired) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Reads `count` disk-contiguous blocks into the cache without waiting.
-// False if no completion will arrive for the request; with every fetch
-// slot busy it sends nothing, and the caller's retry comes from whichever
-// fetch completes first.
-static bool fetch_start(u32 block_num, u32 count) {
-  int slot = -1;
-  for (int i = 0; i < FETCH_MAX; i++) {
-    if (!fetches[i].in_use && !fetches[i].retired) {
-      slot = i;
-      break;
-    }
-  }
-  if (-1 == slot) {
-    return true;
-  }
-  int reply_od;
-  err_t e = pread_buf_async(sda_fd, sda_buffer, (size_t)slot * FETCH_SLOT_BYTES,
-                            (size_t)count * block_byte_size,
-                            (size_t)block_num * block_byte_size, &reply_od);
-  if (ERROR_SUCCESS != e) {
-    LOG("fetch of block %u failed: %s (%d)\n", block_num, error_name(e), e);
-    return false;
-  }
-#if EXT2FSD_FETCH_DIAG_LOGGING
-  LOG("DIAG fetch create reply_od=%d block_num=%u count=%u\n", reply_od,
-      block_num, count);
-#endif
-  fetches[slot].in_use = true;
-  fetches[slot].block_num = block_num;
-  fetches[slot].count = count;
-  fetches[slot].reply_od = reply_od;
-  memset(fetches[slot].superseded, 0, sizeof(fetches[slot].superseded));
-  // Unwatched, nothing would ever collect the reply or free the slot.
-  if (!fs_server_watch_od(reply_od, ext2fsd_on_block_fetch_ready)) {
-    fetch_collect(slot);
-    return false;
-  }
-  return true;
-}
-
-// --- Block access. ---
-
-// Block `block_num`, cached until the next step begins, or
-// ERROR_COMPLETES_LATER once a fetch for it is on its way.
-static err_t block_try(u32 block_num) {
-  if (0 == block_num) {
-    // Nothing on an ext2 disk points at block 0; a pointer that does is
-    // corrupt, or our reading of it is wrong.
-    LOG("asked for block 0\n");
-    abort();
-  }
-  int slot = cache_find(block_num);
-  if (-1 != slot) {
-    block_cache[slot].pinned_step = step_id;
-    return ERROR_SUCCESS;
-  }
-  if (fetch_in_flight(block_num)) {
-    return ERROR_COMPLETES_LATER;
-  }
-  if (!fetch_start(block_num, 1)) {
-    return ERROR_GENERIC_TODO;
-  }
-  return ERROR_COMPLETES_LATER;
-}
-
-// A block a change phase reads or changes: its step tried it first.
-static u8 *block_resident(u32 block_num) {
-  int slot = cache_find(block_num);
-  if (-1 == slot) {
-    LOG("block %u used without being tried first\n", block_num);
-    abort();
-  }
-  block_cache[slot].pinned_step = step_id;
-  return block_cache[slot].data;
-}
-
-static void block_dirty(u32 block_num, u8 kind) {
-  int slot = cache_find(block_num);
-  if (-1 == slot) {
-    LOG("block %u changed without being tried first\n", block_num);
-    abort();
-  }
-  block_cache[slot].dirty = true;
-  block_cache[slot].kind = kind;
-}
-
-// A block whose every byte the caller is about to define, so nothing is
-// read: its cached copy, or a slot claimed for it.
-static u8 *block_overwrite(u32 block_num, u8 kind) {
-  int slot = cache_find(block_num);
-  if (-1 == slot) {
-    fetch_supersede(block_num);
-    slot = cache_claim_slot();
-    cache_install(slot, block_num);
-  }
-  block_cache[slot].pinned_step = step_id;
-  block_cache[slot].dirty = true;
-  block_cache[slot].kind = kind;
-  return block_cache[slot].data;
-}
-
-// For a change phase's reads, which its step tried before changing
+// For a change phase's reads, which its step fetched before changing
 // anything.
 static void resident(err_t e) {
   if (ERROR_SUCCESS != e) {
-    LOG("a change phase reached a block its step did not try: %s (%d)\n",
+    LOG("a change phase reached a block its step did not fetch: %s (%d)\n",
         error_name(e), e);
     abort();
   }
+}
+
+// A block a change phase reads or changes: its step fetched it first.
+static u8 *held(struct block_pool *p, u32 block_num) {
+  u8 *data;
+  resident(block_fetch(p, block_num, &data));
+  return data;
 }
 
 static u32 per_block(void) {
@@ -668,13 +186,15 @@ static u32 per_block(void) {
 
 static u32 ptr_get(u32 indirect, u32 index) {
   u32 value;
-  memcpy(&value, block_resident(indirect) + index * sizeof(u32), sizeof(value));
+  memcpy(&value, held(&data_pool, indirect) + index * sizeof(u32),
+         sizeof(value));
   return value;
 }
 
 static void ptr_put(u32 indirect, u32 index, u32 value) {
-  memcpy(block_resident(indirect) + index * sizeof(u32), &value, sizeof(value));
-  block_dirty(indirect, CACHE_KIND_DATA);
+  memcpy(held(&data_pool, indirect) + index * sizeof(u32), &value,
+         sizeof(value));
+  block_dirty(&data_pool, indirect);
 }
 
 static err_t parse_superblock(void) {
@@ -692,9 +212,6 @@ static err_t parse_superblock(void) {
   }
 
   inode_size = (1 <= superblock.major_version) ? superblock.inode_size : 128;
-  if (!cache_init()) {
-    return ERROR_NO_MEMORY;
-  }
   return ERROR_SUCCESS;
 }
 
@@ -721,18 +238,11 @@ static bool sda_write(const void *buf, size_t length, size_t offset) {
 }
 
 // Submission order is device order: everything travels the one sda_fd
-// channel, which ahcid takes in ring order.
-static void ext2fsd_flush_dirty(void) {
-  for (u8 kind = 0; kind < CACHE_KIND_COUNT; kind++) {
-    for (int i = 0; i < block_cache_slots; i++) {
-      if (!block_cache[i].valid || !block_cache[i].dirty ||
-          block_cache[i].kind != kind) {
-        continue;
-      }
-      if (writeback_submit(block_cache[i].block_num, block_cache[i].data)) {
-        block_cache[i].dirty = false;
-      }
-    }
+// channel, which ahcid takes in ring order. marks[i] is what
+// block_flush_wait() of pools_in_flush_order[i] waits for.
+static void ext2fsd_flush_dirty(u64 marks[POOL_COUNT]) {
+  for (int i = 0; i < POOL_COUNT; i++) {
+    marks[i] = block_flush(pools_in_flush_order[i]);
   }
 
   if (superblock_dirty) {
@@ -805,16 +315,17 @@ static u32 gd_block(u32 group, u32 *out_offset) {
 static err_t gd_try(u32 group, bgdt_t *out) {
   u32 offset;
   u32 block = gd_block(group, &offset);
-  TRY(block_try(block));
-  memcpy(out, block_resident(block) + offset, sizeof(*out));
+  u8 *data;
+  TRY(block_fetch(&alloc_pool, block, &data));
+  memcpy(out, data + offset, sizeof(*out));
   return ERROR_SUCCESS;
 }
 
 static void gd_put(u32 group, const bgdt_t *in) {
   u32 offset;
   u32 block = gd_block(group, &offset);
-  memcpy(block_resident(block) + offset, in, sizeof(*in));
-  block_dirty(block, CACHE_KIND_ALLOC);
+  memcpy(held(&alloc_pool, block) + offset, in, sizeof(*in));
+  block_dirty(&alloc_pool, block);
 }
 
 // The inode table block holding `inode_num`, and where in it. An inode
@@ -831,9 +342,10 @@ static err_t inode_where_try(u32 inode_num, u32 *out_block, u32 *out_offset) {
 static err_t inode_try(u32 inode_num, inode_t *out) {
   u32 block;
   u32 offset;
+  u8 *data;
   TRY(inode_where_try(inode_num, &block, &offset));
-  TRY(block_try(block));
-  memcpy(out, block_resident(block) + offset, sizeof(*out));
+  TRY(block_fetch(&inode_pool, block, &data));
+  memcpy(out, data + offset, sizeof(*out));
   return ERROR_SUCCESS;
 }
 
@@ -845,8 +357,8 @@ static void inode_put(u32 inode_num, const inode_t *in) {
   u32 block;
   u32 offset;
   resident(inode_where_try(inode_num, &block, &offset));
-  memcpy(block_resident(block) + offset, in, sizeof(*in));
-  block_dirty(block, CACHE_KIND_INODE);
+  memcpy(held(&inode_pool, block) + offset, in, sizeof(*in));
+  block_dirty(&inode_pool, block);
 }
 
 static void inode_add_links(u32 inode_num, int delta) {
@@ -857,9 +369,11 @@ static void inode_add_links(u32 inode_num, int delta) {
   inode_put(inode_num, &inode);
 }
 
-// Logical block `logical` of `inode`, 0 for a hole, trying every indirect
-// block on the way.
-static err_t map_try(const inode_t *inode, u32 logical, u32 *out) {
+// The absolute disk block holding block `logical` of `inode`, 0 for a hole,
+// fetching every indirect block on the way.
+static err_t inode_block_to_absolute_try(const inode_t *inode, u32 logical,
+                                         u32 *out) {
+  u8 *unused;
   u32 per = per_block();
   *out = 0;
   if (logical < 12) {
@@ -872,7 +386,7 @@ static err_t map_try(const inode_t *inode, u32 logical, u32 *out) {
     if (0 == single) {
       return ERROR_SUCCESS;
     }
-    TRY(block_try(single));
+    TRY(block_fetch(&data_pool, single, &unused));
     *out = ptr_get(single, logical);
     return ERROR_SUCCESS;
   }
@@ -884,19 +398,20 @@ static err_t map_try(const inode_t *inode, u32 logical, u32 *out) {
   if (0 == dbl) {
     return ERROR_SUCCESS;
   }
-  TRY(block_try(dbl));
+  TRY(block_fetch(&data_pool, dbl, &unused));
   u32 mid = ptr_get(dbl, logical / per);
   if (0 == mid) {
     return ERROR_SUCCESS;
   }
-  TRY(block_try(mid));
+  TRY(block_fetch(&data_pool, mid, &unused));
   *out = ptr_get(mid, logical % per);
   return ERROR_SUCCESS;
 }
 
 // The blocks mapping `logical` would allocate: the data block and the
-// indirect blocks missing on the way. After map_try() of it.
-static u32 map_missing(const inode_t *inode, u32 logical) {
+// indirect blocks missing on the way. After inode_block_to_absolute_try()
+// of it.
+static u32 inode_block_missing(const inode_t *inode, u32 logical) {
   u32 per = per_block();
   if (logical < 12) {
     return 0 == inode->block_pointers[logical] ? 1 : 0;
@@ -957,8 +472,8 @@ static err_t alloc_blocks_try(u32 count) {
     if (0 == bg.num_unallocated_blocks_in_group) {
       continue;
     }
-    TRY(block_try(bg.block_usage_bitmap));
-    const u8 *bitmap = block_resident(bg.block_usage_bitmap);
+    u8 *bitmap;
+    TRY(block_fetch(&alloc_pool, bg.block_usage_bitmap, &bitmap));
     for (u32 bit = 0; bit < group_blocks(g); bit++) {
       if (bit_is_set(bitmap, bit)) {
         continue;
@@ -981,20 +496,20 @@ static u32 alloc_block(void) {
     if (0 == bg.num_unallocated_blocks_in_group) {
       continue;
     }
-    u8 *bitmap = block_resident(bg.block_usage_bitmap);
+    u8 *bitmap = held(&alloc_pool, bg.block_usage_bitmap);
     for (u32 bit = 0; bit < group_blocks(g); bit++) {
       if (bit_is_set(bitmap, bit)) {
         continue;
       }
       bitmap[bit / 8] |= (u8)(1 << (bit % 8));
-      block_dirty(bg.block_usage_bitmap, CACHE_KIND_ALLOC);
+      block_dirty(&alloc_pool, bg.block_usage_bitmap);
       bg.num_unallocated_blocks_in_group--;
       gd_put(g, &bg);
       superblock.num_blocks_unallocated--;
       superblock_dirty = true;
       u32 block = superblock.superblock_block_num +
                   g * superblock.num_blocks_group + bit;
-      memset(block_overwrite(block, CACHE_KIND_DATA), 0, block_byte_size);
+      memset(block_replace(&data_pool, block), 0, block_byte_size);
       return block;
     }
   }
@@ -1004,8 +519,9 @@ static u32 alloc_block(void) {
 
 static err_t free_block_try(u32 block) {
   bgdt_t bg;
+  u8 *unused;
   TRY(gd_try(block_group_of(block), &bg));
-  return block_try(bg.block_usage_bitmap);
+  return block_fetch(&alloc_pool, bg.block_usage_bitmap, &unused);
 }
 
 static void free_block(u32 block) {
@@ -1014,12 +530,12 @@ static void free_block(u32 block) {
       (block - superblock.superblock_block_num) % superblock.num_blocks_group;
   bgdt_t bg;
   resident(gd_try(g, &bg));
-  u8 *bitmap = block_resident(bg.block_usage_bitmap);
+  u8 *bitmap = held(&alloc_pool, bg.block_usage_bitmap);
   if (!bit_is_set(bitmap, bit)) {
     return; // already free
   }
   bitmap[bit / 8] &= (u8) ~(1 << (bit % 8));
-  block_dirty(bg.block_usage_bitmap, CACHE_KIND_ALLOC);
+  block_dirty(&alloc_pool, bg.block_usage_bitmap);
   bg.num_unallocated_blocks_in_group++;
   gd_put(g, &bg);
   superblock.num_blocks_unallocated++;
@@ -1044,8 +560,8 @@ static err_t alloc_inode_try(void) {
     if (0 == bg.num_unallocated_inodes_in_group) {
       continue;
     }
-    TRY(block_try(bg.inode_usage_bitmap));
-    const u8 *bitmap = block_resident(bg.inode_usage_bitmap);
+    u8 *bitmap;
+    TRY(block_fetch(&alloc_pool, bg.inode_usage_bitmap, &bitmap));
     for (u32 bit = 0; bit < ipg; bit++) {
       if (bit_is_set(bitmap, bit)) {
         continue;
@@ -1056,8 +572,9 @@ static err_t alloc_inode_try(void) {
       }
       u32 block;
       u32 offset;
+      u8 *unused;
       TRY(inode_where_try(inode_num, &block, &offset));
-      return block_try(block);
+      return block_fetch(&inode_pool, block, &unused);
     }
   }
   return ERROR_EXHAUSTED;
@@ -1071,7 +588,7 @@ static u32 alloc_inode(bool is_directory) {
     if (0 == bg.num_unallocated_inodes_in_group) {
       continue;
     }
-    u8 *bitmap = block_resident(bg.inode_usage_bitmap);
+    u8 *bitmap = held(&alloc_pool, bg.inode_usage_bitmap);
     for (u32 bit = 0; bit < ipg; bit++) {
       if (bit_is_set(bitmap, bit)) {
         continue;
@@ -1081,7 +598,7 @@ static u32 alloc_inode(bool is_directory) {
         continue;
       }
       bitmap[bit / 8] |= (u8)(1 << (bit % 8));
-      block_dirty(bg.inode_usage_bitmap, CACHE_KIND_ALLOC);
+      block_dirty(&alloc_pool, bg.inode_usage_bitmap);
       bg.num_unallocated_inodes_in_group--;
       if (is_directory) {
         bg.num_directories_group++;
@@ -1094,8 +611,8 @@ static u32 alloc_inode(bool is_directory) {
       u32 block;
       u32 offset;
       resident(inode_where_try(inode_num, &block, &offset));
-      memset(block_resident(block) + offset, 0, inode_size);
-      block_dirty(block, CACHE_KIND_INODE);
+      memset(held(&inode_pool, block) + offset, 0, inode_size);
+      block_dirty(&inode_pool, block);
       return inode_num;
     }
   }
@@ -1105,8 +622,9 @@ static u32 alloc_inode(bool is_directory) {
 
 static err_t free_inode_try(u32 inode_num) {
   bgdt_t bg;
+  u8 *unused;
   TRY(gd_try((inode_num - 1) / superblock.num_inodes_group, &bg));
-  return block_try(bg.inode_usage_bitmap);
+  return block_fetch(&alloc_pool, bg.inode_usage_bitmap, &unused);
 }
 
 static void free_inode(u32 inode_num, bool is_directory) {
@@ -1115,12 +633,12 @@ static void free_inode(u32 inode_num, bool is_directory) {
   u32 bit = (inode_num - 1) % ipg;
   bgdt_t bg;
   resident(gd_try(g, &bg));
-  u8 *bitmap = block_resident(bg.inode_usage_bitmap);
+  u8 *bitmap = held(&alloc_pool, bg.inode_usage_bitmap);
   if (!bit_is_set(bitmap, bit)) {
     return;
   }
   bitmap[bit / 8] &= (u8) ~(1 << (bit % 8));
-  block_dirty(bg.inode_usage_bitmap, CACHE_KIND_ALLOC);
+  block_dirty(&alloc_pool, bg.inode_usage_bitmap);
   bg.num_unallocated_inodes_in_group++;
   if (is_directory && bg.num_directories_group > 0) {
     bg.num_directories_group--;
@@ -1142,10 +660,10 @@ static u32 slot_alloc(inode_t *inode, u32 indirect, u32 index) {
   return block;
 }
 
-// map_try()'s block, allocating what is missing on the way. After
-// alloc_blocks_try(map_missing()) in the step. The caller writes `inode`
-// back.
-static u32 map_alloc(inode_t *inode, u32 logical) {
+// inode_block_to_absolute_try()'s block, allocating what is missing on the
+// way. After alloc_blocks_try(inode_block_missing()) in the step. The caller
+// writes `inode` back.
+static u32 inode_block_alloc(inode_t *inode, u32 logical) {
   u32 per = per_block();
   if (logical < 12) {
     if (0 == inode->block_pointers[logical]) {
@@ -1172,10 +690,10 @@ static u32 map_alloc(inode_t *inode, u32 logical) {
   return slot_alloc(inode, mid, logical % per);
 }
 
-// --- Directories. A search walks a directory a block at a time and can stop
-// at any block, to go on from there in the request's next step; see struct
-// lookup. Only the block holding what it found is held for the change
-// phase, so no directory has to fit in the cache. ---
+// --- Directories. A search walks a directory one block per step, going on
+// from there in the request's next step; see struct lookup. Only the block
+// holding what it found is held for the change phase, so no directory has
+// to fit in the cache. ---
 
 static u32 dir_blocks(const inode_t *dir) {
   return (u32)(inode_file_size(dir) / block_byte_size);
@@ -1231,16 +749,6 @@ static void entry_fill(direntry_header_t *e, struct sv name, u32 inode_num,
   memcpy((u8 *)e + sizeof(*e), sv_buffer(name), sv_length(name));
 }
 
-// A cached block's bytes, not held: for a search, which claims no slot and
-// changes nothing while it reads them.
-static const u8 *block_cached(u32 block_num) {
-  int slot = cache_find(block_num);
-  if (-1 == slot) {
-    return NULL;
-  }
-  return block_cache[slot].data;
-}
-
 enum lookup_kind {
   LOOKUP_NAME,  // the entry for `name`
   LOOKUP_ROOM,  // an entry whose slack holds a `length`-byte name
@@ -1248,7 +756,8 @@ enum lookup_kind {
 };
 
 // One search of one directory, kept with the request that made it. It goes
-// on from block `bi` in the request's next step, and once done its answer
+// on from block `bi`, the directory's block it searches next, in the
+// request's next step, and once done its answer
 // holds for the rest of the request: directories change only under
 // namespace ops, which run alone among the requests that search.
 struct lookup {
@@ -1299,14 +808,17 @@ static bool lookup_in_block(struct lookup *l, const u8 *data) {
   return false;
 }
 
-static err_t fetch_ahead(const inode_t *inode, u32 i, u32 end);
+static void fetch_ahead(const inode_t *inode, u32 i, u32 end);
 
-// Goes on with `l` from where it stopped. What it found is held for the
-// step's change phase.
+// Goes on with `l` from where it stopped, one directory block per step.
+// ERROR_RESTART once it has searched a block without finding: the step runs
+// again at once, as a new one, so the blocks it fetched may be evicted. What
+// it found is held for the step's change phase.
 static err_t lookup_run(struct lookup *l) {
+  u8 *data;
   if (l->done) {
     if (l->found) {
-      return block_try(l->block);
+      return block_fetch(&data_pool, l->block, &data);
     }
     return ERROR_SUCCESS;
   }
@@ -1315,22 +827,27 @@ static err_t lookup_run(struct lookup *l) {
   if (!inode_is_dir(&dir)) {
     return ERROR_NOT_A_DIRECTORY;
   }
-  for (; l->bi < dir_blocks(&dir); l->bi++) {
+  for (; l->bi < dir_blocks(&dir);) {
     u32 block;
-    TRY(map_try(&dir, l->bi, &block));
+    TRY(inode_block_to_absolute_try(&dir, l->bi, &block));
     if (0 == block) {
+      l->bi++;
       continue;
     }
-    const u8 *data = block_cached(block);
-    if (!data) {
-      return fetch_ahead(&dir, l->bi, dir_blocks(&dir));
+    err_t e = block_fetch(&data_pool, block, &data);
+    if (ERROR_COMPLETES_LATER == e) {
+      fetch_ahead(&dir, l->bi, dir_blocks(&dir));
+      return e;
     }
+    TRY(e);
     if (lookup_in_block(l, data)) {
       l->done = true;
       l->found = true;
       l->block = block;
-      return block_try(block);
+      return ERROR_SUCCESS;
     }
+    l->bi++;
+    return ERROR_RESTART;
   }
   l->done = true;
   return ERROR_SUCCESS;
@@ -1352,7 +869,7 @@ static err_t dir_check_linear(const inode_t *dir) {
 static void dir_insert(u32 dir_num, const struct lookup *room, struct sv name,
                        u32 inode_num, u8 type) {
   if (room->found) {
-    u8 *data = block_resident(room->block);
+    u8 *data = held(&data_pool, room->block);
     direntry_header_t *e = (direntry_header_t *)(data + room->offset);
     u32 actual = (0 == e->inode) ? 0 : entry_space(e->name_length);
     direntry_header_t *n = e;
@@ -1363,7 +880,7 @@ static void dir_insert(u32 dir_num, const struct lookup *room, struct sv name,
       e->size = (u16)actual;
     }
     entry_fill(n, name, inode_num, type);
-    block_dirty(room->block, CACHE_KIND_DATA);
+    block_dirty(&data_pool, room->block);
     return;
   }
   inode_t dir;
@@ -1371,13 +888,12 @@ static void dir_insert(u32 dir_num, const struct lookup *room, struct sv name,
   u32 blocks = dir_blocks(&dir);
   // Defined whole here, so a block already mapped past the directory's size
   // is overwritten, never read.
-  u32 block = map_alloc(&dir, blocks);
-  u8 *data = block_overwrite(block, CACHE_KIND_DATA);
+  u32 block = inode_block_alloc(&dir, blocks);
+  u8 *data = block_replace(&data_pool, block);
   memset(data, 0, block_byte_size);
   direntry_header_t *e = (direntry_header_t *)data;
   e->size = (u16)block_byte_size;
   entry_fill(e, name, inode_num, type);
-  block_dirty(block, CACHE_KIND_DATA);
   // A directory's length is always a whole number of blocks.
   inode_set_size(&dir, (u64)(blocks + 1) * block_byte_size);
   inode_put(dir_num, &dir);
@@ -1388,7 +904,7 @@ static void dir_insert(u32 dir_num, const struct lookup *room, struct sv name,
 // blanked instead, a hole dir_insert() can reuse. The one before it is
 // found here, since an insert into the block can have split it.
 static void dir_remove(u32 block, u32 offset) {
-  u8 *data = block_resident(block);
+  u8 *data = held(&data_pool, block);
   u32 prev = UINT32_MAX;
   u32 at = 0;
   while (at != offset) {
@@ -1407,14 +923,15 @@ static void dir_remove(u32 block, u32 offset) {
     direntry_header_t *p = (direntry_header_t *)(data + prev);
     p->size = (u16)(p->size + e->size);
   }
-  block_dirty(block, CACHE_KIND_DATA);
+  block_dirty(&data_pool, block);
 }
 
 static void dir_set_inode(u32 block, u32 offset, u32 inode_num, u8 type) {
-  direntry_header_t *e = (direntry_header_t *)(block_resident(block) + offset);
+  direntry_header_t *e =
+      (direntry_header_t *)(held(&data_pool, block) + offset);
   e->inode = inode_num;
   e->type_indicator = type;
-  block_dirty(block, CACHE_KIND_DATA);
+  block_dirty(&data_pool, block);
 }
 
 // A connection can still name a directory that has been removed.
@@ -1455,8 +972,9 @@ static err_t free_entries(inode_t *inode, u32 holder, u32 first,
   u32 per = per_block();
   bool holder_goes = 0 == first;
   bool any = holder_goes;
+  u8 *unused;
   *out_freed = false;
-  TRY(block_try(holder));
+  TRY(block_fetch(&data_pool, holder, &unused));
   for (u32 j = first; j < per; j++) {
     u32 block = ptr_get(holder, j);
     if (0 == block) {
@@ -1502,7 +1020,8 @@ static err_t free_part(u32 inode_num, inode_t *inode, u64 keep,
 
   u32 dbl = inode->double_indirect_block_pointer;
   if (0 != dbl) {
-    TRY(block_try(dbl));
+    u8 *unused;
+    TRY(block_fetch(&data_pool, dbl, &unused));
     for (u32 m = (u32)per; m-- > 0;) {
       u32 mid = ptr_get(dbl, m);
       if (0 == mid) {
@@ -1576,7 +1095,7 @@ static err_t truncate_to(u32 inode_num, u64 length) {
   inode_t inode;
   for (;;) {
     bool done;
-    step_begin();
+    block_step();
     TRY(inode_try(inode_num, &inode));
     TRY(free_part(inode_num, &inode, keep, &done));
     if (done) {
@@ -1584,20 +1103,21 @@ static err_t truncate_to(u32 inode_num, u64 length) {
     }
   }
 
-  step_begin();
+  block_step();
   TRY(inode_try(inode_num, &inode));
   u32 tail = (u32)(length % block_byte_size);
   u32 last = 0;
+  u8 *data;
   if (0 != tail) {
-    TRY(map_try(&inode, (u32)(keep - 1), &last));
+    TRY(inode_block_to_absolute_try(&inode, (u32)(keep - 1), &last));
   }
   if (0 != last) {
-    TRY(block_try(last));
+    TRY(block_fetch(&data_pool, last, &data));
   }
 
   if (0 != last) {
-    memset(block_resident(last) + tail, 0, block_byte_size - tail);
-    block_dirty(last, CACHE_KIND_DATA);
+    memset(data + tail, 0, block_byte_size - tail);
+    block_dirty(&data_pool, last);
   }
   inode_set_size(&inode, length);
   if (0 == length) {
@@ -1883,7 +1403,7 @@ static err_t release_try(u32 inode_num, const struct pending *self) {
     TRY(truncate_to(inode_num, 0));
   }
 
-  step_begin();
+  block_step();
   TRY(inode_try(inode_num, &inode));
   TRY(free_inode_try(inode_num));
   bool is_directory = inode_is_dir(&inode);
@@ -1896,7 +1416,7 @@ static err_t release_try(u32 inode_num, const struct pending *self) {
 }
 
 // --- Requests. Each waits in `queued` until nothing started conflicts
-// with it, then sits in `started`, stepped again by pump() whenever
+// with it, then sits in `started`, stepped again by ext2fsd_pump() whenever
 // something it may wait for happens, until its step answers it. ---
 
 enum pending_kind {
@@ -1956,9 +1476,10 @@ struct pending {
   bool truncating;
   u32 target;
 
-  // PENDING_SYNC: the write-backs it waits for are those before sync_seq.
+  // PENDING_SYNC: the write-backs it waits for are those before
+  // sync_marks[i] in pools_in_flush_order[i].
   bool flushed;
-  u64 sync_seq;
+  u64 sync_marks[POOL_COUNT];
 };
 
 static struct pending *queued;
@@ -2082,6 +1603,9 @@ static err_t path_error(err_t e) {
   if (ERROR_COMPLETES_LATER == e) {
     return e;
   }
+  if (ERROR_RESTART == e) {
+    return e;
+  }
   if (ERROR_NOT_A_DIRECTORY == e) {
     return e;
   }
@@ -2127,8 +1651,8 @@ static err_t dir_insert_try(struct pending *p, u32 dir_num, const inode_t *dir,
   if ((*out_room)->found) {
     return ERROR_SUCCESS;
   }
-  TRY(map_try(dir, dir_blocks(dir), &block));
-  *out_blocks = map_missing(dir, dir_blocks(dir));
+  TRY(inode_block_to_absolute_try(dir, dir_blocks(dir), &block));
+  *out_blocks = inode_block_missing(dir, dir_blocks(dir));
   return ERROR_SUCCESS;
 }
 
@@ -2301,15 +1825,19 @@ static bool start_queued(void) {
 
 static err_t pending_step(struct pending *p);
 
-static void pump(void) {
+void ext2fsd_pump(void) {
   bool changed = true;
   while (changed) {
     changed = false;
     struct pending **link = &started;
     while (*link) {
       struct pending *p = *link;
-      step_begin();
+      block_step();
       err_t status = pending_step(p);
+      // Never answered to a client: the same request, as a new step.
+      if (ERROR_RESTART == status) {
+        continue;
+      }
       if (ERROR_COMPLETES_LATER == status) {
         link = &p->next;
         continue;
@@ -2325,61 +1853,30 @@ static void pump(void) {
   }
 }
 
-// --- Steps: each tries what it needs and changes nothing until all of it
-// is cached. ERROR_COMPLETES_LATER means it waits, to be stepped again. ---
+// --- Steps: each fetches what it needs and changes nothing until all of
+// it is cached. ERROR_COMPLETES_LATER means it waits, to be stepped again.
+// ---
 
-// With the runs at their longest, a quarter of the block cache.
-#define FETCH_AHEAD_RUNS 4
+// How far past a missing block a read or a directory search reads ahead.
+#define FETCH_AHEAD_BYTES (1u << 20)
 
-static bool block_needs_fetch(u32 block) {
-  if (0 == block) {
-    return false;
-  }
-  if (-1 != cache_find(block)) {
-    return false;
-  }
-  return !fetch_in_flight(block);
-}
-
-// Fetches the uncached runs among blocks [i, end) of `inode`, stopping
-// FETCH_AHEAD_RUNS runs past i or when every fetch slot is busy.
-// ERROR_COMPLETES_LATER unless a fetch could not be sent.
-static err_t fetch_ahead(const inode_t *inode, u32 i, u32 end) {
-  u32 max_run = fetch_run_max;
-  u32 limit = i + FETCH_AHEAD_RUNS * max_run;
+// Reads ahead blocks [i, end) of `inode`, up to FETCH_AHEAD_BYTES of them.
+// Stops early at an indirect block that is not cached yet.
+static void fetch_ahead(const inode_t *inode, u32 i, u32 end) {
+  // The smallest ext2 block is 1024 bytes.
+  static u32 blocks[FETCH_AHEAD_BYTES / 1024];
+  u32 limit = i + FETCH_AHEAD_BYTES / block_byte_size;
+  u32 n = 0;
   if (end > limit) {
     end = limit;
   }
-  while (i < end) {
-    if (!fetch_slot_free()) {
-      return ERROR_COMPLETES_LATER;
+  for (; i < end; i++) {
+    if (ERROR_SUCCESS != inode_block_to_absolute_try(inode, i, &blocks[n])) {
+      break;
     }
-    u32 block;
-    TRY(map_try(inode, i, &block));
-    if (!block_needs_fetch(block)) {
-      i++;
-      continue;
-    }
-    u32 count = 1;
-    while (i + count < end && count < max_run) {
-      u32 next;
-      if (ERROR_SUCCESS != map_try(inode, i + count, &next)) {
-        break;
-      }
-      if (next != block + count) {
-        break;
-      }
-      if (!block_needs_fetch(next)) {
-        break;
-      }
-      count++;
-    }
-    if (!fetch_start(block, count)) {
-      return ERROR_GENERIC_TODO;
-    }
-    i += count;
+    n++;
   }
-  return ERROR_COMPLETES_LATER;
+  block_prefetch(&data_pool, blocks, n);
 }
 
 // Into r->buf: the client's buffer, or what pending_prepare() staged.
@@ -2388,7 +1885,8 @@ static err_t read_step(struct pending *p) {
   for (;;) {
     inode_t inode;
     u32 block;
-    step_begin();
+    u8 *data;
+    block_step();
     TRY(inode_try(p->inode_num, &inode));
     if (inode_is_dir(&inode)) {
       return ERROR_IS_A_DIRECTORY;
@@ -2411,21 +1909,24 @@ static err_t read_step(struct pending *p) {
       len = size - at;
     }
     u8 *to = (u8 *)r->buf + p->done;
-    TRY(map_try(&inode, logical, &block));
+    TRY(inode_block_to_absolute_try(&inode, logical, &block));
     if (0 == block) {
       memset(to, 0, len); // a hole
       p->done += len;
       continue;
     }
-    if (-1 == cache_find(block)) {
+    err_t e = block_fetch(&data_pool, block, &data);
+    if (ERROR_COMPLETES_LATER == e) {
       u64 end = r->offset + r->count;
       if (end > size) {
         end = size;
       }
-      return fetch_ahead(&inode, logical,
-                         (u32)((end + block_byte_size - 1) / block_byte_size));
+      fetch_ahead(&inode, logical,
+                  (u32)((end + block_byte_size - 1) / block_byte_size));
+      return e;
     }
-    memcpy(to, block_resident(block) + within, len);
+    TRY(e);
+    memcpy(to, data + within, len);
     p->done += len;
   }
 }
@@ -2443,20 +1944,21 @@ static err_t write_chunk(struct pending *p) {
   if (len > p->count - p->done) {
     len = p->count - p->done;
   }
-  TRY(map_try(&inode, logical, &block));
-  TRY(alloc_blocks_try(map_missing(&inode, logical)));
+  TRY(inode_block_to_absolute_try(&inode, logical, &block));
+  TRY(alloc_blocks_try(inode_block_missing(&inode, logical)));
   // A partial write keeps the rest of a block that is already there.
   if (0 != block && len < block_byte_size) {
-    TRY(block_try(block));
+    u8 *unused;
+    TRY(block_fetch(&data_pool, block, &unused));
   }
 
   const u8 *from = (const u8 *)r->buf + p->done;
-  block = map_alloc(&inode, logical);
+  block = inode_block_alloc(&inode, logical);
   if (len == block_byte_size) {
-    memcpy(block_overwrite(block, CACHE_KIND_DATA), from, len);
+    memcpy(block_replace(&data_pool, block), from, len);
   } else {
-    memcpy(block_resident(block) + within, from, len);
-    block_dirty(block, CACHE_KIND_DATA);
+    memcpy(held(&data_pool, block) + within, from, len);
+    block_dirty(&data_pool, block);
   }
   p->done += len;
   if (at + len > inode_file_size(&inode)) {
@@ -2491,7 +1993,7 @@ static err_t write_step(struct pending *p) {
     p->prepared = true;
   }
   while (p->done < p->count) {
-    step_begin();
+    block_step();
     err_t e = write_chunk(p);
     if (ERROR_COMPLETES_LATER == e) {
       return e;
@@ -2644,29 +2146,36 @@ static err_t open_step(struct pending *p) {
 // A cookie is a record's offset, stable because records never move; one can
 // be folded into its predecessor, so a block is always walked from its
 // start. Goes on from block p->bi with p->done bytes of records already
-// put, a whole block at a time.
+// put, a whole block per step.
 static err_t getdent_step(struct pending *p) {
   struct fs_server_request *r = p->request;
-  inode_t dir;
-  TRY(inode_try(p->inode_num, &dir));
-  if (!inode_is_dir(&dir)) {
-    return ERROR_NOT_A_DIRECTORY;
-  }
   if (!p->prepared) {
     p->bi = (u32)(r->offset / block_byte_size);
     p->prepared = true;
   }
   struct fs_dirents out = {r->buf, r->count, p->done};
-  for (; p->bi < dir_blocks(&dir); p->bi++) {
+  for (;; p->bi++) {
+    inode_t dir;
     u32 block;
-    TRY(map_try(&dir, p->bi, &block));
+    u8 *data;
+    block_step();
+    TRY(inode_try(p->inode_num, &dir));
+    if (!inode_is_dir(&dir)) {
+      return ERROR_NOT_A_DIRECTORY;
+    }
+    if (p->bi >= dir_blocks(&dir)) {
+      break;
+    }
+    TRY(inode_block_to_absolute_try(&dir, p->bi, &block));
     if (0 == block) {
       continue;
     }
-    const u8 *data = block_cached(block);
-    if (!data) {
-      return fetch_ahead(&dir, p->bi, dir_blocks(&dir));
+    err_t status = block_fetch(&data_pool, block, &data);
+    if (ERROR_COMPLETES_LATER == status) {
+      fetch_ahead(&dir, p->bi, dir_blocks(&dir));
+      return status;
     }
+    TRY(status);
     u64 base = (u64)p->bi * block_byte_size;
     u32 offset = 0;
     while (entry_fits(data, offset)) {
@@ -2710,15 +2219,11 @@ static err_t stat_step(struct pending *p) {
 // Answered once everything dirty when it arrived is on the device.
 static err_t sync_step(struct pending *p) {
   if (!p->flushed) {
-    ext2fsd_flush_dirty();
-    p->sync_seq = writeback_seq;
+    ext2fsd_flush_dirty(p->sync_marks);
     p->flushed = true;
   }
-  if (writeback_before(p->sync_seq)) {
-    return ERROR_COMPLETES_LATER;
-  }
-  if (0 != writeback_failures) {
-    return ERROR_GENERIC_TODO;
+  for (int i = 0; i < POOL_COUNT; i++) {
+    TRY(block_flush_wait(pools_in_flush_order[i], p->sync_marks[i]));
   }
   return ERROR_SUCCESS;
 }
@@ -2757,10 +2262,10 @@ static err_t mkdir_step(struct pending *p) {
   inode.creation_time = now;
   inode.last_access_time = now;
   inode.last_modification_time = now;
-  u32 block = map_alloc(&inode, 0);
+  u32 block = inode_block_alloc(&inode, 0);
   // A directory's length is always a whole number of blocks.
   inode_set_size(&inode, block_byte_size);
-  u8 *data = block_resident(block);
+  u8 *data = held(&data_pool, block);
   direntry_header_t *dot = (direntry_header_t *)data;
   dot->size = (u16)entry_space(1);
   entry_fill(dot, C_TO_SV("."), inode_num, TYPE_INDICATOR_DIRECTORY);
@@ -2768,7 +2273,7 @@ static err_t mkdir_step(struct pending *p) {
   // The last entry in a directory block spans the rest of it.
   dotdot->size = (u16)(block_byte_size - dot->size);
   entry_fill(dotdot, C_TO_SV(".."), dir_num, TYPE_INDICATOR_DIRECTORY);
-  block_dirty(block, CACHE_KIND_DATA);
+  block_dirty(&data_pool, block);
   inode_put(inode_num, &inode);
   dir_insert(dir_num, room, name, inode_num, TYPE_INDICATOR_DIRECTORY);
   watch_name_changed(dir_num, name, inode_num);
@@ -2781,7 +2286,7 @@ static err_t mkdir_step(struct pending *p) {
 static err_t release_after(struct pending *p, u32 inode_num) {
   p->target = inode_num;
   p->releasing = true;
-  step_begin();
+  block_step();
   return release_try(inode_num, p);
 }
 
@@ -3008,7 +2513,7 @@ static err_t truncate_step(struct pending *p) {
   }
   if (length < inode_file_size(&inode)) {
     TRY(truncate_to(p->inode_num, length));
-    step_begin();
+    block_step();
     TRY(inode_try(p->inode_num, &inode));
   } else {
     inode_set_size(&inode, length);
@@ -3109,7 +2614,7 @@ static struct pending *pending_new(int kind, struct fs_server_request *r,
 
 static err_t pending_submit(struct pending *p) {
   pending_append(&queued, p);
-  pump();
+  ext2fsd_pump();
   return ERROR_COMPLETES_LATER;
 }
 
@@ -3268,32 +2773,8 @@ static void ext2fsd_poll(void) {
     return;
   }
   last_flush_ms = now;
-  ext2fsd_flush_dirty();
-}
-
-// Needs block_byte_size, so it follows parse_superblock().
-static bool fetch_init(void) {
-  size_t bytes = (size_t)FETCH_MAX * FETCH_SLOT_BYTES;
-  int shm;
-  void *mapped;
-  err_t e = sa_shm_create(bytes, &shm);
-  if (ERROR_SUCCESS != e) {
-    goto err_fetch_init;
-  }
-  e = sa_mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0, &mapped);
-  if (ERROR_SUCCESS != e) {
-    goto err_fetch_init;
-  }
-  e = fs_attach_once(sda_fd, shm, bytes, &sda_buffer);
-  if (ERROR_SUCCESS != e) {
-    goto err_fetch_init;
-  }
-  fetch_slots = mapped;
-  fetch_run_max = FETCH_SLOT_BYTES / block_byte_size;
-  return true;
-err_fetch_init:
-  LOG("fetch buffer setup failed: %s (%d)\n", error_name(e), e);
-  return false;
+  u64 unused[POOL_COUNT];
+  ext2fsd_flush_dirty(unused);
 }
 
 static bool connect_to_sda(const char *path) {
@@ -3324,7 +2805,15 @@ int main(int argc, char **argv) {
   }
   LOG("superblock parsed: block_size=%ld inode_size=%ld\n",
       (long)block_byte_size, (long)inode_size);
-  if (!fetch_init()) {
+  if (!block_pool_init(&alloc_pool, sda_fd, block_byte_size,
+                       ALLOC_POOL_BYTES)) {
+    return 1;
+  }
+  if (!block_pool_init(&inode_pool, sda_fd, block_byte_size,
+                       INODE_POOL_BYTES)) {
+    return 1;
+  }
+  if (!block_pool_init(&data_pool, sda_fd, block_byte_size, DATA_POOL_BYTES)) {
     return 1;
   }
 

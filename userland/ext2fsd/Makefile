@@ -3,7 +3,7 @@ include ../../meta/make_env
 CFLAGS+=-I../../sysroot/usr/include/ -I../libfsserver/
 LDFLAGS+=-B../../sysroot/lib/ -L../../sysroot/lib/
 
-OBJ=ext2fsd.o fsserver.o
+OBJ=ext2fsd.o block.o fsserver.o
 
 ext2fsd: $(OBJ)
 	$(CC) -o $@ $^ $(CFLAGS) $(LDFLAGS)
