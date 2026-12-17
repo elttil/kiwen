@@ -27,6 +27,7 @@ static u64 zap_diag_completed = 0;
 #define ZAP_WATCH_OBJECT_TYPE 0x01
 
 #define ZAP_MAX_WATCHES 64
+#define ZAP_PENDING_MAX 64
 
 struct zap_watch {
   int fd;
@@ -49,6 +50,9 @@ struct zap_ctx {
   struct zap_watch *watches[ZAP_MAX_WATCHES];
   // Freed only once every event in the current batch has been dispatched.
   struct zap_watch *pending_free;
+  struct kevent pending[ZAP_PENDING_MAX];
+  size_t pending_count;
+  bool in_dispatch;
 };
 
 err_t zap_init(size_t max_events, struct zap_ctx **out_ctx) {
@@ -79,6 +83,39 @@ err_t zap_init(size_t max_events, struct zap_ctx **out_ctx) {
   return ERROR_SUCCESS;
 }
 
+static void zap_flush_pending(struct zap_ctx *ctx) {
+  if (0 == ctx->pending_count) {
+    return;
+  }
+  size_t count = ctx->pending_count;
+  ctx->pending_count = 0;
+  err_t e = kpoll(ctx->kpoll_od, ctx->pending, count, NULL, 0);
+  if (ERROR_SUCCESS == e) {
+    return;
+  }
+  bool was_in_dispatch = ctx->in_dispatch;
+  ctx->in_dispatch = false;
+  for (size_t i = 0; i < count; i++) {
+    if (KEVENT_KERNEL_RETURN == ctx->pending[i].mod) {
+      continue;
+    }
+    struct zap_request *req = ctx->pending[i].object;
+    struct zap_request copy = *req;
+    free(req);
+    sa_close(copy.reply_od);
+    if (ZAP_REQUEST_OPEN == copy.type) {
+      sa_close(copy.req.open.connection);
+    } else if (ZAP_REQUEST_ATTACH == copy.type) {
+      free(copy.req.attach.buffer);
+      copy.req.attach.buffer = NULL;
+    }
+    if (copy.callback) {
+      copy.callback(ERROR_NO_MEMORY, &copy);
+    }
+  }
+  ctx->in_dispatch = was_in_dispatch;
+}
+
 static err_t zap_submit(struct zap_ctx *ctx, int reply,
                         struct zap_request *request) {
   err_t e;
@@ -91,6 +128,14 @@ static err_t zap_submit(struct zap_ctx *ctx, int reply,
   ev.object = request;
   ev.object_type = ZAP_OBJECT_TYPE;
   ev.identifier = (u64)request;
+  if (ctx->in_dispatch) {
+    ctx->pending[ctx->pending_count++] = ev;
+    zap_diag_submitted++;
+    if (ZAP_PENDING_MAX == ctx->pending_count) {
+      zap_flush_pending(ctx);
+    }
+    return ERROR_SUCCESS;
+  }
   if (ERROR_SUCCESS != (e = kpoll(ctx->kpoll_od, &ev, 1, NULL, 0))) {
     return e;
   }
@@ -777,6 +822,7 @@ err_t zap_run(struct zap_ctx *ctx, i32 timeout) {
       return e;
     }
 
+    ctx->in_dispatch = true;
     for (size_t i = 0; i < nevents; i++) {
       struct kevent *ev = &ctx->events[i];
       if (KEVENT_KERNEL_RETURN != ev->mod) {
@@ -796,6 +842,8 @@ err_t zap_run(struct zap_ctx *ctx, i32 timeout) {
         // Leaving ev->mod as returned is what keeps the watch registered.
       }
     }
+    ctx->in_dispatch = false;
+    zap_flush_pending(ctx);
 
     while (ctx->pending_free) {
       struct zap_watch *watch = ctx->pending_free;
