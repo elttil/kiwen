@@ -36,6 +36,8 @@
 #define TERM_MAX_COLS 256
 #define TERM_MAX_ROWS 128
 #define TERM_DRAIN_MAX 32
+// Lines per wheel notch.
+#define TERM_WHEEL_ROWS 3
 
 // Lines kept, including the ones on screen. A cell is four bytes, so
 // this is 256KB.
@@ -1444,6 +1446,16 @@ static void term_poll(void) {
   }
 
   for (int i = 0; i < TERM_DRAIN_MAX; i++) {
+    struct mouse_event ev;
+    if (!gfx_next_mouse(&win, &ev)) {
+      break;
+    }
+    if (0 != ev.wheel) {
+      term_scroll(ev.wheel * TERM_WHEEL_ROWS);
+    }
+  }
+
+  for (int i = 0; i < TERM_DRAIN_MAX; i++) {
     struct key_event ev;
     if (!gfx_next_key(&win, &ev)) {
       break;
@@ -1501,7 +1513,7 @@ int main(void) {
   theme_read(&theme, &msgs);
   pad = theme.terminal_padding;
 
-  err_t err = gfx_window_open(GFX_WANT_KEYBOARD, &win);
+  err_t err = gfx_window_open(GFX_WANT_KEYBOARD | GFX_WANT_MOUSE, &win);
   if (ERROR_SUCCESS != err) {
     LOG("could not open a window: %s (%d)\n", error_name(err), err);
     return 1;
