@@ -327,11 +327,14 @@ void *kheap_alloc(struct object *alloc, size_t size) {
   return heap_alloc(alloc, c);
 }
 
-void kheap_free(void *p) {
+bool kheap_free(void *p) {
   lock_acquire(&kheap_lock);
   u64 idx;
   struct kheap_extent *e = extent_of(p, &idx);
-  sa_assert_check(e);
+  if (!e) {
+    lock_release(&kheap_lock);
+    return false;
+  }
   struct kslab *s = &e->slabs[idx];
   sa_assert_check(0 != s->object_size);
 
@@ -365,12 +368,13 @@ void kheap_free(void *p) {
       void *page = slab_forget(e, idx, s);
       lock_release(&kheap_lock);
       mmu_unmap_frames(page, PAGE_SIZE, true);
-      return;
+      return true;
     }
     list_push(&h->empty[c], s);
     h->empty_count[c]++;
   }
   lock_release(&kheap_lock);
+  return true;
 }
 
 // kheap_lock held. Unlists and gives up one of `h`'s empty pages, or

@@ -69,8 +69,7 @@ void kfree(const void *ptr) {
     return;
   }
 
-  if (kheap_owns(p)) {
-    kheap_free(p);
+  if (kheap_free(p)) {
     return;
   }
 #ifndef KERNEL_RELEASE

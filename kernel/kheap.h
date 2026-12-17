@@ -17,8 +17,8 @@
 
 void *kheap_alloc(struct object *alloc, size_t size);
 bool kheap_owns(void *p);
-// `p` must be kheap's (kheap_owns()).
-void kheap_free(void *p);
+// Frees `p` and returns true when `p` is kheap's; false otherwise.
+bool kheap_free(void *p);
 // The size of the class `p` was allocated from. `p` must be kheap's.
 size_t kheap_object_size(void *p);
 
