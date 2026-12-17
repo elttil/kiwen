@@ -2796,6 +2796,13 @@ static void ext2fsd_on_conn_closed(int od) {
   if (c.modified) {
     watch_inode_changed(c.inode_num);
   }
+  inode_t inode;
+  block_step();
+  if (ERROR_SUCCESS == inode_try(c.inode_num, &inode)) {
+    if (0 != inode.num_hard_links) {
+      return;
+    }
+  }
   if (ERROR_NO_MEMORY ==
       pending_queue(PENDING_RELEASE, NULL, c.inode_num, true, false, 0)) {
     LOG("no memory to release inode %u\n", c.inode_num);
