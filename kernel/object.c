@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
 #include <alloc.h>
+#include <arch/amd64/smp.h>
 #include <atomic.h>
 #include <channel.h>
 #include <dma.h>
@@ -19,7 +20,11 @@
 #include <task.h>
 #include <timer.h>
 
-static u32 live_object_count = 0;
+struct object_core_counter {
+  i64 delta;
+  u8 pad[56];
+} __attribute__((aligned(64)));
+static struct object_core_counter live_object_delta[MAX_CORES];
 
 // Static because kmalloc draws on it before anything could allocate it.
 struct object kernel_allocator = {
@@ -33,7 +38,11 @@ struct object kernel_allocator = {
 };
 
 u64 object_live_count(void) {
-  return atomic_load_u32(&live_object_count);
+  i64 total = 0;
+  for (u32 c = 0; c < MAX_CORES; c++) {
+    total += __atomic_load_n(&live_object_delta[c].delta, __ATOMIC_RELAXED);
+  }
+  return total > 0 ? (u64)total : 0;
 }
 
 static size_t object_size(enum object_type type) {
@@ -92,7 +101,8 @@ void object_init(struct object *obj, enum object_type type) {
   obj->type = type;
   atomic_store_u32(&obj->references, 1);
   lock_init(&obj->listeners_lock);
-  atomic_fetch_add_u32(&live_object_count, 1);
+  u8 core = smp_cores_alive() ? core_id_get() : 0;
+  __atomic_fetch_add(&live_object_delta[core].delta, 1, __ATOMIC_RELAXED);
 }
 
 void object_add_waiter(struct object *obj, struct task *t) {
@@ -648,7 +658,8 @@ void object_release(struct object *obj) {
     list_listener_free(obj->listeners);
     kfree(obj->listeners);
   }
-  atomic_fetch_sub_u32(&live_object_count, 1);
+  u8 core = smp_cores_alive() ? core_id_get() : 0;
+  __atomic_fetch_sub(&live_object_delta[core].delta, 1, __ATOMIC_RELAXED);
   if (channel_end) {
     channel_release(obj);
     return;
