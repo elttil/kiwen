@@ -18,6 +18,18 @@ Successor to [sbOS](https://github.com/elttil/sbOS) (2023–2025), an OS I
 used to first learn osdev. kiwen has been developed privately from
 around 2025 and published here in December 2026.
 
+## Screenshots
+
+![vim in a terminal next to sysmon](screenshots/shot1.png)
+
+*sysmon on the left, and a terminal on the right running vim on
+`kernel/kmalloc.c`.*
+
+![mpv next to sysmon](screenshots/shot3.png)
+
+*mpv playing Touhou Gensou Mangekyou - The Memories of Phantasm, with
+sysmon on the right.*
+
 ## Quick start
 
 With Nix (flakes enabled) and a machine that can run KVM:
