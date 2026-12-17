@@ -19,7 +19,7 @@
 // Dumps any kpoll event that does not land on exactly one entry.
 #define FS_SERVER_DIAG 0
 
-#define FS_SERVER_MAX_EVENTS 32
+#define FS_SERVER_MAX_EVENTS 64
 // Requests one connection gets handled per fs_server_dispatch().
 #define FS_SERVER_DRAIN_MAX 32
 
@@ -85,6 +85,8 @@ static int g_entries_cap;
 // Highest index ever used, +1, and the bound of every scan. Monotonic:
 // freed slots below it are reused.
 static int g_entries_high_water = 0;
+static int g_entries_free_hint = 0;
+static int g_poll_count = 0;
 static u64 g_next_generation = 0;
 // Lazy, so fs_server_watch_od() works before fs_server_run() starts.
 static int g_kpoll_od = -1;
@@ -104,8 +106,10 @@ static bool ensure_kpoll_od(void) {
 }
 
 static struct fs_server_entry *entry_slot(void) {
-  for (int i = 0; i < g_entries_high_water; i++) {
+  for (int k = 0; k < g_entries_high_water; k++) {
+    int i = (g_entries_free_hint + k) % g_entries_high_water;
     if (!g_entries[i]->in_use) {
+      g_entries_free_hint = (i + 1) % g_entries_high_water;
       return g_entries[i];
     }
   }
@@ -176,7 +180,8 @@ static struct fs_server_entry *add_entry(int od, int kind,
   struct kevent ev;
   memset(&ev, 0, sizeof(ev));
   ev.od = od;
-  ev.mod = KEVENT_ADD_OD;
+  ev.mod =
+      (FS_SERVER_ENTRY_WATCHED == kind) ? KEVENT_ADD_ONESHOT_OD : KEVENT_ADD_OD;
   ev.flags = flags;
   // Echoed back on every event, so dispatch finds the entry directly.
   ev.object = e;
@@ -214,6 +219,10 @@ static void remove_entry(int od) {
       continue;
     }
     e->in_use = false;
+    g_entries_free_hint = i;
+    if (FS_SERVER_ENTRY_POLL == e->kind) {
+      g_poll_count--;
+    }
     struct kevent ev;
     memset(&ev, 0, sizeof(ev));
     ev.od = od;
@@ -325,9 +334,12 @@ static void buffer_unhold(struct fs_server_buffer *b) {
 }
 
 static void buffers_drop(const u64 *held) {
-  for (int i = 0; i < FS_SERVER_MAX_BUFFERS; i++) {
-    if (buffer_held(held, (u64)i)) {
-      buffer_unhold(&g_buffers[i]);
+  for (int w = 0; w < FS_SERVER_BUFFER_WORDS; w++) {
+    u64 bits = held[w];
+    for (; bits;) {
+      int bit = __builtin_ctzll(bits);
+      bits &= bits - 1;
+      buffer_unhold(&g_buffers[w * 64 + bit]);
     }
   }
 }
@@ -444,6 +456,9 @@ static void reply_status(int reply_od, err_t status, u64 length) {
 
 // Answers and drops every poll parked on `connection` that `ready` satisfies.
 static void polls_answer(int connection, u32 ready) {
+  if (0 == g_poll_count) {
+    return;
+  }
   for (int i = 0; i < g_entries_high_water; i++) {
     struct fs_server_entry *e = g_entries[i];
     if (!e->in_use || FS_SERVER_ENTRY_POLL != e->kind ||
@@ -469,6 +484,7 @@ static bool poll_park(int connection, int reply, u32 events) {
   }
   e->poll_connection = connection;
   e->poll_events = events;
+  g_poll_count++;
   return true;
 }
 
@@ -640,15 +656,14 @@ void fs_server_inherit_buffers(int from, int to) {
   if (!parent || !child) {
     return;
   }
-  for (int i = 0; i < FS_SERVER_MAX_BUFFERS; i++) {
-    if (!buffer_held(parent->buffers, (u64)i)) {
-      continue;
+  for (int w = 0; w < FS_SERVER_BUFFER_WORDS; w++) {
+    u64 bits = parent->buffers[w] & ~child->buffers[w];
+    for (; bits;) {
+      int bit = __builtin_ctzll(bits);
+      bits &= bits - 1;
+      g_buffers[w * 64 + bit].holders++;
+      child->buffers[w] |= (u64)1 << bit;
     }
-    if (buffer_held(child->buffers, (u64)i)) {
-      continue;
-    }
-    g_buffers[i].holders++;
-    child->buffers[i / 64] |= (u64)1 << (i % 64);
   }
 }
 
@@ -1716,7 +1731,9 @@ void fs_server_dispatch(void) {
     }
     if (FS_SERVER_ENTRY_WATCHED == e->kind) {
       void (*on_ready)(int) = e->on_ready;
-      remove_entry(od); // one-shot
+      // Added with KEVENT_ADD_ONESHOT_OD: kpoll has dropped the listener.
+      e->in_use = false;
+      e->on_ready = NULL;
       if (on_ready) {
         on_ready(od);
       }
