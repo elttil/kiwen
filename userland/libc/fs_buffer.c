@@ -140,6 +140,23 @@ err_t fs_buffer_readv_async(struct fs_buffer *b,
   return ERROR_SUCCESS;
 }
 
+err_t fs_buffer_writev_async(struct fs_buffer *b,
+                             const struct fs_buf_range *ranges, size_t n,
+                             u64 offset, struct fs_buffer_request *out) {
+  size_t count = 0;
+  for (size_t i = 0; i < n; i++) {
+    count += ranges[i].length;
+  }
+  if (1 == n) {
+    return fs_buffer_write_async(b, ranges[0].buffer_offset, ranges[0].length,
+                                 offset, out);
+  }
+  TRY(fs_write_bufv_async(b->connection, b->handle, ranges, n, offset,
+                          &out->reply_od));
+  out->count = count;
+  return ERROR_SUCCESS;
+}
+
 err_t fs_buffer_result(struct fs_buffer_request *q, size_t *out_n) {
   size_t n;
   TRY(fs_buf_result(q->reply_od, &n));

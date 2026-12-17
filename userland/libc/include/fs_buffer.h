@@ -72,6 +72,11 @@ err_t fs_buffer_write_async(struct fs_buffer *b, size_t at, size_t count,
 err_t fs_buffer_readv_async(struct fs_buffer *b,
                             const struct fs_buf_range *ranges, size_t n,
                             u64 offset, struct fs_buffer_request *out);
+// fs_buffer_write_async() of `n` ranges, one write per range. One range is
+// a plain FS_OP_WRITE_BUF, which every server takes.
+err_t fs_buffer_writev_async(struct fs_buffer *b,
+                             const struct fs_buf_range *ranges, size_t n,
+                             u64 offset, struct fs_buffer_request *out);
 // Waits for the reply to `q` and closes its reply od. *out_n is the bytes
 // moved; a reply claiming more than was asked for is an error.
 err_t fs_buffer_result(struct fs_buffer_request *q, size_t *out_n);
