@@ -108,9 +108,23 @@ void kpoll_close_listeners_for_od(struct process *p, int od,
   lock_release(&obj->listeners_lock);
 }
 
+#define KPOLL_CLEAR_BATCH 16
+#define KPOLL_COPY_BATCH 16
+
+static WARN_UNUSED err_t kpoll_flush_out(struct ubuf events, size_t base,
+                                         const struct kevent *out_batch,
+                                         size_t count) {
+  struct ubuf slot;
+  TRY(ubuf_slice(events, base * sizeof(*out_batch), count * sizeof(*out_batch),
+                 &slot));
+  return copyout(slot, out_batch, count * sizeof(*out_batch));
+}
+
 static WARN_UNUSED err_t kpoll_final(struct kpoll *kpoll, struct ubuf events,
                                      size_t nevents, size_t *nchanges) {
   size_t ch = 0;
+  struct kevent out_batch[KPOLL_COPY_BATCH];
+  size_t out_count = 0;
   lock_acquire(&kpoll->updates_lock);
   u32 span = kpoll->updates.length;
   lock_release(&kpoll->updates_lock);
@@ -164,42 +178,46 @@ static WARN_UNUSED err_t kpoll_final(struct kpoll *kpoll, struct ubuf events,
       continue;
     }
 
-    struct kevent ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.mod = KEVENT_KERNEL_RETURN;
-    ev.flags = flags;
-    ev.od = listener->od;
-    ev.object = listener->object;
-    ev.object_type = listener->object_type;
-    ev.identifier = listener->identifier;
+    struct kevent *ev = &out_batch[out_count];
+    memset(ev, 0, sizeof(*ev));
+    ev->mod = KEVENT_KERNEL_RETURN;
+    ev->flags = flags;
+    ev->od = listener->od;
+    ev->object = listener->object;
+    ev->object_type = listener->object_type;
+    ev->identifier = listener->identifier;
     kpoll->updates_cursor = j + 1;
 
     bool teardown_oneshot = listener->oneshot;
     lock_release(&listener->lock);
 
-    // Not under listener->lock: nothing but mmu_heap_lock may be taken
-    // inside a user copy.
-    struct ubuf slot;
-    err_t copied = ubuf_element(events, ch, sizeof(ev), &slot);
-    if (ERROR_SUCCESS == copied) {
-      copied = copyout(slot, &ev, sizeof(ev));
-    }
-    if (ERROR_SUCCESS != copied) {
-      return copied;
-    }
+    out_count++;
     ch++;
+    if (KPOLL_COPY_BATCH == out_count) {
+      err_t copied =
+          kpoll_flush_out(events, ch - out_count, out_batch, out_count);
+      if (ERROR_SUCCESS != copied) {
+        return copied;
+      }
+      out_count = 0;
+    }
 
     if (teardown_oneshot) {
       kpoll_unlink_found(kpoll, listener);
     }
   }
 
+  if (out_count > 0) {
+    err_t copied =
+        kpoll_flush_out(events, ch - out_count, out_batch, out_count);
+    if (ERROR_SUCCESS != copied) {
+      return copied;
+    }
+  }
+
   *nchanges = ch;
   return ERROR_SUCCESS;
 }
-
-#define KPOLL_CLEAR_BATCH 16
-#define KPOLL_COPY_BATCH 16
 
 static WARN_UNUSED err_t kpoll_clear(struct ubuf events, size_t nevents) {
   struct kevent zero[KPOLL_CLEAR_BATCH];
@@ -241,6 +259,8 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
   lock_acquire(&kpoll->lock);
 
   bool batch_had_failure = false;
+  bool any_change = false;
+  bool batch_dirty = false;
 
   // Copied in a batch at a time, and each batch written back as the next is
   // read: the body below leaves an iteration with `continue` at many points.
@@ -251,12 +271,13 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
   err_t copy_err = ERROR_SUCCESS;
   for (size_t i = 0;; i++) {
     if (i == batch_start + batch_length) {
-      if (0 < batch_length) {
+      if (0 < batch_length && batch_dirty) {
         if (ERROR_SUCCESS !=
             (copy_err =
                  copyout(batch_slot, batch, batch_length * sizeof(*batch)))) {
           break;
         }
+        batch_dirty = false;
       }
       if (i == nevents) {
         break;
@@ -281,6 +302,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
     if (KEVENT_KERNEL_RETURN == ev->mod) {
       continue;
     }
+    any_change = true;
     if (KEVENT_MOD_OD == ev->mod) {
       // Keeps the object alive for the notify below, which runs without
       // kpoll->lock. NULL if the od is closed.
@@ -335,6 +357,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
       struct object *obj = task_od_take(ev->od);
       if (!obj) {
         ev->mod = KEVENT_KERNEL_RETURN_INVALID_OD;
+        batch_dirty = true;
         batch_had_failure = true;
         continue;
       }
@@ -343,6 +366,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
           kmalloc_from(kpoll->payer, sizeof(struct listener));
       if (!listener) {
         ev->mod = KEVENT_KERNEL_RETURN_OOM;
+        batch_dirty = true;
         batch_had_failure = true;
         lock_release(&kpoll->lock);
         object_release(obj);
@@ -367,6 +391,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
       if (!list_listener_add(&kpoll->list, kpoll->payer, listener, &index)) {
         listener_free(listener);
         ev->mod = KEVENT_KERNEL_RETURN_OOM;
+        batch_dirty = true;
         batch_had_failure = true;
         lock_release(&kpoll->lock);
         object_release(obj);
@@ -380,6 +405,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
         list_listener_remove(&kpoll->list, index);
         listener_free(listener);
         ev->mod = KEVENT_KERNEL_RETURN_OOM;
+        batch_dirty = true;
         batch_had_failure = true;
         lock_release(&kpoll->lock);
         object_release(obj);
@@ -392,6 +418,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
         list_listener_remove(&kpoll->list, index);
         listener_free(listener);
         ev->mod = KEVENT_KERNEL_RETURN_OOM;
+        batch_dirty = true;
         batch_had_failure = true;
         lock_release(&kpoll->lock);
         object_release(obj);
@@ -403,6 +430,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
       object_release(obj);
       lock_acquire(&kpoll->lock);
       ev->mod = KEVENT_KERNEL_RETURN;
+      batch_dirty = true;
     }
   }
 
@@ -421,7 +449,10 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
   }
 
   // After the return above: this wipes the ev->mod results just written.
-  err_t err = kpoll_clear(events, nevents);
+  err_t err = ERROR_SUCCESS;
+  if (any_change) {
+    err = kpoll_clear(events, nevents);
+  }
   size_t c = 0;
   if (ERROR_SUCCESS == err) {
     err = kpoll_final(kpoll, events, nevents, &c);
