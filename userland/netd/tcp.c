@@ -260,32 +260,43 @@ static u16 alloc_ephemeral_tcp_port(void) {
 
 // --- checksum: RFC 793 pseudo-header + TCP header + payload ---
 
-static u16 one_complement_checksum(const u16 *data, size_t word_count) {
-  u32 acc = 0xffff;
-  for (size_t i = 0; i < word_count; i++) {
-    acc += ntohs(data[i]);
-    if (acc > 0xffff) {
-      acc -= 0xffff;
-    }
-  }
-  return htons((u16)~acc);
-}
-
-#define TCP_CHECKSUM_SCRATCH_MAX                                               \
-  (12 + sizeof(struct tcp_header) + TCP_SEGMENT_LIMIT + 1)
 static u16 tcp_checksum(u32 src_ip, u32 dst_ip, const u8 *segment,
                         u16 segment_len) {
-  static u8 scratch[TCP_CHECKSUM_SCRATCH_MAX];
-  scratch[12 + segment_len] = 0; // the pad of an odd length
-  memcpy(scratch, &src_ip, 4);
-  memcpy(scratch + 4, &dst_ip, 4);
-  scratch[8] = 0;
-  scratch[9] = IPV4_PROTOCOL_TCP;
-  u16 len_be = htons(segment_len);
-  memcpy(scratch + 10, &len_be, 2);
-  memcpy(scratch + 12, segment, segment_len);
-  size_t word_count = (12 + (size_t)segment_len + 1) / 2;
-  return one_complement_checksum((const u16 *)scratch, word_count);
+  u64 sum = 0;
+  sum += src_ip;
+  sum += dst_ip;
+  sum += htons((u16)IPV4_PROTOCOL_TCP);
+  sum += htons(segment_len);
+
+  const u8 *p = segment;
+  size_t len = segment_len;
+  for (; len >= 8; len -= 8, p += 8) {
+    u32 w0, w1;
+    memcpy(&w0, p, 4);
+    memcpy(&w1, p + 4, 4);
+    sum += w0;
+    sum += w1;
+  }
+  for (; len >= 4; len -= 4, p += 4) {
+    u32 w;
+    memcpy(&w, p, 4);
+    sum += w;
+  }
+  if (len >= 2) {
+    u16 w;
+    memcpy(&w, p, 2);
+    sum += w;
+    p += 2;
+    len -= 2;
+  }
+  if (1 == len) {
+    sum += p[0];
+  }
+  sum = (sum & 0xffffffffu) + (sum >> 32);
+  sum = (sum & 0xffffffffu) + (sum >> 32);
+  sum = (sum & 0xffffu) + (sum >> 16);
+  sum = (sum & 0xffffu) + (sum >> 16);
+  return (u16)~sum;
 }
 
 // What `peer_mss` lets us send: never more than our own MTU carries.

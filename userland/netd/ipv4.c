@@ -27,15 +27,24 @@ struct ipv4_header {
   u32 dst_ip;   // already network-byte-order
 } __attribute__((packed));
 
-static u16 ipv4_checksum(const u16 *data, u16 byte_length) {
-  u32 acc = 0xffff;
-  for (size_t i = 0; i < byte_length / 2; i++) {
-    acc += ntohs(data[i]);
-    if (acc > 0xffff) {
-      acc -= 0xffff;
-    }
+static u16 ipv4_checksum(const void *data, size_t byte_length) {
+  const u8 *p = data;
+  u64 sum = 0;
+  for (; byte_length >= 4; byte_length -= 4, p += 4) {
+    u32 w;
+    memcpy(&w, p, 4);
+    sum += w;
   }
-  return htons((u16)~acc);
+  if (byte_length >= 2) {
+    u16 w;
+    memcpy(&w, p, 2);
+    sum += w;
+  }
+  sum = (sum & 0xffffffffu) + (sum >> 32);
+  sum = (sum & 0xffffffffu) + (sum >> 32);
+  sum = (sum & 0xffffu) + (sum >> 16);
+  sum = (sum & 0xffffu) + (sum >> 16);
+  return (u16)~sum;
 }
 
 static bool ip_inside_subnet(u32 ip) {
@@ -62,7 +71,7 @@ bool ipv4_send(u32 dst_ip, u8 protocol, const void *payload, u16 length) {
   hdr->checksum = 0;
   hdr->src_ip = netd_ip;
   hdr->dst_ip = dst_ip;
-  hdr->checksum = ipv4_checksum((const u16 *)hdr, sizeof(*hdr));
+  hdr->checksum = ipv4_checksum(hdr, sizeof(*hdr));
   memcpy(packet + sizeof(*hdr), payload, length);
 
   if (!arp_send(next_hop, ETHERTYPE_IPV4, packet,
@@ -89,13 +98,9 @@ void ipv4_handle(const u8 *payload, size_t len) {
     return;
   }
 
-  struct ipv4_header check = *hdr;
-  check.checksum = 0;
-  u16 computed = ipv4_checksum((const u16 *)&check, sizeof(check));
-  if (computed != hdr->checksum) {
+  if (0 != ipv4_checksum(hdr, sizeof(*hdr))) {
     // Temporary diagnostic
-    LOG("ipv4_handle: dropped - bad checksum (computed=%04x header=%04x)\n",
-        computed, hdr->checksum);
+    LOG("ipv4_handle: dropped - bad checksum (header=%04x)\n", hdr->checksum);
     return;
   }
 
