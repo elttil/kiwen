@@ -40,6 +40,13 @@ DIR *fdopendir(int od);
 int closedir(DIR *dir);
 void rewinddir(DIR *dir);
 struct dirent *readdir(DIR *dir);
+// The entries of `dir` that `sel` returns nonzero for (all of them if it is
+// NULL), in the directory's order: `compar` is not used. *namelist is a
+// malloc()ed array of malloc()ed entries. Returns how many there are, -1 on
+// failure.
+int scandir(const char *dir, struct dirent ***namelist,
+            int (*sel)(const struct dirent *),
+            int (*compar)(const struct dirent **, const struct dirent **));
 
 #ifdef __cplusplus
 }
