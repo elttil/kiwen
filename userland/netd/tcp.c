@@ -557,7 +557,12 @@ static bool tcp_send_head(struct tcp_connection *con, u32 limit) {
   }
 
   s->seq = con->snd_nxt;
-  tcp_emit(con, s->seq, s->flags, s->data + s->off, s->len);
+  u8 flags = s->flags;
+  if ((flags & TCP_FLAG_PSH) && s->next && s->len == con->mss &&
+      !(s->next->flags & (TCP_FLAG_SYN | TCP_FLAG_FIN))) {
+    flags &= (u8)~TCP_FLAG_PSH;
+  }
+  tcp_emit(con, s->seq, flags, s->data + s->off, s->len);
   con->snd_nxt += tcp_segment_span(s);
   con->send_head = s->next;
   if (con->send_queue == s) {
