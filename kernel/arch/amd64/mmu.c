@@ -349,13 +349,19 @@ static void mmu_heap_lock_release(struct mmu_heap_held *heap) {
 }
 
 struct mmu_user_held mmu_user_read_lock(struct mmu_directory *dir) {
+  struct task *me = get_current_task();
+  if (me && !me->process->ever_multithreaded && dir == me->process->directory) {
+    return (struct mmu_user_held){.dir = dir, .write = false, .locked = false};
+  }
   rwlock_read_acquire(&dir->user_lock);
-  return (struct mmu_user_held){.dir = dir, .write = false};
+  return (struct mmu_user_held){.dir = dir, .write = false, .locked = true};
 }
 
 void mmu_user_read_unlock(struct mmu_user_held *held) {
   sa_assert_check(held->dir && !held->write);
-  rwlock_read_release(&held->dir->user_lock);
+  if (held->locked) {
+    rwlock_read_release(&held->dir->user_lock);
+  }
   held->dir = NULL;
 }
 

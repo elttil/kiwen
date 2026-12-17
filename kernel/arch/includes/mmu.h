@@ -104,6 +104,7 @@ struct mmu_directory {
 struct mmu_user_held {
   struct mmu_directory *dir;
   bool write;
+  bool locked;
 };
 // Drops the placement ranges, so the next image's mappings land elsewhere.
 void mmu_reset_user_ranges(struct mmu_directory *dir);
