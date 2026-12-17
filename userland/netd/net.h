@@ -20,6 +20,8 @@
 extern int nic;
 extern u8 nic_mac[6];
 extern u32 nic_mtu;
+extern u32 nic_offload;
+extern bool rx_csum_valid;
 extern u32 netd_ip;
 extern u32 netd_gateway;
 extern u32 netd_netmask;

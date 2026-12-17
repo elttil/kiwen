@@ -40,12 +40,15 @@
 #define NETD_HEARTBEAT_LOGGING 0
 
 #define FRAME_MAX 9216
-_Static_assert(FRAME_MAX >= NIC_MTU_MAX + 14, "a whole frame");
+_Static_assert(FRAME_MAX >= NIC_MTU_MAX + 14 + sizeof(struct nic_pkt_hdr),
+               "a whole frame");
 
 // SLIRP's fixed defaults for QEMU's "-netdev user"; there is no DHCP client.
 int nic = -1;
 u8 nic_mac[6];
 u32 nic_mtu = 1500;
+u32 nic_offload;
+bool rx_csum_valid;
 size_t nic_slot_bytes = 2048;
 u32 netd_ip = IPV4(10, 0, 2, 15);
 u32 netd_gateway = IPV4(10, 0, 2, 2);
@@ -73,9 +76,28 @@ static bool nic_mtu_get(void) {
     return false;
   }
   nic_mtu = mtu > NIC_MTU_MAX ? NIC_MTU_MAX : mtu;
-  nic_slot_bytes = ((size_t)nic_mtu + 14 + 1023) & ~(size_t)1023;
+  nic_slot_bytes = ((size_t)nic_mtu + 14 + sizeof(struct nic_pkt_hdr) + 1023) &
+                   ~(size_t)1023;
   LOG("NIC MTU: %u\n", nic_mtu);
   return true;
+}
+
+static void nic_offload_query(void) {
+  struct nic_ctl req = {.op = NIC_CTL_OFFLOAD};
+  u32 caps = 0;
+  size_t length = 0;
+  if (ERROR_SUCCESS !=
+      fs_control_once(nic, &req, sizeof(req), &caps, sizeof(caps), &length)) {
+    return;
+  }
+  if (sizeof(caps) != length) {
+    return;
+  }
+  nic_offload =
+      caps & (NIC_OFFLOAD_TX_CSUM | NIC_OFFLOAD_RX_CSUM | NIC_OFFLOAD_TX_TSO4);
+  if (nic_offload) {
+    LOG("NIC offloads: 0x%x\n", nic_offload);
+  }
 }
 
 static void nic_buffer_get(void) {
@@ -139,6 +161,21 @@ static void arm_nic_read(void) {
   arm_nic_watch();
 }
 
+static void nic_dispatch_rx(const u8 *pkt, size_t max_bytes) {
+  if (max_bytes < sizeof(struct nic_pkt_hdr)) {
+    return;
+  }
+  struct nic_pkt_hdr hdr;
+  memcpy(&hdr, pkt, sizeof(hdr));
+  if (0 == hdr.frame_len || hdr.frame_len > max_bytes - sizeof(hdr)) {
+    return;
+  }
+  rx_csum_valid =
+      0 != (hdr.flags & (NIC_PKT_F_DATA_VALID | NIC_PKT_F_NEEDS_CSUM));
+  ethernet_handle_frame(pkt + sizeof(hdr), hdr.frame_len);
+  rx_csum_valid = false;
+}
+
 static void nic_on_frame_ready(int od) {
   (void)od;
   static u8 frame[FRAME_MAX];
@@ -166,14 +203,10 @@ static void nic_on_frame_ready(int od) {
       size_t count = n <= NIC_RX_SLOTS ? n : NIC_RX_SLOTS;
       for (size_t k = 0; k < count; k++) {
         u8 *slot = nic_buffer.base + nic_rx_ranges[k].buffer_offset;
-        u16 len;
-        memcpy(&len, slot, sizeof(len));
-        if (0 < len && len <= nic_slot_bytes - sizeof(len)) {
-          ethernet_handle_frame(slot + sizeof(len), len);
-        }
+        nic_dispatch_rx(slot, nic_slot_bytes);
       }
-    } else if (ERROR_SUCCESS == e && 0 < n && n <= sizeof(frame)) {
-      ethernet_handle_frame(nic_buffer.base, n);
+    } else if (ERROR_SUCCESS == e && n <= sizeof(frame)) {
+      nic_dispatch_rx(nic_buffer.base, n);
     }
   } else {
     ssize_t n = pread_result(nic_read.reply_od, frame, sizeof(frame));
@@ -182,7 +215,7 @@ static void nic_on_frame_ready(int od) {
       LOG("HOP netd<-rtl8139d: t=%lu len=%ld\n", (unsigned long)uptime_ms(),
           (long)n);
 #endif
-      ethernet_handle_frame(frame, (size_t)n);
+      nic_dispatch_rx(frame, (size_t)n);
     }
   }
   arm_nic_read();
@@ -376,6 +409,7 @@ int main(int argc, char **argv) {
   if (!nic_mtu_get()) {
     return 1;
   }
+  nic_offload_query();
   nic_buffer_get();
   for (size_t i = 0; i < NIC_RX_SLOTS; i++) {
     nic_rx_ranges[i] = (struct fs_buf_range){

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #ifndef NETD_ETHERNET_H
 #define NETD_ETHERNET_H
+#include <sys/nicproto.h>
 #include <typedefs.h>
 
 #define ETHERTYPE_ARP 0x0806

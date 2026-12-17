@@ -1152,11 +1152,13 @@ void tcp_handle(u32 src_ip, u32 dst_ip, const u8 *payload, size_t len) {
   if (len > sizeof(struct tcp_header) + TCP_SEGMENT_LIMIT) {
     return;
   }
-  // Summed with the checksum field in place: TCP, unlike UDP, sends a
-  // computed zero as 0x0000, and either zero must verify.
-  if (0 != tcp_checksum(src_ip, dst_ip, payload, (u16)len)) {
-    LOG("dropped TCP segment with bad checksum\n");
-    return;
+  if (!rx_csum_valid) {
+    // Summed with the checksum field in place: TCP, unlike UDP, sends a
+    // computed zero as 0x0000, and either zero must verify.
+    if (0 != tcp_checksum(src_ip, dst_ip, payload, (u16)len)) {
+      LOG("dropped TCP segment with bad checksum\n");
+      return;
+    }
   }
 
   u16 src_port = ntohs(hdr->src_port);

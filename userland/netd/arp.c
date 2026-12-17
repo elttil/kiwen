@@ -189,7 +189,13 @@ bool arp_resolve(u32 ip, u8 out_mac[6]) {
     if (ERROR_SUCCESS != fs_read_once(nic, frame, sizeof(frame), 0, &got)) {
       break;
     }
-    ethernet_handle_frame(frame, got);
+    if (got >= sizeof(struct nic_pkt_hdr)) {
+      struct nic_pkt_hdr hdr;
+      memcpy(&hdr, frame, sizeof(hdr));
+      if (0 < hdr.frame_len && hdr.frame_len <= got - sizeof(hdr)) {
+        ethernet_handle_frame(frame + sizeof(hdr), hdr.frame_len);
+      }
+    }
     found = arp_table_lookup(ip, out_mac);
   }
   ipc_control(nic, IPC_CONTROL_SET_TIMEOUT, NULL);

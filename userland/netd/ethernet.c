@@ -128,7 +128,8 @@ static bool nic_tx_watch(int i, struct fs_buffer_request pending) {
 
 void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
                    size_t payload_length) {
-  static u8 local[NIC_MTU_MAX + sizeof(struct eth_header)];
+  static u8 local[sizeof(struct nic_pkt_hdr) + sizeof(struct eth_header) +
+                  NIC_MTU_MAX];
   if (payload_length > nic_mtu) {
     LOG("ethernet_send: payload too large (%ld bytes)\n", (long)payload_length);
     return;
@@ -140,17 +141,19 @@ void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
     return;
   }
   size_t at = (size_t)(NIC_RX_SLOTS + i) * nic_slot_bytes;
-  u8 *frame = local;
-  if (nic_buffer.base) {
-    frame = nic_buffer.base + at;
-  }
+  u8 *frame = nic_buffer.base ? (nic_buffer.base + at) : local;
 
-  struct eth_header *eth = (struct eth_header *)frame;
+  struct nic_pkt_hdr hdr = {
+      .frame_len = (u32)(sizeof(struct eth_header) + payload_length),
+  };
+  memcpy(frame, &hdr, sizeof(hdr));
+  struct eth_header *eth = (struct eth_header *)(frame + sizeof(hdr));
   memcpy(eth->dst, dst_mac, 6);
   memcpy(eth->src, nic_mac, 6);
   eth->ethertype = htons(ethertype);
-  memcpy(frame + sizeof(struct eth_header), payload, payload_length);
-  size_t total = sizeof(struct eth_header) + payload_length;
+  memcpy(frame + sizeof(hdr) + sizeof(struct eth_header), payload,
+         payload_length);
+  size_t total = sizeof(hdr) + sizeof(struct eth_header) + payload_length;
 #if NETD_HOP_LOGGING
   LOG("HOP netd->rtl8139d: t=%lu len=%lu\n", (unsigned long)uptime_ms(),
       (unsigned long)total);
