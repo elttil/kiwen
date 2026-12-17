@@ -4,6 +4,7 @@
 #include <mount_table.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/irq.h>
@@ -154,22 +155,50 @@ static err_t virtio_netd_read(struct fs_server_request *r) {
   return ERROR_COMPLETES_LATER;
 }
 
-static err_t virtio_netd_write(struct fs_server_request *r) {
-  if (r->count > queue_min_buffer_size - sizeof(struct virtio_net_hdr)) {
+// The caller runs virtq_refill(&send) first.
+static err_t tx_frame(const u8 *frame, size_t n) {
+  if (n > queue_min_buffer_size - sizeof(struct virtio_net_hdr)) {
     return ERROR_INVALID_ARGUMENT;
   }
-  virtq_refill(&send);
   u16 id;
   if (!virtq_pop_free(&send, &id)) {
     return ERROR_GENERIC_TODO;
   }
   u8 *p = virtq_get_address(&send, id);
   memset(p, 0, sizeof(struct virtio_net_hdr));
-  memcpy(p + sizeof(struct virtio_net_hdr), r->buf, r->count);
-  send.desc[id].len = sizeof(struct virtio_net_hdr) + r->count;
+  memcpy(p + sizeof(struct virtio_net_hdr), frame, n);
+  send.desc[id].len = sizeof(struct virtio_net_hdr) + n;
   virtq_push(&send, id);
   send_pushed = true;
+  return ERROR_SUCCESS;
+}
+
+static err_t virtio_netd_write(struct fs_server_request *r) {
+  virtq_refill(&send);
+  TRY(tx_frame(r->buf, r->count));
   r->length = r->count;
+  return ERROR_SUCCESS;
+}
+
+// One frame per range.
+static err_t virtio_netd_write_bufv(struct fs_server_request *r) {
+  virtq_refill(&send);
+  size_t done = 0;
+  for (size_t i = 0; i < r->range_count; i++) {
+    size_t n = r->ranges[i].length;
+    if (n > r->count - done) {
+      break;
+    }
+    err_t e = tx_frame((const u8 *)r->buf + r->ranges[i].buffer_offset, n);
+    if (ERROR_SUCCESS != e) {
+      if (0 == i) {
+        return e;
+      }
+      break;
+    }
+    done += n;
+  }
+  r->length = done;
   return ERROR_SUCCESS;
 }
 
@@ -223,6 +252,7 @@ static const struct fs_server_ops virtio_netd_ops = {
     .open = NULL,
     .read = virtio_netd_read,
     .write = virtio_netd_write,
+    .write_bufv = virtio_netd_write_bufv,
     .ctl = virtio_netd_ctl,
     .close = NULL,
 };
@@ -336,6 +366,8 @@ int main(int argc, char **argv) {
 
   int server_channels[] = {serve_reader};
   fs_server_set_own_output(FS_OP_READ);
+  // A batch of frames is larger than FS_DATA_MAX.
+  fs_server_set_transfer_max(SIZE_MAX);
   if (!fs_server_init(server_channels, 1, &virtio_netd_ops)) {
     LOG("fs_server_init failed\n");
     return 1;

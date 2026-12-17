@@ -6,6 +6,7 @@
 #include <log.h>
 #include <mount_table.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -336,10 +337,35 @@ static err_t rtl8139d_write(struct fs_server_request *r) {
   return ERROR_SUCCESS;
 }
 
+// One frame per range.
+static err_t rtl8139d_write_bufv(struct fs_server_request *r) {
+  size_t done = 0;
+  for (size_t i = 0; i < r->range_count; i++) {
+    size_t n = r->ranges[i].length;
+    if (n > r->count - done) {
+      break;
+    }
+    if (n > 0xFFFF) {
+      break;
+    }
+    if (!rtl8139_send((const u8 *)r->buf + r->ranges[i].buffer_offset,
+                      (u16)n)) {
+      break;
+    }
+    done += n;
+  }
+  if (0 == done) {
+    return ERROR_GENERIC_TODO;
+  }
+  r->length = done;
+  return ERROR_SUCCESS;
+}
+
 static const struct fs_server_ops rtl8139d_ops = {
     .open = NULL,
     .read = rtl8139d_read,
     .write = rtl8139d_write,
+    .write_bufv = rtl8139d_write_bufv,
     .ctl = rtl8139d_ctl,
     .close = NULL,
 };
@@ -419,5 +445,7 @@ int main(int argc, char **argv) {
 
   int server_channels[] = {serve_reader};
   fs_server_set_own_output(FS_OP_READ);
+  // A batch of frames is larger than FS_DATA_MAX.
+  fs_server_set_transfer_max(SIZE_MAX);
   fs_server_run(server_channels, 1, &rtl8139d_ops, NULL);
 }
