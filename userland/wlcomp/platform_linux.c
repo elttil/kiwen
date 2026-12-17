@@ -60,7 +60,7 @@ static void pointer_emit(struct output_events *out, int event_x, int event_y,
   if (py >= image->height) {
     py = image->height - 1;
   }
-  output_pointer_add(out, px, py, buttons, is_motion);
+  output_pointer_add(out, px, py, buttons, 0, is_motion);
 }
 
 static void key_emit(struct output_events *out, unsigned keycode,

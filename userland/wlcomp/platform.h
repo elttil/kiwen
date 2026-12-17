@@ -57,6 +57,7 @@ struct output_key {
 struct output_pointer {
   int32_t x, y;
   uint32_t buttons; // OUTPUT_BUTTON_*
+  int32_t wheel;    // notches, positive towards the user
 };
 
 #define OUTPUT_MAX_POINTER 16
@@ -79,16 +80,18 @@ struct output_events {
 // happened. The caller has checked that there is room.
 static inline void output_pointer_add(struct output_events *out, int32_t x,
                                       int32_t y, uint32_t buttons,
-                                      bool is_motion) {
+                                      int32_t wheel, bool is_motion) {
   if (is_motion && out->pointer_tail_is_motion && out->num_pointer > 0) {
     out->pointer[out->num_pointer - 1].x = x;
     out->pointer[out->num_pointer - 1].y = y;
+    out->pointer[out->num_pointer - 1].wheel += wheel;
     return;
   }
   out->pointer_tail_is_motion = is_motion;
   out->pointer[out->num_pointer].x = x;
   out->pointer[out->num_pointer].y = y;
   out->pointer[out->num_pointer].buttons = buttons;
+  out->pointer[out->num_pointer].wheel = wheel;
   out->num_pointer++;
 }
 

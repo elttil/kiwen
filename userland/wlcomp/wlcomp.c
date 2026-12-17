@@ -69,6 +69,8 @@
 #define BTN_LEFT 0x110
 #define BTN_RIGHT 0x111
 #define BTN_MIDDLE 0x112
+// wl_pointer.axis per wheel notch, as libinput.
+#define AXIS_PER_NOTCH 15
 
 // One bit per modifier key, so that releasing the left one while the right
 // one is held leaves the modifier on.
@@ -424,7 +426,7 @@ static wl_fixed_t pointer_surface_y(struct surface *s) {
   return wl_fixed_from_int(pointer_y - surface_area(s).y0);
 }
 
-// The four below reach every wl_pointer of the client that owns `s`.
+// The five below reach every wl_pointer of the client that owns `s`.
 static void pointer_send_enter(struct surface *s) {
   struct wl_client *client = wl_resource_get_client(s->resource);
   struct pointer *p;
@@ -477,6 +479,29 @@ static void pointer_send_button(struct surface *s, uint32_t button,
                            time_ms(), button,
                            pressed ? WL_POINTER_BUTTON_STATE_PRESSED
                                    : WL_POINTER_BUTTON_STATE_RELEASED);
+    pointer_send_frame(p->resource);
+  }
+}
+
+static void pointer_send_wheel(struct surface *s, int32_t notches) {
+  struct wl_client *client = wl_resource_get_client(s->resource);
+  struct pointer *p;
+  wl_array_for_each(p, &pointers) {
+    if (p->client != client) {
+      continue;
+    }
+    int version = wl_resource_get_version(p->resource);
+    if (version >= WL_POINTER_AXIS_SOURCE_SINCE_VERSION) {
+      wl_pointer_send_axis_source(p->resource, WL_POINTER_AXIS_SOURCE_WHEEL);
+    }
+    // Before the axis event of the same frame.
+    if (version >= WL_POINTER_AXIS_DISCRETE_SINCE_VERSION) {
+      wl_pointer_send_axis_discrete(p->resource,
+                                    WL_POINTER_AXIS_VERTICAL_SCROLL, notches);
+    }
+    wl_pointer_send_axis(p->resource, time_ms(),
+                         WL_POINTER_AXIS_VERTICAL_SCROLL,
+                         wl_fixed_from_int(notches * AXIS_PER_NOTCH));
     pointer_send_frame(p->resource);
   }
 }
@@ -2656,6 +2681,11 @@ static void pointer_update(const struct output_pointer *to) {
   if (grab_ended) {
     if (pointer_focus) {
       pointer_send_motion(pointer_focus);
+    }
+  }
+  if (0 != to->wheel && GRAB_NONE == grab) {
+    if (pointer_focus) {
+      pointer_send_wheel(pointer_focus, to->wheel);
     }
   }
 }

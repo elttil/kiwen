@@ -427,14 +427,14 @@ static void key_release(struct source *src, u16 code,
 }
 
 // Tells the clients where the pointer is and what every source holds now.
-static void pointer_emit(struct output_events *out) {
+static void pointer_emit(struct output_events *out, int32_t wheel) {
   uint32_t held = 0;
   for (size_t i = 0; i < num_sources; i++) {
     held |= sources[i].buttons;
   }
   bool is_motion = held == buttons;
   buttons = held;
-  output_pointer_add(out, pointer_x, pointer_y, buttons, is_motion);
+  output_pointer_add(out, pointer_x, pointer_y, buttons, wheel, is_motion);
 }
 
 // Reads `src` as far as `out` has room.
@@ -492,7 +492,7 @@ static void mouse_read(struct source *src, struct output_events *out) {
     }
     // INPUT_MOUSE_* and OUTPUT_BUTTON_* are the same bits.
     src->buttons = moved.buttons;
-    pointer_emit(out);
+    pointer_emit(out, moved.wheel);
   }
 }
 
@@ -513,7 +513,7 @@ static bool source_let_go(struct source *src, struct output_events *out) {
       return false;
     }
     src->buttons = 0;
-    pointer_emit(out);
+    pointer_emit(out, 0);
   }
   return true;
 }
