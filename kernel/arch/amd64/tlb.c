@@ -41,12 +41,13 @@ void tlb_idle_enter(void) {
   core_idle[core_id_get()] = true;
 }
 
-// Not idle before the flush: a core that reads this one as idle then knows
-// the flush is still to come.
+// Not idle before the epoch check: a core that reads this one as idle has
+// already advanced tlb_epoch, so tlb_quiesce() flushes.
 void tlb_idle_exit(void) {
   u8 core = core_id_get();
   core_idle[core] = false;
-  flush_now(core);
+  atomic_fence();
+  tlb_quiesce();
 }
 
 void tlb_interrupt_enter(void) {
@@ -56,7 +57,8 @@ void tlb_interrupt_enter(void) {
   u8 core = core_id_get();
   if (core_idle[core]) {
     core_idle[core] = false;
-    flush_now(core);
+    atomic_fence();
+    tlb_quiesce();
   }
 }
 
@@ -101,9 +103,9 @@ static bool must_flush(u8 c, struct mmu_directory *dir) {
 
 void tlb_shootdown(struct mmu_directory *dir) {
   u8 self = core_id_get();
-  // The PTE writes before the reads of active_directory: a core that
-  // publishes `dir` after them loads cr3 after them, and sees them.
-  atomic_fence();
+  // Advance tlb_epoch before reading core_idle[] so a core leaving idle
+  // sees the new epoch even if targets == 0.
+  u32 tag = tlb_retire();
   u64 targets = 0;
   for (u8 c = 0; c < MAX_CORES; c++) {
     if (c != self && must_flush(c, dir)) {
@@ -115,7 +117,6 @@ void tlb_shootdown(struct mmu_directory *dir) {
   }
 
   atomic_fetch_add_u32(&tlb_shootdown_waiters, 1);
-  u32 tag = tlb_retire();
   for (u8 c = 0; c < MAX_CORES; c++) {
     if (targets & ((u64)1 << c)) {
       apic_send_ipi(c, APIC_VECTOR_TLB_SHOOTDOWN);
