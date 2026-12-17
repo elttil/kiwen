@@ -53,7 +53,8 @@ u32 netd_netmask = IPV4(255, 255, 255, 0);
 
 struct fs_buffer nic_buffer;
 
-#define NIC_BUFFER_BYTES ((size_t)(1 + NIC_TX_SLOTS) * nic_slot_bytes)
+#define NIC_BUFFER_BYTES                                                       \
+  ((size_t)(NIC_RX_SLOTS + NIC_TX_SLOTS) * nic_slot_bytes)
 
 // A NIC that does not answer is taken to carry 1500. False for one that
 // carries less than every IPv4 host has to accept.
@@ -99,6 +100,8 @@ static void nic_buffer_get(void) {
 
 // The outstanding NIC read. Without a buffer only its reply_od is used.
 static struct fs_buffer_request nic_read;
+static bool nic_rx_batch = true;
+static struct fs_buf_range nic_rx_ranges[NIC_RX_SLOTS];
 
 // The outstanding NIC read's reply od, until its watch lands; -1 if none.
 // netd_poll() retries the watch: one dropped watch stops the pump for good.
@@ -117,8 +120,13 @@ static void arm_nic_watch(void) {
 
 static void arm_nic_read(void) {
   if (nic_buffer.base) {
-    err_t e =
-        fs_buffer_read_async(&nic_buffer, 0, nic_slot_bytes, 0, &nic_read);
+    err_t e;
+    if (nic_rx_batch) {
+      e = fs_buffer_readv_async(&nic_buffer, nic_rx_ranges, NIC_RX_SLOTS, 0,
+                                &nic_read);
+    } else {
+      e = fs_buffer_read_async(&nic_buffer, 0, nic_slot_bytes, 0, &nic_read);
+    }
     if (ERROR_SUCCESS != e) {
       LOG("fs_buffer_read_async(nic) failed: %s (%d)\n", error_name(e), e);
       return;
@@ -152,10 +160,20 @@ static void nic_on_frame_ready(int od) {
   if (nic_buffer.base) {
     size_t n = 0;
     err_t e = fs_buffer_result(&nic_read, &n);
-    if (ERROR_SUCCESS == e && 0 < n && n <= sizeof(frame)) {
-      // Parsed from a private copy: the NIC can rewrite the slot at any time.
-      memcpy(frame, nic_buffer.base, n);
-      ethernet_handle_frame(frame, n);
+    if (nic_rx_batch && ERROR_OPERATION_NOT_SUPPORTED == e) {
+      nic_rx_batch = false;
+    } else if (ERROR_SUCCESS == e && nic_rx_batch) {
+      size_t count = n <= NIC_RX_SLOTS ? n : NIC_RX_SLOTS;
+      for (size_t k = 0; k < count; k++) {
+        u8 *slot = nic_buffer.base + nic_rx_ranges[k].buffer_offset;
+        u16 len;
+        memcpy(&len, slot, sizeof(len));
+        if (0 < len && len <= nic_slot_bytes - sizeof(len)) {
+          ethernet_handle_frame(slot + sizeof(len), len);
+        }
+      }
+    } else if (ERROR_SUCCESS == e && 0 < n && n <= sizeof(frame)) {
+      ethernet_handle_frame(nic_buffer.base, n);
     }
   } else {
     ssize_t n = pread_result(nic_read.reply_od, frame, sizeof(frame));
@@ -359,6 +377,12 @@ int main(int argc, char **argv) {
     return 1;
   }
   nic_buffer_get();
+  for (size_t i = 0; i < NIC_RX_SLOTS; i++) {
+    nic_rx_ranges[i] = (struct fs_buf_range){
+        .buffer_offset = i * nic_slot_bytes,
+        .length = nic_slot_bytes,
+    };
+  }
   arp_announce();
   // Learned now, so the first reply after boot does not wait on it.
   u8 gateway_mac[6];

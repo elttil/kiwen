@@ -124,7 +124,7 @@ void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
         NIC_TX_SLOTS);
     return;
   }
-  size_t at = (size_t)(1 + i) * nic_slot_bytes;
+  size_t at = (size_t)(NIC_RX_SLOTS + i) * nic_slot_bytes;
   u8 *frame = local;
   if (nic_buffer.base) {
     frame = nic_buffer.base + at;

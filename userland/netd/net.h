@@ -25,8 +25,9 @@ extern u32 netd_gateway;
 extern u32 netd_netmask;
 
 // The buffer netd shares with the NIC, its `base` NULL when there is none.
-// Slot 0 receives; TX slot i is slot 1 + i.
+// Slots 0..NIC_RX_SLOTS-1 receive; TX slot i is slot NIC_RX_SLOTS + i.
 extern size_t nic_slot_bytes;
+#define NIC_RX_SLOTS 32
 #define NIC_TX_SLOTS 256
 extern struct fs_buffer nic_buffer;
 
