@@ -40,7 +40,7 @@ struct block_fetch {
   bool in_use;
   u32 block_num;
   u32 count;
-  int reply_od;
+  struct fs_buffer_request request;
   // Where block block_num + b is read into.
   u32 slot[BLOCK_FETCH_BLOCKS];
   // Bit b: block block_num + b was given new contents after the read was

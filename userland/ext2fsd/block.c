@@ -267,11 +267,11 @@ static bool fetch_in_flight(const struct block_pool *p, u32 block_num) {
 static void fetch_collect(struct block_pool *p, int i) {
   struct block_fetch *f = &p->fetch[i];
   size_t n = 0;
-  err_t e = pread_buf_result(f->reply_od, &n);
+  err_t e = fs_buffer_result(&f->request, &n);
 #if BLOCK_FETCH_DIAG_LOGGING
   LOG("DIAG fetch complete reply_od=%d block_num=%u count=%u n=%lu "
       "status=%d\n",
-      f->reply_od, f->block_num, f->count, (unsigned long)n, e);
+      f->request.reply_od, f->block_num, f->count, (unsigned long)n, e);
 #endif
   f->in_use = false;
   // The device may still write the slots of a read that timed out, so they
@@ -282,9 +282,6 @@ static void fetch_collect(struct block_pool *p, int i) {
   u32 got = 0;
   if (ERROR_SUCCESS == e) {
     got = (u32)(n / p->block_size);
-  }
-  if (got > f->count) {
-    got = f->count;
   }
   if (got > 0 && got < f->count) {
     p->fetch_run_max = got;
@@ -333,7 +330,7 @@ static void on_fetch_ready(int od) {
       if (!p->fetch[i].in_use) {
         continue;
       }
-      if (p->fetch[i].reply_od != od) {
+      if (p->fetch[i].request.reply_od != od) {
         continue;
       }
       fetch_collect(p, i);
@@ -401,16 +398,9 @@ static bool fetch_start(struct block_pool *p, u32 block_num, u32 count) {
   f->count = count;
   memset(f->superseded, 0, sizeof(f->superseded));
 
-  size_t offset = (size_t)block_num * p->block_size;
-  int reply_od;
-  err_t e;
-  if (1 == num_ranges) {
-    e = pread_buf_async(p->dev, p->cache.handle, ranges[0].buffer_offset,
-                        ranges[0].length, offset, &reply_od);
-  } else {
-    e = pread_bufv_async(p->dev, p->cache.handle, ranges, num_ranges, offset,
-                         &reply_od);
-  }
+  u64 offset = (u64)block_num * p->block_size;
+  err_t e =
+      fs_buffer_readv_async(&p->cache, ranges, num_ranges, offset, &f->request);
   if (ERROR_SUCCESS != e) {
     LOG("fetch of block %u failed: %s (%d)\n", block_num, error_name(e), e);
     // Nothing was sent, so nothing will write the slots.
@@ -423,11 +413,10 @@ static bool fetch_start(struct block_pool *p, u32 block_num, u32 count) {
   }
 #if BLOCK_FETCH_DIAG_LOGGING
   LOG("DIAG fetch create reply_od=%d block_num=%u count=%u ranges=%lu\n",
-      reply_od, block_num, count, (unsigned long)num_ranges);
+      f->request.reply_od, block_num, count, (unsigned long)num_ranges);
 #endif
-  f->reply_od = reply_od;
   // Unwatched, nothing would ever collect the reply or free the slot.
-  if (!fs_server_watch_od(reply_od, on_fetch_ready)) {
+  if (!fs_server_watch_od(f->request.reply_od, on_fetch_ready)) {
     fetch_collect(p, slot);
     return false;
   }
