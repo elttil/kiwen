@@ -25,6 +25,11 @@ void iommu_detach(struct iommu_domain *domain);
 WARN_UNUSED err_t iommu_map(struct iommu_domain *domain, paddr_t physical,
                             u64 size, u64 limit, struct object *alloc,
                             u64 *out_address);
+// iommu_map() of `count` frames that need not be neighbours: they are
+// reached one after another from *out_address.
+WARN_UNUSED err_t iommu_map_frames(struct iommu_domain *domain,
+                                   const paddr_t *frames, u64 count, u64 limit,
+                                   struct object *alloc, u64 *out_address);
 // Returns once the IOTLB invalidation has completed.
 void iommu_unmap(struct iommu_domain *domain, u64 address, u64 size);
 void iommu_poll_faults(void);

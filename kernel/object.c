@@ -47,6 +47,8 @@ static size_t object_size(enum object_type type) {
     return OBJECT_SIZE(io_port);
   case OBJECT_TYPE_DMA:
     return OBJECT_SIZE(dma);
+  case OBJECT_TYPE_DMA_MAP:
+    return OBJECT_SIZE(dma_map);
   case OBJECT_TYPE_MMIO:
     return OBJECT_SIZE(mmio);
   case OBJECT_TYPE_IRQ:
@@ -443,6 +445,7 @@ WARN_UNUSED err_t object_mmap(struct object *obj, void *addr, size_t length,
   case OBJECT_TYPE_CHANNEL_WRITER:
   case OBJECT_TYPE_KPOLL:
   case OBJECT_TYPE_IO_PORT:
+  case OBJECT_TYPE_DMA_MAP:
   case OBJECT_TYPE_IRQ:
   case OBJECT_TYPE_PROCESS:
   case OBJECT_TYPE_THREAD:
@@ -500,7 +503,8 @@ static struct object *derived_device(struct object *obj) {
     return obj->as.mmio.device;
   case OBJECT_TYPE_IRQ:
     return obj->as.irq.device;
-  case OBJECT_TYPE_DMA: // dma_close() orders its own
+  case OBJECT_TYPE_DMA:     // dma_close() orders its own
+  case OBJECT_TYPE_DMA_MAP: // as does dma_map_close()
   case OBJECT_TYPE_SHM:
   case OBJECT_TYPE_NONE:
   case OBJECT_TYPE_CHANNEL_READER:
@@ -555,6 +559,9 @@ void object_release(struct object *obj) {
     break;
   case OBJECT_TYPE_DMA:
     dma_close(obj);
+    break;
+  case OBJECT_TYPE_DMA_MAP:
+    dma_map_close(obj);
     break;
   case OBJECT_TYPE_SHM:
     shm_close(obj);

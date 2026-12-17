@@ -936,19 +936,14 @@ static bool reserved_after(const struct iommu_domain *d, u64 start, u64 last,
   return false;
 }
 
-WARN_UNUSED err_t iommu_map(struct iommu_domain *d, paddr_t physical, u64 size,
-                            u64 limit, struct object *alloc, u64 *out_address) {
-  if (0 == size || 0 != size % PAGE_SIZE) {
-    return ERROR_INVALID_ARGUMENT;
-  }
-  lock_acquire(&iommu_lock);
-  const struct unit *u = d->unit;
-  u64 highest = limit < u->address_limit ? limit : u->address_limit;
+// Where `size` bytes fit below `limit` in the domain. Under iommu_lock.
+static bool address_for(const struct iommu_domain *d, u64 size, u64 limit,
+                        u64 *out) {
+  u64 highest = limit < d->unit->address_limit ? limit : d->unit->address_limit;
   u64 start = d->next_address;
   for (;;) {
     if (size - 1 > highest || start > highest - (size - 1)) {
-      lock_release(&iommu_lock);
-      return ERROR_NO_MEMORY;
+      return false;
     }
     u64 after;
     if (!reserved_after(d, start, start + size - 1, &after)) {
@@ -956,20 +951,70 @@ WARN_UNUSED err_t iommu_map(struct iommu_domain *d, paddr_t physical, u64 size,
     }
     start = after;
   }
-  if (!map_range(d, start, physical, size, alloc)) {
-    // The entries map_range() cleared were present for a while, and the
-    // unit may have cached them; the caller frees the frames next.
-    flush_write_buffer(u);
-    invalidate_domain(d);
-    lock_release(&iommu_lock);
-    return ERROR_NO_MEMORY;
-  }
+  *out = start;
+  return true;
+}
+
+// The mapping at [start, start + size) is in place. Under iommu_lock.
+static void mapped(struct iommu_domain *d, u64 start, u64 size) {
+  const struct unit *u = d->unit;
   // The page after each buffer stays unmapped, so an overrun faults.
   d->next_address = start + size + PAGE_SIZE;
   flush_write_buffer(u);
   if (CAP_CM(u->cap)) {
     invalidate_domain(d);
   }
+}
+
+WARN_UNUSED err_t iommu_map(struct iommu_domain *d, paddr_t physical, u64 size,
+                            u64 limit, struct object *alloc, u64 *out_address) {
+  if (0 == size || 0 != size % PAGE_SIZE) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  lock_acquire(&iommu_lock);
+  u64 start;
+  if (!address_for(d, size, limit, &start)) {
+    lock_release(&iommu_lock);
+    return ERROR_NO_MEMORY;
+  }
+  if (!map_range(d, start, physical, size, alloc)) {
+    // The entries map_range() cleared were present for a while, and the
+    // unit may have cached them; the caller frees the frames next.
+    flush_write_buffer(d->unit);
+    invalidate_domain(d);
+    lock_release(&iommu_lock);
+    return ERROR_NO_MEMORY;
+  }
+  mapped(d, start, size);
+  lock_release(&iommu_lock);
+  *out_address = start;
+  return ERROR_SUCCESS;
+}
+
+WARN_UNUSED err_t iommu_map_frames(struct iommu_domain *d,
+                                   const paddr_t *frames, u64 count, u64 limit,
+                                   struct object *alloc, u64 *out_address) {
+  u64 size;
+  if (0 == count || __builtin_mul_overflow(count, (u64)PAGE_SIZE, &size)) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  lock_acquire(&iommu_lock);
+  u64 start;
+  if (!address_for(d, size, limit, &start)) {
+    lock_release(&iommu_lock);
+    return ERROR_NO_MEMORY;
+  }
+  for (u64 i = 0; i < count; i++) {
+    if (!map_range(d, start + i * PAGE_SIZE, frames[i], PAGE_SIZE, alloc)) {
+      // As in iommu_map(): what was mapped so far may be cached.
+      clear_range(d, start, i * PAGE_SIZE);
+      flush_write_buffer(d->unit);
+      invalidate_domain(d);
+      lock_release(&iommu_lock);
+      return ERROR_NO_MEMORY;
+    }
+  }
+  mapped(d, start, size);
   lock_release(&iommu_lock);
   *out_address = start;
   return ERROR_SUCCESS;

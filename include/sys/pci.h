@@ -107,6 +107,15 @@ err_t sa_pci_open_msi(int od, u16 index, int *out_od,
                       struct pci_msi_message *out);
 err_t sa_pci_dma_alloc(int od, u64 size, u64 addr_limit, int *out_od,
                        void **out_cpu, u64 *out_device);
+// Lets the device behind `od` reach bytes [offset, offset + length) of the
+// shared-memory object `shm`, backing every page of the range first.
+// out_addresses[i] is where the device reaches page i of the range, and
+// `capacity` entries must cover it: neighbours behind an IOMMU, the frames'
+// own addresses without one. *out_od is the mapping: the device can reach
+// the memory until it is closed, and the memory stays allocated that long.
+// ERROR_NO_MEMORY if a page cannot be had below `addr_limit`.
+err_t sa_pci_dma_map(int od, int shm, u64 offset, u64 length, u64 addr_limit,
+                     int *out_od, u64 *out_addresses, u64 capacity);
 #endif // KERNEL
 
 #ifdef __cplusplus

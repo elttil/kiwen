@@ -147,6 +147,11 @@ enum alloc_tier {
 // *out_cpu, which the device reaches at *out_device, wholly below
 // addr_limit.
 #define SYS_PCI_DMA_ALLOC 80
+// SYS_PCI_DMA_MAP(od, shm, offset, length, addr_limit, int *out_od,
+// u64 *out_addresses, capacity, allocator): lets the device reach a range of
+// a shared-memory object, wholly below addr_limit. out_addresses[i] is where
+// it reaches page i of the range. *out_od is the mapping.
+#define SYS_PCI_DMA_MAP 110
 // SYS_SYSTEM_LOG(od, position, char *buf, capacity,
 // struct usage_log_span *out): what went out the console - kernel output
 // and every write to the serial channel - from byte `position` on, or from

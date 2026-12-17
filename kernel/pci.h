@@ -42,5 +42,9 @@ WARN_UNUSED err_t pci_sys_open_msi(int od, u64 index, struct ubuf out_od,
 WARN_UNUSED err_t pci_sys_dma_alloc(int od, u64 size, u64 addr_limit,
                                     struct ubuf out_od, struct ubuf out_cpu,
                                     struct ubuf out_device, int alloc_od);
+WARN_UNUSED err_t pci_sys_dma_map(int od, int shm_od, u64 offset, u64 length,
+                                  u64 addr_limit, struct ubuf out_od,
+                                  struct ubuf out_addresses, u64 capacity,
+                                  int alloc_od);
 
 #endif // PCI_H

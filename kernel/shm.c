@@ -124,6 +124,24 @@ WARN_UNUSED err_t shm_mmap(struct object *obj, void *addr, size_t length,
   return ERROR_SUCCESS;
 }
 
+WARN_UNUSED err_t shm_frames(struct object *obj, u64 first, u64 count,
+                             paddr_t *out) {
+  if (first >= obj->as.shm.pages || count > obj->as.shm.pages - first) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  lock_acquire(&obj->as.shm.lock);
+  err_t e;
+  if (ERROR_SUCCESS != (e = populate(obj, first, count))) {
+    lock_release(&obj->as.shm.lock);
+    return e;
+  }
+  for (u64 i = 0; i < count; i++) {
+    out[i] = obj->as.shm.frames[first + i];
+  }
+  lock_release(&obj->as.shm.lock);
+  return ERROR_SUCCESS;
+}
+
 void shm_close(struct object *obj) {
   for (u64 i = 0; i < obj->as.shm.capacity; i++) {
     if (obj->as.shm.frames[i]) {

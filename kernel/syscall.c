@@ -623,6 +623,19 @@ static WARN_UNUSED err_t syscall_pci_dma_alloc(int od, u64 size, u64 addr_limit,
                            alloc_od);
 }
 
+static WARN_UNUSED err_t syscall_pci_dma_map(int od, int shm, u64 offset,
+                                             u64 length, u64 addr_limit,
+                                             u64 out_od_addr,
+                                             u64 out_addresses_addr,
+                                             u64 capacity, int alloc_od) {
+  struct ubuf out_od, out_addresses;
+  TRY(ubuf_user(out_od_addr, sizeof(int), &out_od));
+  TRY(ubuf_user_array(out_addresses_addr, capacity, sizeof(u64),
+                      &out_addresses));
+  return pci_sys_dma_map(od, shm, offset, length, addr_limit, out_od,
+                         out_addresses, capacity, alloc_od);
+}
+
 static WARN_UNUSED err_t syscall_dispatch(struct syscall_arguments *regs) {
   u64 syscall = regs->rdi;
   const u64 args[] = {regs->rsi, regs->rdx, regs->rbx, regs->r8,  regs->r9,
@@ -777,6 +790,10 @@ static WARN_UNUSED err_t syscall_dispatch(struct syscall_arguments *regs) {
   case SYS_PCI_DMA_ALLOC:
     return syscall_pci_dma_alloc(od_arg(args[0]), args[1], args[2], args[3],
                                  args[4], args[5], od_arg(args[6]));
+  case SYS_PCI_DMA_MAP:
+    return syscall_pci_dma_map(od_arg(args[0]), od_arg(args[1]), args[2],
+                               args[3], args[4], args[5], args[6], args[7],
+                               od_arg(args[8]));
   case SYS_ADJTIME:
     return syscall_adjtime(od_arg(args[0]), args[1]);
   default:

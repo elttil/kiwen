@@ -13,6 +13,7 @@
 #include <mmu.h>
 #include <panic.h>
 #include <pci.h>
+#include <shm.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <syscalls.h>
@@ -884,6 +885,89 @@ WARN_UNUSED err_t pci_sys_open_msi(int od, u64 index, struct ubuf out_od,
     return err;
   }
   return task_od_publish(alloc, obj, out_od);
+}
+
+WARN_UNUSED err_t pci_sys_dma_map(int od, int shm_od, u64 offset, u64 length,
+                                  u64 addr_limit, struct ubuf out_od,
+                                  struct ubuf out_addresses, u64 capacity,
+                                  int alloc_od) {
+  struct object *device;
+  TRY(get_typed_od(od, OBJECT_TYPE_PCI_FUNCTION, &device));
+  struct object *shm;
+  TRY(get_typed_od(shm_od, OBJECT_TYPE_SHM, &shm));
+  struct object *alloc;
+  TRY(task_alloc_resolve(alloc_od, &alloc));
+  if (0 == length || 0 != offset % PAGE_SIZE) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  u64 count;
+  if (!mmu_frames_for_bytes(length, &count)) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  if (count > capacity) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  // The frames first, then in place what the device calls each of them.
+  u64 *addresses = kmalloc_from(alloc, count * sizeof(u64));
+  if (!addresses) {
+    return ERROR_NO_MEMORY;
+  }
+  err_t err;
+  struct iommu_domain *domain = device->as.pci.function->domain;
+  u64 device_address = 0;
+  if (ERROR_SUCCESS !=
+      (err = shm_frames(shm, offset / PAGE_SIZE, count, addresses))) {
+    goto err_pci_sys_dma_map;
+  }
+  if (domain) {
+    if (ERROR_SUCCESS !=
+        (err = iommu_map_frames(domain, addresses, count, addr_limit, alloc,
+                                &device_address))) {
+      goto err_pci_sys_dma_map;
+    }
+    for (u64 i = 0; i < count; i++) {
+      addresses[i] = device_address + i * PAGE_SIZE;
+    }
+  } else {
+    for (u64 i = 0; i < count; i++) {
+      if (addresses[i] + PAGE_SIZE - 1 > addr_limit) {
+        err = ERROR_NO_MEMORY;
+        goto err_pci_sys_dma_map;
+      }
+    }
+  }
+
+  struct object *obj = object_allocate(alloc, OBJECT_TYPE_DMA_MAP);
+  if (!obj) {
+    if (domain) {
+      iommu_unmap(domain, device_address, count * PAGE_SIZE);
+    }
+    err = ERROR_NO_MEMORY;
+    goto err_pci_sys_dma_map;
+  }
+  obj->as.dma_map.device_address = device_address;
+  obj->as.dma_map.size = count * PAGE_SIZE;
+  atomic_fetch_add_u32(&shm->references, 1);
+  obj->as.dma_map.shm = shm;
+  hold_device(device, &obj->as.dma_map.device);
+
+  // From here on releasing `obj` undoes the mapping.
+  err = copyout(out_addresses, addresses, count * sizeof(u64));
+  kfree(addresses);
+  if (ERROR_SUCCESS != err) {
+    object_release(obj);
+    return err;
+  }
+  int new_od;
+  TRY(install_or_release(alloc, obj, &new_od));
+  if (ERROR_SUCCESS != (err = UBUF_PUT(out_od, new_od))) {
+    task_od_uninstall(new_od, obj);
+    return err;
+  }
+  return ERROR_SUCCESS;
+err_pci_sys_dma_map:
+  kfree(addresses);
+  return err;
 }
 
 WARN_UNUSED err_t pci_sys_dma_alloc(int od, u64 size, u64 addr_limit,

@@ -48,6 +48,13 @@ err_t sa_pci_open_msi(int od, u16 index, int *out_od,
                  sa_default_allocator());
 }
 
+err_t sa_pci_dma_map(int od, int shm, u64 offset, u64 length, u64 addr_limit,
+                     int *out_od, u64 *out_addresses, u64 capacity) {
+  return syscall_long(SYS_PCI_DMA_MAP, od, shm, offset, length, addr_limit,
+                      (u64)out_od, (u64)out_addresses, capacity,
+                      sa_default_allocator(), 0);
+}
+
 err_t sa_pci_dma_alloc(int od, u64 size, u64 addr_limit, int *out_od,
                        void **out_cpu, u64 *out_device) {
   return syscall_long(SYS_PCI_DMA_ALLOC, od, size, addr_limit, (u64)out_od,

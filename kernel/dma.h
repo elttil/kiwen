@@ -12,5 +12,6 @@ WARN_UNUSED err_t dma_mmap(struct object *obj, void *addr, size_t length,
                            size_t *out_mapped, void **out,
                            struct object *payer);
 void dma_close(struct object *obj);
+void dma_map_close(struct object *obj);
 
 #endif // DMA_H

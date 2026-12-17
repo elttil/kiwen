@@ -31,6 +31,7 @@ enum __attribute__((packed)) object_type {
   OBJECT_TYPE_KPOLL,
   OBJECT_TYPE_IO_PORT,
   OBJECT_TYPE_DMA,
+  OBJECT_TYPE_DMA_MAP,
   OBJECT_TYPE_MMIO,
   OBJECT_TYPE_IRQ,
   OBJECT_TYPE_FRAMEBUFFER,
@@ -108,6 +109,15 @@ struct object {
       struct object *device;
       u64 device_address; // where `device` reaches it
     } dma;
+    struct {
+      // Held, so its frames outlive the device's reach of them.
+      struct object *shm;
+      struct object *device;
+      // Where `device` reaches the first page when a unit translates for
+      // it, and the bytes mapped from there.
+      u64 device_address;
+      u64 size;
+    } dma_map;
     struct {
       u64 pages;
       // Physical frame per page index, 0 until that page is first

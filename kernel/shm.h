@@ -13,6 +13,9 @@ WARN_UNUSED err_t shm_mmap(struct object *obj, void *addr, size_t length,
                            int prot, int flags, size_t offset,
                            size_t *out_mapped, void **out,
                            struct object *payer);
+// Backs pages [first, first + count) and copies their frames to `out`.
+WARN_UNUSED err_t shm_frames(struct object *obj, u64 first, u64 count,
+                             paddr_t *out);
 void shm_close(struct object *obj);
 
 #endif // SHM_H
