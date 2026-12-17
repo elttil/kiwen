@@ -47,6 +47,10 @@ struct virtio_net_hdr {
   le16 csum_offset;
   le16 num_buffers;
 };
+_Static_assert(sizeof(struct nic_pkt_hdr) -
+                       offsetof(struct nic_pkt_hdr, flags) ==
+                   sizeof(struct virtio_net_hdr),
+               "nic_pkt_hdr tail must match virtio_net_hdr");
 
 struct virtio_net_config {
   u8 mac[6];
@@ -55,15 +59,22 @@ struct virtio_net_config {
   u16 mtu;
 };
 
+#define VIRTIO_NET_F_CSUM 0
+#define VIRTIO_NET_F_GUEST_CSUM 1
 #define VIRTIO_NET_F_MTU 3
 #define VIRTIO_NET_F_MAC 5
+#define VIRTIO_NET_F_HOST_TSO4 11
 
 static u8 mac[6];
 // What a device that offers no VIRTIO_NET_F_MTU is taken to carry.
 static u16 mtu = 1500;
+static u32 offload_caps;
+static bool has_indirect;
 // Each queue holds a buffer this size per descriptor.
 #define VIRTIO_NETD_MTU_MAX 9000
+#define VIRTIO_NETD_TSO_MAX 65535
 #define ETHERNET_HEADER_BYTES 14
+#define TX_INDIRECT_MAX 64
 
 static struct virtio_ctx v_ctx;
 
@@ -80,11 +91,15 @@ static bool send_pushed;
 #define TX_QUEUE_SIZE_MAX 256
 // A page each, for a buffer whose pages the device reaches apart.
 #define FRAME_RUNS_MAX                                                         \
-  ((VIRTIO_NETD_MTU_MAX + ETHERNET_HEADER_BYTES + 4095) / 4096 + 1)
+  ((VIRTIO_NETD_TSO_MAX + ETHERNET_HEADER_BYTES +                              \
+    sizeof(struct virtio_net_hdr) + 4095) /                                    \
+       4096 +                                                                  \
+   1)
 
 // queue_min_buffer_size bytes per chain head: the header, then a copied
 // frame.
 static struct pci_dma tx_memory;
+static struct pci_dma tx_indirect_dma;
 
 struct tx_request {
   // NULL while free.
@@ -126,6 +141,11 @@ static err_t virtio_netd_ctl(struct fs_server_request *r) {
     r->length = sizeof(answer);
     return ERROR_SUCCESS;
   }
+  if (NIC_CTL_OFFLOAD == req.op) {
+    memcpy(r->out, &offload_caps, sizeof(offload_caps));
+    r->length = sizeof(offload_caps);
+    return ERROR_SUCCESS;
+  }
   if (NIC_CTL_MAC != req.op) {
     return ERROR_INVALID_ARGUMENT;
   }
@@ -153,7 +173,7 @@ static bool rx_answer(struct fs_server_request *r) {
     size_t count = 0;
     for (; count < r->range_count; count++) {
       size_t cap = r->ranges[count].length;
-      if (cap < sizeof(u16)) {
+      if (cap < sizeof(struct nic_pkt_hdr)) {
         break;
       }
       u16 id;
@@ -162,14 +182,15 @@ static bool rx_answer(struct fs_server_request *r) {
       if (!virtq_get_used(&recv, &id, &p, &len)) {
         break;
       }
-      size_t n = rx_frame_len(len);
-      if (n > cap - sizeof(u16)) {
-        n = cap - sizeof(u16);
+      u32 flen = rx_frame_len(len);
+      size_t copy = len;
+      if (copy > cap - sizeof(u32)) {
+        copy = cap - sizeof(u32);
+        flen = (u32)(copy - sizeof(struct virtio_net_hdr));
       }
       u8 *dst = (u8 *)r->buf + r->ranges[count].buffer_offset;
-      u16 frame_len = (u16)n;
-      memcpy(dst, &frame_len, sizeof(frame_len));
-      memcpy(dst + sizeof(frame_len), p + sizeof(struct virtio_net_hdr), n);
+      memcpy(dst, &flen, sizeof(flen));
+      memcpy(dst + sizeof(flen), p, copy);
       virtq_push(&recv, id);
       recv_pushed = true;
     }
@@ -186,17 +207,27 @@ static bool rx_answer(struct fs_server_request *r) {
   if (!virtq_get_used(&recv, &id, &p, &len)) {
     return false;
   }
-  size_t n = rx_frame_len(len);
-  if (n > r->count) {
-    n = r->count;
+  if (r->count < sizeof(struct nic_pkt_hdr)) {
+    virtq_push(&recv, id);
+    recv_pushed = true;
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return true;
   }
-  u8 *frame = p + sizeof(struct virtio_net_hdr);
-  if (r->buf) {
-    memcpy(r->buf, frame, n);
-  } else {
-    r->buf = frame;
+  u32 flen = rx_frame_len(len);
+  size_t copy = len;
+  if (copy > r->count - sizeof(u32)) {
+    copy = r->count - sizeof(u32);
+    flen = (u32)(copy - sizeof(struct virtio_net_hdr));
   }
-  r->length = n;
+  static u8 rx_bounce[sizeof(u32) + VIRTIO_NETD_MTU_MAX +
+                      ETHERNET_HEADER_BYTES + sizeof(struct virtio_net_hdr)];
+  u8 *dst = r->buf ? (u8 *)r->buf : rx_bounce;
+  memcpy(dst, &flen, sizeof(flen));
+  memcpy(dst + sizeof(flen), p, copy);
+  if (!r->buf) {
+    r->buf = rx_bounce;
+  }
+  r->length = sizeof(flen) + copy;
   fs_server_complete(r, ERROR_SUCCESS);
   virtq_push(&recv, id);
   recv_pushed = true;
@@ -249,10 +280,13 @@ static void virtio_netd_buffer_detached(void *ctx) {
   free(b);
 }
 
-static u32 frame_segments(const struct direct_buffer *b, u64 offset, u64 length,
-                          struct segment *segments) {
-  u32 n = 0;
+static bool frame_segments_append(const struct direct_buffer *b, u64 offset,
+                                  u64 length, struct segment *segments,
+                                  u32 *count, u32 cap) {
   for (; length > 0;) {
+    if (*count >= cap) {
+      return false;
+    }
     u64 page = offset / 4096;
     u64 address = b->addresses[page] + offset % 4096;
     u64 run = 4096 - offset % 4096;
@@ -264,13 +298,23 @@ static u32 frame_segments(const struct direct_buffer *b, u64 offset, u64 length,
     if (run > length) {
       run = length;
     }
-    sa_assert_check(n < FRAME_RUNS_MAX);
-    segments[n] = (struct segment){.address = address, .length = (u32)run};
-    n++;
+    segments[*count] = (struct segment){.address = address, .length = (u32)run};
+    (*count)++;
     offset += run;
     length -= run;
   }
-  return n;
+  return true;
+}
+
+static struct virtq_desc *tx_indirect_table(u16 head) {
+  return (struct virtq_desc *)((u8 *)tx_indirect_dma.virt +
+                               (size_t)head * TX_INDIRECT_MAX *
+                                   sizeof(struct virtq_desc));
+}
+
+static u64 tx_indirect_addr(u16 head) {
+  return tx_indirect_dma.device_addr +
+         (u64)head * TX_INDIRECT_MAX * sizeof(struct virtq_desc);
 }
 
 static u8 *tx_slot(u16 head) {
@@ -340,7 +384,13 @@ static size_t frame_max(void) {
 }
 
 static err_t tx_copy(const u8 *frame, size_t n) {
-  if (n > frame_max()) {
+  if (n < sizeof(struct nic_pkt_hdr)) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  struct nic_pkt_hdr hdr;
+  memcpy(&hdr, frame, sizeof(hdr));
+  if (0 == hdr.frame_len || hdr.frame_len > frame_max() ||
+      hdr.frame_len != n - sizeof(hdr)) {
     return ERROR_INVALID_ARGUMENT;
   }
   for (; 0 == send.num_free;) {
@@ -349,11 +399,11 @@ static err_t tx_copy(const u8 *frame, size_t n) {
   u16 head;
   sa_assert_check(virtq_pop_free(&send, &head));
   u8 *p = tx_slot(head);
-  memset(p, 0, sizeof(struct virtio_net_hdr));
-  memcpy(p + sizeof(struct virtio_net_hdr), frame, n);
+  size_t wire = n - sizeof(u32);
+  memcpy(p, frame + sizeof(u32), wire);
   send.desc[head] = (struct virtq_desc){
       .addr = tx_slot_address(head),
-      .len = sizeof(struct virtio_net_hdr) + n,
+      .len = (u32)wire,
       .flags = 0,
   };
   tx_chains[head] = (struct tx_chain){.busy = true, .request = NULL};
@@ -364,32 +414,48 @@ static err_t tx_copy(const u8 *frame, size_t n) {
 
 static void tx_direct_frame(struct tx_request *t,
                             const struct segment *segments, u32 n) {
-  for (; send.num_free < n + 1;) {
-    tx_wait();
-  }
   u16 head;
-  sa_assert_check(virtq_pop_free(&send, &head));
-  memset(tx_slot(head), 0, sizeof(struct virtio_net_hdr));
-  send.desc[head] = (struct virtq_desc){
-      .addr = tx_slot_address(head),
-      .len = sizeof(struct virtio_net_hdr),
-      .flags = VIRTQ_DESC_F_NEXT,
-  };
-  u16 previous = head;
-  for (u32 i = 0; i < n; i++) {
-    u16 id;
-    sa_assert_check(virtq_pop_free(&send, &id));
-    send.desc[previous].next = id;
-    u16 flags = VIRTQ_DESC_F_NEXT;
-    if (i + 1 == n) {
-      flags = 0;
+  if (has_indirect && n > 1) {
+    for (; 0 == send.num_free;) {
+      tx_wait();
     }
-    send.desc[id] = (struct virtq_desc){
-        .addr = segments[i].address,
-        .len = segments[i].length,
-        .flags = flags,
+    sa_assert_check(virtq_pop_free(&send, &head));
+    struct virtq_desc *tbl = tx_indirect_table(head);
+    for (u32 i = 0; i < n; i++) {
+      tbl[i] = (struct virtq_desc){
+          .addr = segments[i].address,
+          .len = segments[i].length,
+          .flags = (i + 1 < n) ? VIRTQ_DESC_F_NEXT : 0,
+          .next = (u16)(i + 1),
+      };
+    }
+    send.desc[head] = (struct virtq_desc){
+        .addr = tx_indirect_addr(head),
+        .len = n * (u32)sizeof(struct virtq_desc),
+        .flags = VIRTQ_DESC_F_INDIRECT,
     };
-    previous = id;
+  } else {
+    for (; send.num_free < n;) {
+      tx_wait();
+    }
+    sa_assert_check(virtq_pop_free(&send, &head));
+    send.desc[head] = (struct virtq_desc){
+        .addr = segments[0].address,
+        .len = segments[0].length,
+        .flags = (n > 1) ? VIRTQ_DESC_F_NEXT : 0,
+    };
+    u16 previous = head;
+    for (u32 i = 1; i < n; i++) {
+      u16 id;
+      sa_assert_check(virtq_pop_free(&send, &id));
+      send.desc[previous].next = id;
+      send.desc[id] = (struct virtq_desc){
+          .addr = segments[i].address,
+          .len = segments[i].length,
+          .flags = (i + 1 < n) ? VIRTQ_DESC_F_NEXT : 0,
+      };
+      previous = id;
+    }
   }
   tx_chains[head] = (struct tx_chain){.busy = true, .request = t};
   t->frames++;
@@ -397,30 +463,68 @@ static void tx_direct_frame(struct tx_request *t,
   send_pushed = true;
 }
 
-// One frame per range. tx_complete() answers once the device has sent them.
-static err_t tx_direct(struct fs_server_request *r,
+// Each packet starts with a range carrying struct nic_pkt_hdr; any remaining
+// bytes up to hdr.frame_len are gathered from subsequent ranges.
+static err_t tx_direct(struct fs_server_request *r, const u8 *buf_base,
                        const struct fs_buf_range *ranges, size_t n) {
   tx_complete();
   const struct direct_buffer *b = r->buffer_ctx;
   struct tx_request *t = tx_request_take();
   // The extra frame keeps tx_wait() from answering before all are queued.
   *t = (struct tx_request){.request = r, .frames = 1};
+  size_t max_frame = (offload_caps & NIC_OFFLOAD_TX_TSO4)
+                         ? (VIRTIO_NETD_TSO_MAX + ETHERNET_HEADER_BYTES)
+                         : frame_max();
+  u32 seg_cap = has_indirect ? TX_INDIRECT_MAX : (u32)send.queue_size;
+  if (seg_cap > TX_INDIRECT_MAX) {
+    seg_cap = TX_INDIRECT_MAX;
+  }
   size_t done = 0;
-  for (size_t i = 0; i < n; i++) {
+  for (size_t i = 0; i < n;) {
     size_t length = ranges[i].length;
-    if (0 == length) {
+    if (length < sizeof(struct nic_pkt_hdr) || length > r->count - done) {
       break;
     }
-    if (length > frame_max()) {
+    struct nic_pkt_hdr hdr;
+    memcpy(&hdr, buf_base + ranges[i].buffer_offset, sizeof(hdr));
+    if (0 == hdr.frame_len || hdr.frame_len > max_frame) {
       break;
     }
-    if (length > r->count - done) {
+    size_t head_frame = length - sizeof(hdr);
+    if (head_frame > hdr.frame_len) {
       break;
     }
-    struct segment segments[FRAME_RUNS_MAX];
-    u32 runs = frame_segments(b, ranges[i].buffer_offset, length, segments);
-    tx_direct_frame(t, segments, runs);
-    done += length;
+    struct segment segments[TX_INDIRECT_MAX];
+    u32 seg_count = 0;
+    if (!frame_segments_append(b, ranges[i].buffer_offset + sizeof(u32),
+                               length - sizeof(u32), segments, &seg_count,
+                               seg_cap)) {
+      break;
+    }
+    size_t frame_got = head_frame;
+    size_t pkt_bytes = length;
+    i++;
+    bool bad = false;
+    for (; frame_got < hdr.frame_len && i < n; i++) {
+      size_t seg = ranges[i].length;
+      if (0 == seg || seg > hdr.frame_len - frame_got ||
+          pkt_bytes + seg > r->count - done) {
+        bad = true;
+        break;
+      }
+      if (!frame_segments_append(b, ranges[i].buffer_offset, seg, segments,
+                                 &seg_count, seg_cap)) {
+        bad = true;
+        break;
+      }
+      frame_got += seg;
+      pkt_bytes += seg;
+    }
+    if (bad || frame_got != hdr.frame_len) {
+      break;
+    }
+    tx_direct_frame(t, segments, seg_count);
+    done += pkt_bytes;
   }
   t->frames--;
   if (0 == done) {
@@ -439,32 +543,68 @@ static err_t virtio_netd_write(struct fs_server_request *r) {
   if (r->buffer_ctx) {
     struct fs_buf_range frame = {.buffer_offset = r->buffer_offset,
                                  .length = r->count};
-    return tx_direct(r, &frame, 1);
+    return tx_direct(r, (const u8 *)r->buf - r->buffer_offset, &frame, 1);
   }
   TRY(tx_copy(r->buf, r->count));
   r->length = r->count;
   return ERROR_SUCCESS;
 }
 
-// One frame per range.
 static err_t virtio_netd_write_bufv(struct fs_server_request *r) {
   if (r->buffer_ctx) {
-    return tx_direct(r, r->ranges, r->range_count);
+    return tx_direct(r, (const u8 *)r->buf, r->ranges, r->range_count);
   }
   size_t done = 0;
-  for (size_t i = 0; i < r->range_count; i++) {
+  for (size_t i = 0; i < r->range_count;) {
     size_t n = r->ranges[i].length;
-    if (n > r->count - done) {
+    if (n < sizeof(struct nic_pkt_hdr) || n > r->count - done) {
       break;
     }
-    err_t e = tx_copy((const u8 *)r->buf + r->ranges[i].buffer_offset, n);
-    if (ERROR_SUCCESS != e) {
-      if (0 == i) {
-        return e;
+    const u8 *first = (const u8 *)r->buf + r->ranges[i].buffer_offset;
+    struct nic_pkt_hdr hdr;
+    memcpy(&hdr, first, sizeof(hdr));
+    if (0 == hdr.frame_len || hdr.frame_len > frame_max() ||
+        n - sizeof(hdr) > hdr.frame_len) {
+      break;
+    }
+    for (; 0 == send.num_free;) {
+      tx_wait();
+    }
+    u16 head;
+    sa_assert_check(virtq_pop_free(&send, &head));
+    u8 *dst = tx_slot(head);
+    size_t head_wire = n - sizeof(u32);
+    memcpy(dst, first + sizeof(u32), head_wire);
+    size_t got = n - sizeof(hdr);
+    size_t pkt_bytes = n;
+    i++;
+    for (; got < hdr.frame_len && i < r->range_count; i++) {
+      size_t seg = r->ranges[i].length;
+      if (0 == seg || seg > hdr.frame_len - got ||
+          pkt_bytes + seg > r->count - done) {
+        break;
       }
+      memcpy(dst + sizeof(struct virtio_net_hdr) + got,
+             (const u8 *)r->buf + r->ranges[i].buffer_offset, seg);
+      got += seg;
+      pkt_bytes += seg;
+    }
+    if (got != hdr.frame_len) {
+      virtq_add_free(&send, head);
       break;
     }
-    done += n;
+    send.desc[head] = (struct virtq_desc){
+        .addr = tx_slot_address(head),
+        .len = (u32)(sizeof(struct virtio_net_hdr) + hdr.frame_len),
+        .flags = 0,
+    };
+    tx_chains[head] = (struct tx_chain){.busy = true, .request = NULL};
+    virtq_push(&send, head);
+    send_pushed = true;
+    done += pkt_bytes;
+  }
+  if (0 == done) {
+    return ERROR_INVALID_ARGUMENT;
   }
   r->length = done;
   return ERROR_SUCCESS;
@@ -551,9 +691,26 @@ int main(int argc, char **argv) {
   u64 features;
   if (!virtio_negotiate(&v_ctx, 0,
                         VIRTIO_FEATURE(VIRTIO_NET_F_MAC) |
-                            VIRTIO_FEATURE(VIRTIO_NET_F_MTU),
+                            VIRTIO_FEATURE(VIRTIO_NET_F_MTU) |
+                            VIRTIO_FEATURE(VIRTIO_NET_F_CSUM) |
+                            VIRTIO_FEATURE(VIRTIO_NET_F_GUEST_CSUM) |
+                            VIRTIO_FEATURE(VIRTIO_NET_F_HOST_TSO4) |
+                            VIRTIO_FEATURE(VIRTIO_F_INDIRECT_DESC),
                         &features)) {
     return 1;
+  }
+  has_indirect = 0 != (features & VIRTIO_FEATURE(VIRTIO_F_INDIRECT_DESC));
+  if (features & VIRTIO_FEATURE(VIRTIO_NET_F_CSUM)) {
+    offload_caps |= NIC_OFFLOAD_TX_CSUM;
+    if (features & VIRTIO_FEATURE(VIRTIO_NET_F_HOST_TSO4)) {
+      offload_caps |= NIC_OFFLOAD_TX_TSO4;
+    }
+  }
+  if (features & VIRTIO_FEATURE(VIRTIO_NET_F_GUEST_CSUM)) {
+    offload_caps |= NIC_OFFLOAD_RX_CSUM;
+  }
+  if (offload_caps || has_indirect) {
+    LOG("offloads: 0x%x indirect=%d\n", offload_caps, has_indirect);
   }
   if (features & VIRTIO_FEATURE(VIRTIO_NET_F_MTU)) {
     virtio_read_device_cfg(&v_ctx, offsetof(struct virtio_net_config, mtu),
@@ -609,6 +766,17 @@ int main(int argc, char **argv) {
                          PCI_DMA_LIMIT_64BIT, &tx_memory))) {
     LOG("pci_dma_alloc failed: %s (%d)\n", error_name(e), e);
     return 1;
+  }
+  if (has_indirect) {
+    size_t indirect_bytes =
+        send.queue_size * TX_INDIRECT_MAX * sizeof(struct virtq_desc);
+    if (ERROR_SUCCESS !=
+        (e = pci_dma_alloc(&device, indirect_bytes, PCI_DMA_LIMIT_64BIT,
+                           &tx_indirect_dma))) {
+      LOG("indirect pci_dma_alloc failed: %s (%d) - using direct chains\n",
+          error_name(e), e);
+      has_indirect = false;
+    }
   }
 
   for (u16 id; virtq_pop_free(&recv, &id);) {
