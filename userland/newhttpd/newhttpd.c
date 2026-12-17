@@ -30,10 +30,10 @@
 // 128 (~33KB of struct dirent) does not fit this process's stack.
 #define HTTPD_DIRENT_BATCH 16
 #define HTTPD_FILE_CHUNK 8192
-#define HTTPD_MAX_EVENTS 64
-#define HTTPD_BODY_BUFFER_BYTES ((size_t)1 << 20)
+#define HTTPD_MAX_EVENTS 128
+#define HTTPD_BODY_BUFFER_BYTES ((size_t)8 << 20)
 // What one read of a file attached to the body buffer asks for.
-#define HTTPD_REGION_BYTES 131072
+#define HTTPD_REGION_BYTES 262144
 // A smaller file fits one zap_pread() reply and is not worth an attach.
 #define HTTPD_ATTACH_MIN 8192
 
