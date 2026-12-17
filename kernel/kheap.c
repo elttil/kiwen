@@ -50,6 +50,7 @@ struct kheap_extent {
 // reference left, so nothing allocates from it again and it keeps no empty
 // page.
 struct kheap {
+  lock_t lock;
   struct kslab *partial[KHEAP_CLASSES];
   struct kslab *full[KHEAP_CLASSES];
   struct kslab *empty[KHEAP_CLASSES];
@@ -58,9 +59,8 @@ struct kheap {
   bool closed;
 };
 
-// Guards every structure above. Taken before mmu_heap_lock, which
-// mmu_allocate_region() and mmu_alloc_kernel_with_guardpage() both take;
-// nothing in mmu reaches back here.
+// Guards the extent table, carved_pages and heap_for()'s creation. Taken
+// after h->lock and before mmu_heap_lock.
 static lock_t kheap_lock;
 
 // One reservation for every extent there will ever be, so extent i is at
@@ -138,7 +138,8 @@ static struct kheap_extent *extent_new(void) {
   }
   memset(e->slabs, 0, KHEAP_EXTENT_PAGES * sizeof(struct kslab));
   e->base = base;
-  extents[extent_count++] = e;
+  extents[extent_count] = e;
+  __atomic_store_n(&extent_count, extent_count + 1, __ATOMIC_RELEASE);
   return e;
 }
 
@@ -190,12 +191,16 @@ static struct kslab *slab_new(struct kheap *h, u16 object_size) {
 }
 
 static struct kheap_extent *extent_of(const void *p, u64 *out_idx) {
-  vaddr_t a = (vaddr_t)p;
-  if (!region_base || a < region_base ||
-      a >= region_base + extent_count * KHEAP_EXTENT_BYTES) {
+  u64 count = __atomic_load_n(&extent_count, __ATOMIC_ACQUIRE);
+  if (0 == count) {
     return NULL;
   }
-  u64 offset = a - region_base;
+  vaddr_t base = region_base;
+  vaddr_t a = (vaddr_t)p;
+  if (a < base || a >= base + count * KHEAP_EXTENT_BYTES) {
+    return NULL;
+  }
+  u64 offset = a - base;
   *out_idx = (offset % KHEAP_EXTENT_BYTES) / PAGE_SIZE;
   return extents[offset / KHEAP_EXTENT_BYTES];
 }
@@ -216,8 +221,8 @@ static bool list_unlink(struct kslab **list, struct kslab *s) {
   return false;
 }
 
-// kheap_lock held. From the guard-paged tier: kheap_alloc() here would take
-// kheap_lock again. Charged to the minter, which outlives it: the heap is
+// From the guard-paged tier, with kheap_lock held: kheap_alloc() here could
+// take it again. Charged to the minter, which outlives it: the heap is
 // freed once nothing is charged to `alloc`, which would never happen while
 // the heap itself was.
 // TODO: carve these from one shared page of heap storage instead.
@@ -226,28 +231,33 @@ static struct kheap *heap_for(struct object *alloc) {
   if (&kernel_allocator == alloc) {
     return &kernel_kheap;
   }
-  struct kheap *h = alloc->as.allocator.kheap;
+  struct kheap *h =
+      __atomic_load_n(&alloc->as.allocator.kheap, __ATOMIC_ACQUIRE);
   if (h) {
     return h;
   }
-  h = mmu_alloc_kernel_with_guardpage(sizeof(struct kheap),
-                                      alloc->as.allocator.minter);
+  lock_acquire(&kheap_lock);
+  h = alloc->as.allocator.kheap;
   if (!h) {
-    return NULL;
+    h = mmu_alloc_kernel_with_guardpage(sizeof(struct kheap),
+                                        alloc->as.allocator.minter);
+    if (h) {
+      memset(h, 0, sizeof(*h));
+      lock_init(&h->lock);
+      h->alloc = alloc;
+      __atomic_store_n(&alloc->as.allocator.kheap, h, __ATOMIC_RELEASE);
+    }
   }
-  memset(h, 0, sizeof(*h));
-  h->alloc = alloc;
-  alloc->as.allocator.kheap = h;
+  lock_release(&kheap_lock);
   return h;
 }
 
 static void *heap_alloc(struct object *alloc, u64 c) {
-  lock_acquire(&kheap_lock);
   struct kheap *h = heap_for(alloc);
   if (!h) {
-    lock_release(&kheap_lock);
     return NULL;
   }
+  lock_acquire(&h->lock);
 
   // Partial first, so pages fill before a fresh one is carved.
   struct kslab *s = h->partial[c];
@@ -258,10 +268,12 @@ static void *heap_alloc(struct object *alloc, u64 c) {
       s->next = NULL;
       h->empty_count[c]--;
     } else {
+      lock_acquire(&kheap_lock);
       s = slab_new(h, class_size[c]);
+      lock_release(&kheap_lock);
     }
     if (!s) {
-      lock_release(&kheap_lock);
+      lock_release(&h->lock);
       return NULL;
     }
     list_push(&h->partial[c], s);
@@ -286,26 +298,20 @@ static void *heap_alloc(struct object *alloc, u64 c) {
   }
 
   void *p = (void *)((vaddr_t)s->page + slot * s->object_size);
-  lock_release(&kheap_lock);
+  lock_release(&h->lock);
   return p;
 }
 
 bool kheap_owns(void *p) {
-  lock_acquire(&kheap_lock);
   u64 idx;
-  bool owned = (NULL != extent_of(p, &idx));
-  lock_release(&kheap_lock);
-  return owned;
+  return NULL != extent_of(p, &idx);
 }
 
 size_t kheap_object_size(void *p) {
-  lock_acquire(&kheap_lock);
   u64 idx;
   struct kheap_extent *e = extent_of(p, &idx);
   sa_assert_check(e);
-  size_t size = e->slabs[idx].object_size;
-  lock_release(&kheap_lock);
-  return size;
+  return e->slabs[idx].object_size;
 }
 
 // kheap_lock held. Gives up the page `s` describes, for the caller to unmap
@@ -328,14 +334,14 @@ void *kheap_alloc(struct object *alloc, size_t size) {
 }
 
 bool kheap_free(void *p) {
-  lock_acquire(&kheap_lock);
   u64 idx;
   struct kheap_extent *e = extent_of(p, &idx);
   if (!e) {
-    lock_release(&kheap_lock);
     return false;
   }
   struct kslab *s = &e->slabs[idx];
+  struct kheap *h = s->owner;
+  lock_acquire(&h->lock);
   sa_assert_check(0 != s->object_size);
 
   u64 offset = (vaddr_t)p - (vaddr_t)s->page;
@@ -348,7 +354,6 @@ bool kheap_free(void *p) {
   u64 c;
   bool known_class = class_of(s->object_size, &c);
   sa_assert_check(known_class);
-  struct kheap *h = s->owner;
   bool was_full = (s->used == slab_capacity(s));
   bit_clear(s->bitmap, slot);
   s->used--;
@@ -365,19 +370,21 @@ bool kheap_free(void *p) {
     bool was_listed = list_unlink(&h->partial[c], s);
     sa_assert_check(was_listed);
     if (h->closed || h->empty_count[c] >= KHEAP_EMPTY_CACHE) {
+      lock_acquire(&kheap_lock);
       void *page = slab_forget(e, idx, s);
       lock_release(&kheap_lock);
+      lock_release(&h->lock);
       mmu_unmap_frames(page, PAGE_SIZE, true);
       return true;
     }
     list_push(&h->empty[c], s);
     h->empty_count[c]++;
   }
-  lock_release(&kheap_lock);
+  lock_release(&h->lock);
   return true;
 }
 
-// kheap_lock held. Unlists and gives up one of `h`'s empty pages, or
+// h->lock held. Unlists and gives up one of `h`'s empty pages, or
 // returns NULL if there is none.
 static void *empty_page_take(struct kheap *h) {
   for (u64 c = 0; c < KHEAP_CLASSES; c++) {
@@ -391,24 +398,27 @@ static void *empty_page_take(struct kheap *h) {
     u64 idx;
     struct kheap_extent *e = extent_of(s->page, &idx);
     sa_assert_check(e);
-    return slab_forget(e, idx, s);
+    lock_acquire(&kheap_lock);
+    void *page = slab_forget(e, idx, s);
+    lock_release(&kheap_lock);
+    return page;
   }
   return NULL;
 }
 
 void kheap_close(struct object *alloc) {
-  lock_acquire(&kheap_lock);
-  struct kheap *h = alloc->as.allocator.kheap;
+  struct kheap *h =
+      __atomic_load_n(&alloc->as.allocator.kheap, __ATOMIC_ACQUIRE);
   if (!h) {
-    lock_release(&kheap_lock);
     return;
   }
+  lock_acquire(&h->lock);
   h->closed = true;
-  lock_release(&kheap_lock);
+  lock_release(&h->lock);
   for (;;) {
-    lock_acquire(&kheap_lock);
+    lock_acquire(&h->lock);
     void *page = empty_page_take(h);
-    lock_release(&kheap_lock);
+    lock_release(&h->lock);
     if (!page) {
       return;
     }
