@@ -2033,6 +2033,14 @@ static err_t open_done(struct pending *p, u32 inode_num, bool modified) {
   // NULL scope: the inode just recorded is this connection's identity, so
   // libfsserver must not also track a path for it.
   fs_server_add_client_under(r->offered, NULL, r->flags);
+  if (0 != r->handle) {
+    if (!fs_server_inherit_buffer(r->connection, r->offered, r->handle)) {
+      struct open_conn unused;
+      take_open_conn(r->offered, &unused);
+      fs_server_remove_client(r->offered);
+      return ERROR_INVALID_ARGUMENT;
+    }
+  }
   r->offered = -1;
   return ERROR_SUCCESS;
 }
