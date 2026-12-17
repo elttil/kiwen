@@ -347,7 +347,7 @@ err_zap_pwrite:
   return e;
 }
 
-#define ZAP_BUFFER_UNIT 256
+#define ZAP_BUFFER_UNIT 4096
 
 // Memory every zap_buffer over it allocates regions from.
 struct zap_pool {
@@ -355,6 +355,7 @@ struct zap_pool {
   size_t size;
   u8 *base;
   size_t units;
+  size_t cursor;
   u8 *used;   // one bit per unit
   u32 *spans; // units in the region starting at this unit, 0 if none does
   u32 buffers;
@@ -492,26 +493,51 @@ void zap_buffer_close(struct zap_buffer *buffer) {
   free(pool);
 }
 
+static void *pool_scan(struct zap_pool *pool, size_t start, size_t end,
+                       size_t need) {
+  size_t run = 0;
+  for (size_t i = start; i < end;) {
+    if (0 == (i & 7) && i + 8 <= end && 0xff == pool->used[i / 8]) {
+      run = 0;
+      i += 8;
+      continue;
+    }
+    if (0 == (i & 7) && i + 8 <= end && 0 == pool->used[i / 8] &&
+        run + 8 < need) {
+      run += 8;
+      i += 8;
+      continue;
+    }
+    run = (pool->used[i / 8] & (1 << (i % 8))) ? 0 : run + 1;
+    if (run == need) {
+      size_t first = i + 1 - need;
+      for (size_t u = first; u <= i; u++) {
+        pool->used[u / 8] |= (u8)(1 << (u % 8));
+      }
+      pool->spans[first] = (u32)need;
+      pool->cursor = (i + 1 < pool->units) ? (i + 1) : 0;
+      return pool->base + first * ZAP_BUFFER_UNIT;
+    }
+    i++;
+  }
+  return NULL;
+}
+
 void *zap_buffer_alloc(struct zap_buffer *buffer, size_t count) {
   struct zap_pool *pool = buffer->pool;
   size_t need = (count + ZAP_BUFFER_UNIT - 1) / ZAP_BUFFER_UNIT;
-  if (0 == need) {
+  if (0 == need || need > pool->units) {
     return NULL;
   }
-  size_t run = 0;
-  for (size_t i = 0; i < pool->units; i++) {
-    run = (pool->used[i / 8] & (1 << (i % 8))) ? 0 : run + 1;
-    if (run < need) {
-      continue;
-    }
-    size_t first = i + 1 - need;
-    for (size_t u = first; u <= i; u++) {
-      pool->used[u / 8] |= (u8)(1 << (u % 8));
-    }
-    pool->spans[first] = (u32)need;
-    return pool->base + first * ZAP_BUFFER_UNIT;
+  void *p = pool_scan(pool, pool->cursor, pool->units, need);
+  if (p) {
+    return p;
   }
-  return NULL;
+  size_t wrap_end = pool->cursor + need - 1;
+  if (wrap_end > pool->units) {
+    wrap_end = pool->units;
+  }
+  return pool_scan(pool, 0, wrap_end, need);
 }
 
 // The units of the region starting at `region`, 0 if none does.
