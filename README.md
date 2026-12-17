@@ -1,7 +1,22 @@
 # kiwen
 
-An attempt at a modern capability based UNIX-like microkernel OS
-targeting amd64.
+An attempt at a modern capability-based microkernel OS targeting amd64.
+
+kiwen aims to give desktops and servers a reasonable security model,
+while, unlike ChromeOS, it is designed to appeal to power users. Services
+can be tightly sandboxed, while the desktop and terminal keep their
+broad control over the system. Due to the capability model, sandboxing
+gets first-class treatment: the granular control falls naturally out of
+the capability design, where Linux and the BSDs add seccomp, Capsicum
+and jails on top of existing structures.
+
+The OS can be seen as UNIX-like, though this is primarily for
+portability and POSIX functions act more like shims to the underlying
+design.
+
+Successor to [sbOS](https://github.com/elttil/sbOS) (2023–2025), an OS I
+used to first learn osdev. kiwen has been developed privately from
+around 2025 and published here in December 2026.
 
 ## Quick start
 
