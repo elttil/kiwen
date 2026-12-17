@@ -21,6 +21,7 @@ enum {
   ZAP_REQUEST_SUBMIT_READ,
   ZAP_REQUEST_SUBMIT_WRITE,
   ZAP_REQUEST_ATTACH,
+  ZAP_REQUEST_FSTAT,
 };
 
 struct zap_request_open {
@@ -64,6 +65,11 @@ struct zap_request_attach {
   struct zap_buffer *buffer; // the attached buffer, NULL on failure
 };
 
+struct zap_request_fstat {
+  int fd;
+  struct stat statbuf;
+};
+
 struct zap_request {
   void *ctx;
   int reply_od;
@@ -75,6 +81,7 @@ struct zap_request {
     struct zap_request_accept accept;
     struct zap_request_submit submit;
     struct zap_request_attach attach;
+    struct zap_request_fstat fstat;
   } req;
   void (*callback)(err_t status, struct zap_request *request);
 };
@@ -90,6 +97,9 @@ err_t zap_run(struct zap_ctx *ctx, i32 timeout);
 err_t zap_open(struct zap_ctx *ctx, const char *path, int flags,
                void (*callback)(err_t status, struct zap_request *request),
                void *user_ctx);
+err_t zap_fstat(struct zap_ctx *ctx, int fd,
+                void (*callback)(err_t status, struct zap_request *request),
+                void *user_ctx);
 
 // Use and advance fd's implicit stream position.
 err_t zap_read(struct zap_ctx *ctx, int fd, size_t count,

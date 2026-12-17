@@ -176,6 +176,33 @@ err_zap_open:
   return e;
 }
 
+err_t zap_fstat(struct zap_ctx *ctx, int fd,
+                void (*callback)(err_t status, struct zap_request *request),
+                void *user_ctx) {
+  int reply;
+  err_t e;
+  if (ERROR_SUCCESS != (e = fs_stat_async(fd, &reply))) {
+    return e;
+  }
+  struct zap_request *request = malloc(sizeof(struct zap_request));
+  if (!request) {
+    sa_close(reply);
+    return ERROR_NO_MEMORY;
+  }
+  memset(request, 0, sizeof(*request));
+  request->ctx = user_ctx;
+  request->reply_od = reply;
+  request->type = ZAP_REQUEST_FSTAT;
+  request->req.fstat.fd = fd;
+  request->callback = callback;
+  if (ERROR_SUCCESS != (e = zap_submit(ctx, reply, request))) {
+    free(request);
+    sa_close(reply);
+    return e;
+  }
+  return ERROR_SUCCESS;
+}
+
 err_t zap_read(struct zap_ctx *ctx, int fd, size_t count,
                void (*callback)(err_t status, struct zap_request *request),
                void *user_ctx) {
@@ -788,6 +815,9 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
     }
     break;
   }
+  case ZAP_REQUEST_FSTAT:
+    status = fs_stat_result(request.reply_od, &request.req.fstat.statbuf);
+    break;
   case ZAP_REQUEST_ACCEPT: {
     struct net_addr peer;
     int fd = -1;
