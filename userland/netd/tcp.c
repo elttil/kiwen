@@ -656,7 +656,9 @@ static void tcp_flush_connection(struct tcp_connection *con) {
     }
   }
   if (con->should_send_ack) {
-    tcp_send_ack(con);
+    if (!nic_buffer.base || ethernet_tx_available() > 0) {
+      tcp_send_ack(con);
+    }
   }
 }
 
@@ -695,6 +697,9 @@ static const char *tcp_state_name(int state) {
 
 // False once `con` is destroyed.
 static bool tcp_rto_expired(struct tcp_connection *con) {
+  if (nic_buffer.base && 0 == ethernet_tx_available()) {
+    return true;
+  }
   if (++con->retries > TCP_MAX_RETRIES) {
     LOG("tcp connection to peer port %d in %s: nothing acknowledged after %d "
         "retransmissions - giving up\n",
