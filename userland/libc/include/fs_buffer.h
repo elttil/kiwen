@@ -7,6 +7,7 @@ extern "C" {
 #endif
 #include <error.h>
 #include <stddef.h>
+#include <sys/fsproto.h>
 #include <typedefs.h>
 
 // Memory shared with the server behind one connection: the server reads a
@@ -46,6 +47,34 @@ err_t fs_buffer_read(struct fs_buffer *b, size_t at, size_t count, u64 offset,
 // takes no more.
 err_t fs_buffer_write(struct fs_buffer *b, size_t at, size_t count, u64 offset,
                       size_t *out_n);
+
+// One transfer sent and not waited for.
+struct fs_buffer_request {
+  // Readable once the reply is in; fs_buffer_result() closes it.
+  int reply_od;
+  // Bytes asked for.
+  size_t count;
+};
+
+// The resource's bytes [offset, offset + count) to b->base + at. One
+// request, not asked again: the reply may fall short of `count`.
+err_t fs_buffer_read_async(struct fs_buffer *b, size_t at, size_t count,
+                           u64 offset, struct fs_buffer_request *out);
+// The `count` bytes at b->base + at to the resource at `offset`. One
+// request, not asked again: the server may take less than `count`.
+err_t fs_buffer_write_async(struct fs_buffer *b, size_t at, size_t count,
+                            u64 offset, struct fs_buffer_request *out);
+// The resource's bytes from `offset` on to `n` ranges of `b`: ranges[0]
+// first, then ranges[1], and so on. One request, not asked again: the reply
+// may end inside any range. One range is a plain FS_OP_READ_BUF; more are
+// one FS_OP_READ_BUFV, which a server may answer with
+// ERROR_OPERATION_NOT_SUPPORTED.
+err_t fs_buffer_readv_async(struct fs_buffer *b,
+                            const struct fs_buf_range *ranges, size_t n,
+                            u64 offset, struct fs_buffer_request *out);
+// Waits for the reply to `q` and closes its reply od. *out_n is the bytes
+// moved; a reply claiming more than was asked for is an error.
+err_t fs_buffer_result(struct fs_buffer_request *q, size_t *out_n);
 
 // From here until `fd` closes, read() and pread() on it go through
 // `read_length` bytes of shared memory and write() and pwrite() through

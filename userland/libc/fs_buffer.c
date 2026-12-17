@@ -107,6 +107,50 @@ err_t fs_buffer_write(struct fs_buffer *b, size_t at, size_t count, u64 offset,
   return ERROR_SUCCESS;
 }
 
+err_t fs_buffer_read_async(struct fs_buffer *b, size_t at, size_t count,
+                           u64 offset, struct fs_buffer_request *out) {
+  TRY(pread_buf_async(b->connection, b->handle, at, count, offset,
+                      &out->reply_od));
+  out->count = count;
+  return ERROR_SUCCESS;
+}
+
+err_t fs_buffer_write_async(struct fs_buffer *b, size_t at, size_t count,
+                            u64 offset, struct fs_buffer_request *out) {
+  TRY(pwrite_buf_async(b->connection, b->handle, at, count, offset,
+                       &out->reply_od));
+  out->count = count;
+  return ERROR_SUCCESS;
+}
+
+err_t fs_buffer_readv_async(struct fs_buffer *b,
+                            const struct fs_buf_range *ranges, size_t n,
+                            u64 offset, struct fs_buffer_request *out) {
+  size_t count = 0;
+  for (size_t i = 0; i < n; i++) {
+    count += ranges[i].length;
+  }
+  if (1 == n) {
+    return fs_buffer_read_async(b, ranges[0].buffer_offset, ranges[0].length,
+                                offset, out);
+  }
+  TRY(pread_bufv_async(b->connection, b->handle, ranges, n, offset,
+                       &out->reply_od));
+  out->count = count;
+  return ERROR_SUCCESS;
+}
+
+err_t fs_buffer_result(struct fs_buffer_request *q, size_t *out_n) {
+  size_t n;
+  TRY(pread_buf_result(q->reply_od, &n));
+  // More than was asked for: nothing this server says can be relied on.
+  if (n > q->count) {
+    return ERROR_GENERIC_TODO;
+  }
+  *out_n = n;
+  return ERROR_SUCCESS;
+}
+
 // --- An fd whose read() and write() go through a buffer of libc's own. ---
 
 // One buffer per fd: reads land in its first `read_length` bytes, writes
