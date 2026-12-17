@@ -112,6 +112,7 @@ void block_dirty(struct block_pool *p, u32 block_num);
 // neither cached nor being read, as many as fit. 0 is a hole and is
 // skipped.
 void block_prefetch(struct block_pool *p, const u32 *blocks, u32 n);
+bool block_prefetch_has_room(const struct block_pool *p);
 
 // Submits every dirty block without waiting. Returns a mark for
 // block_flush_wait().

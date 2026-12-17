@@ -1875,6 +1875,9 @@ void ext2fsd_pump(void) {
 // Reads ahead blocks [i, end) of `inode`, up to FETCH_AHEAD_BYTES of them.
 // Stops early at an indirect block that is not cached yet.
 static void fetch_ahead(const inode_t *inode, u32 i, u32 end) {
+  if (!block_prefetch_has_room(&data_pool)) {
+    return;
+  }
   // The smallest ext2 block is 1024 bytes.
   static u32 blocks[FETCH_AHEAD_BYTES / 1024];
   u32 limit = i + FETCH_AHEAD_BYTES / block_byte_size;

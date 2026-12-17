@@ -433,6 +433,10 @@ static bool fetch_needed(struct block_pool *p, u32 block_num) {
   return !fetch_in_flight(p, block_num);
 }
 
+bool block_prefetch_has_room(const struct block_pool *p) {
+  return 0 != fetch_room(p);
+}
+
 // --- The interface. ---
 
 bool block_pool_init(struct block_pool *p, int dev, u32 block_size,
