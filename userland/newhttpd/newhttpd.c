@@ -30,16 +30,18 @@
 // 128 (~33KB of struct dirent) does not fit this process's stack.
 #define HTTPD_DIRENT_BATCH 16
 #define HTTPD_FILE_CHUNK 8192
-#define HTTPD_MAX_EVENTS 32
+#define HTTPD_MAX_EVENTS 64
 #define HTTPD_BODY_BUFFER_BYTES ((size_t)1 << 20)
 // What one read of a file attached to the body buffer asks for.
-#define HTTPD_REGION_BYTES 32768
+#define HTTPD_REGION_BYTES 131072
 // A smaller file fits one zap_pread() reply and is not worth an attach.
 #define HTTPD_ATTACH_MIN 8192
 
 // Shared with netd through the listening socket; NULL when netd gave none
 // and file bodies go out with write().
 static struct zap_buffer *body_buffer;
+static int root_fd = -1;
+static struct zap_buffer *root_buffer;
 
 struct http_request {
   struct zap_ctx *zap;
@@ -64,6 +66,11 @@ struct http_request {
   // body_buffer as file_fd's server knows it, NULL if it is not attached.
   struct zap_buffer *file_buffer;
   size_t file_offset;
+  size_t next_read_offset;
+  bool read_in_flight;
+  bool write_in_flight;
+  void *queued_region;
+  size_t queued_length;
   int is_directory;
   int status_code;
 };
@@ -101,8 +108,17 @@ static void request_ref(struct http_request *r) {
 }
 
 static void request_close_file(struct http_request *r) {
+  if (r->queued_region) {
+    zap_buffer_free(body_buffer, r->queued_region);
+    r->queued_region = NULL;
+    r->queued_length = 0;
+  }
+  r->read_in_flight = false;
+  r->write_in_flight = false;
   if (r->file_buffer) {
-    zap_buffer_close(r->file_buffer);
+    if (r->file_buffer != root_buffer) {
+      zap_buffer_close(r->file_buffer);
+    }
     r->file_buffer = NULL;
   }
   close(r->file_fd);
@@ -185,12 +201,23 @@ static void on_open_error_page(err_t status, struct zap_request *request) {
   begin_response(r);
 }
 
+static err_t open_root_path(struct zap_ctx *zap, const char *path,
+                            void (*callback)(err_t status,
+                                             struct zap_request *request),
+                            void *user_ctx) {
+  if (-1 != root_fd) {
+    return zap_open_on_buf(zap, root_fd, path, O_RDONLY, root_buffer, callback,
+                           user_ctx);
+  }
+  return zap_open(zap, path, O_RDONLY, callback, user_ctx);
+}
+
 static void open_error_page(struct http_request *r) {
   char path_buffer[16];
   snprintf(path_buffer, sizeof(path_buffer), "/%3d.html", r->status_code);
 
   request_ref(r);
-  err_t err = zap_open(r->zap, path_buffer, O_RDONLY, on_open_error_page, r);
+  err_t err = open_root_path(r->zap, path_buffer, on_open_error_page, r);
   if (ERROR_SUCCESS != err) {
     request_unref(r);
     r->file_fd = -1;
@@ -261,7 +288,7 @@ static void on_fstat_main(err_t status, struct zap_request *request) {
     strcat(path_buffer, "/index.html");
 
     request_ref(r);
-    err_t err = zap_open(r->zap, path_buffer, O_RDONLY, on_open_index, r);
+    err_t err = open_root_path(r->zap, path_buffer, on_open_index, r);
     if (ERROR_SUCCESS != err) {
       request_unref(r);
       r->status_code = 404;
@@ -315,7 +342,7 @@ static void parse_incoming_request(struct http_request *r) {
   sv_to_cstring_buffer(path, path_buffer, sizeof(path_buffer));
 
   request_ref(r);
-  err_t err = zap_open(r->zap, path_buffer, O_RDONLY, on_open_main, r);
+  err_t err = open_root_path(r->zap, path_buffer, on_open_main, r);
   if (ERROR_SUCCESS != err) {
     request_unref(r);
     r->status_code = 404;
@@ -461,28 +488,110 @@ static void on_body_written(err_t status, struct zap_request *request) {
   read_file_chunk(r);
 }
 
+static void pump_file_pipeline(struct http_request *r);
+
+static void on_pipeline_written(err_t status, struct zap_request *request) {
+  struct http_request *r = request->ctx;
+  if (!request_op_begin(r)) {
+    return;
+  }
+  r->write_in_flight = false;
+  if (ERROR_SUCCESS != status) {
+    request_close_file(r);
+    request_close(r);
+    return;
+  }
+  pump_file_pipeline(r);
+}
+
 // A read that went straight into a region of body_buffer.
 static void on_file_region(err_t status, struct zap_request *request) {
   struct http_request *r = request->ctx;
   void *region = request->req.submit.data;
+  size_t hdr_len = request->req.submit.region_offset;
   size_t n = request->req.submit.length;
   if (!request_op_begin(r)) {
     zap_buffer_free(body_buffer, region);
     return;
   }
+  r->read_in_flight = false;
   if (ERROR_SUCCESS != status || 0 == n) {
     zap_buffer_free(body_buffer, region);
-    request_close_file(r);
-    request_reinit(r);
+    r->next_read_offset = (size_t)r->statbuf.st_size;
+    pump_file_pipeline(r);
     return;
   }
-  request_ref(r);
-  if (ERROR_SUCCESS != zap_submit_write(r->zap, r->socket, body_buffer, region,
-                                        n, on_body_written, r)) {
-    request_unref(r);
-    zap_buffer_free(body_buffer, region);
+  if (hdr_len > 0) {
+    r->outgoing_header_sent = true;
+  }
+  r->queued_region = region;
+  r->queued_length = hdr_len + n;
+  r->next_read_offset = request->req.submit.offset + n;
+  if (r->next_read_offset >= (size_t)r->statbuf.st_size) {
+    close(r->file_fd);
+    r->file_fd = -1;
+  }
+  pump_file_pipeline(r);
+}
+
+static void pump_file_pipeline(struct http_request *r) {
+  if (!r->write_in_flight && r->queued_region) {
+    void *region = r->queued_region;
+    size_t n = r->queued_length;
+    r->queued_region = NULL;
+    r->queued_length = 0;
+    request_ref(r);
+    if (ERROR_SUCCESS != zap_submit_write(r->zap, r->socket, body_buffer,
+                                          region, n, on_pipeline_written, r)) {
+      request_unref(r);
+      zap_buffer_free(body_buffer, region);
+      request_close_file(r);
+      request_close(r);
+      return;
+    }
+    r->write_in_flight = true;
+  }
+
+  size_t total = (size_t)r->statbuf.st_size;
+  if (!r->read_in_flight && !r->queued_region && r->next_read_offset < total) {
+    size_t hdr_len =
+        r->outgoing_header_sent ? 0 : (size_t)r->outgoing_header_length;
+    size_t want = total - r->next_read_offset;
+    if (want > HTTPD_REGION_BYTES - hdr_len) {
+      want = HTTPD_REGION_BYTES - hdr_len;
+    }
+    void *region = zap_buffer_alloc(body_buffer, hdr_len + want);
+    if (region) {
+      if (hdr_len > 0) {
+        memcpy(region, r->outgoing_header, hdr_len);
+      }
+      request_ref(r);
+      err_t e = zap_submit_pread_at(r->zap, r->file_fd, r->file_buffer, region,
+                                    hdr_len, want, r->next_read_offset,
+                                    on_file_region, r);
+      if (ERROR_SUCCESS != e) {
+        zap_buffer_free(body_buffer, region);
+        request_unref(r);
+        request_close_file(r);
+        request_close(r);
+        return;
+      }
+      r->read_in_flight = true;
+    } else if (!r->write_in_flight) {
+      r->file_offset = r->next_read_offset;
+      if (r->file_buffer != root_buffer) {
+        zap_buffer_close(r->file_buffer);
+      }
+      r->file_buffer = NULL;
+      read_file_chunk(r);
+      return;
+    }
+  }
+
+  if (!r->write_in_flight && !r->read_in_flight && !r->queued_region &&
+      r->next_read_offset >= total) {
     request_close_file(r);
-    request_close(r);
+    request_reinit(r);
   }
 }
 
@@ -493,23 +602,10 @@ static void read_file_chunk(struct http_request *r) {
     return;
   }
 
-  void *region =
-      r->file_buffer ? zap_buffer_alloc(body_buffer, HTTPD_REGION_BYTES) : NULL;
   request_ref(r);
-
-  err_t e;
-  if (region) {
-    e = zap_submit_pread(r->zap, r->file_fd, r->file_buffer, region,
-                         HTTPD_REGION_BYTES, r->file_offset, on_file_region, r);
-  } else {
-    e = zap_pread(r->zap, r->file_fd, HTTPD_FILE_CHUNK, r->file_offset,
-                  on_file_chunk, r);
-  }
-
+  err_t e = zap_pread(r->zap, r->file_fd, HTTPD_FILE_CHUNK, r->file_offset,
+                      on_file_chunk, r);
   if (ERROR_SUCCESS != e) {
-    if (region) {
-      zap_buffer_free(body_buffer, region);
-    }
     request_unref(r);
     request_close_file(r);
     request_close(r);
@@ -532,6 +628,15 @@ static void on_file_attached(err_t status, struct zap_request *request) {
 
 static void send_file_body(struct http_request *r) {
   r->file_offset = 0;
+  if (r->file_buffer) {
+    r->next_read_offset = 0;
+    r->read_in_flight = false;
+    r->write_in_flight = false;
+    r->queued_region = NULL;
+    r->queued_length = 0;
+    pump_file_pipeline(r);
+    return;
+  }
   read_file_chunk(r);
 }
 
@@ -607,6 +712,12 @@ The server administrator was too lazy to create a custom error page for this.</h
     write(r->socket, r->outgoing_header, r->outgoing_header_length);
     request_close_file(r);
     request_reinit(r);
+    return;
+  }
+
+  if (root_buffer) {
+    r->file_buffer = root_buffer;
+    send_file_body(r);
     return;
   }
 
@@ -724,6 +835,14 @@ int main(int argc, char **argv) {
       LOG("no body buffer: %s (%d)\n", error_name(e), e);
     }
     close(allocator);
+  }
+
+  root_fd = open("/", O_RDONLY);
+  if (-1 != root_fd && body_buffer) {
+    if (ERROR_SUCCESS !=
+        (e = zap_buffer_attach_once(body_buffer, root_fd, &root_buffer))) {
+      LOG("attaching body buffer to root failed: %s (%d)\n", error_name(e), e);
+    }
   }
 
   if (ERROR_SUCCESS != (e = zap_accept(zap, sockfd, on_accept, zap))) {
