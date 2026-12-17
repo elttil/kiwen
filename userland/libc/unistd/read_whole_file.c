@@ -48,11 +48,11 @@ static int try_read_whole_file_shm(int fd, size_t *out_size, int *out_shm) {
   while (length < size) {
     int reply_od;
     size_t n;
-    if (ERROR_SUCCESS !=
-        pread_buf_async(fd, buffer, length, size - length, length, &reply_od)) {
+    if (ERROR_SUCCESS != fs_read_buf_async(fd, buffer, length, size - length,
+                                           length, &reply_od)) {
       goto err_read_whole_file_shm;
     }
-    if (ERROR_SUCCESS != pread_buf_result(reply_od, &n)) {
+    if (ERROR_SUCCESS != fs_buf_result(reply_od, &n)) {
       goto err_read_whole_file_shm;
     }
     if (0 == n) {

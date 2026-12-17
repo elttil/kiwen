@@ -513,25 +513,21 @@ static err_t buffer_request(int connection, int op, u64 buffer,
   return send_request_status_ex(connection, &g_req, out_reply_od, -1);
 }
 
-static err_t buffer_result(int reply_od, size_t *out_n) {
-  TRY(recv_reply(reply_od, &g_reply, NULL));
-  *out_n = g_reply.length;
-  return ERROR_SUCCESS;
-}
-
-err_t pread_buf_async(int connection, u64 buffer, size_t buffer_offset,
-                      size_t count, size_t offset, int *out_reply_od) {
+err_t fs_read_buf_async(int connection, u64 buffer, size_t buffer_offset,
+                        size_t count, size_t offset, int *out_reply_od) {
   return buffer_request(connection, FS_OP_READ_BUF, buffer, buffer_offset,
                         count, offset, out_reply_od);
 }
 
-err_t pread_buf_result(int reply_od, size_t *out_n) {
-  return buffer_result(reply_od, out_n);
+err_t fs_write_buf_async(int connection, u64 buffer, size_t buffer_offset,
+                         size_t count, size_t offset, int *out_reply_od) {
+  return buffer_request(connection, FS_OP_WRITE_BUF, buffer, buffer_offset,
+                        count, offset, out_reply_od);
 }
 
-err_t pread_bufv_async(int connection, u64 buffer,
-                       const struct fs_buf_range *ranges, size_t count,
-                       size_t offset, int *out_reply_od) {
+err_t fs_read_bufv_async(int connection, u64 buffer,
+                         const struct fs_buf_range *ranges, size_t count,
+                         size_t offset, int *out_reply_od) {
   if (0 == count || count > FS_BUFV_MAX) {
     return ERROR_INVALID_ARGUMENT;
   }
@@ -544,14 +540,10 @@ err_t pread_bufv_async(int connection, u64 buffer,
   return send_request_status_ex(connection, &g_req, out_reply_od, -1);
 }
 
-err_t pwrite_buf_async(int connection, u64 buffer, size_t buffer_offset,
-                       size_t count, size_t offset, int *out_reply_od) {
-  return buffer_request(connection, FS_OP_WRITE_BUF, buffer, buffer_offset,
-                        count, offset, out_reply_od);
-}
-
-err_t pwrite_buf_result(int reply_od, size_t *out_n) {
-  return buffer_result(reply_od, out_n);
+err_t fs_buf_result(int reply_od, size_t *out_n) {
+  TRY(recv_reply(reply_od, &g_reply, NULL));
+  *out_n = g_reply.length;
+  return ERROR_SUCCESS;
 }
 
 int pwrite_async(int fd, const void *buf, size_t count, size_t offset,

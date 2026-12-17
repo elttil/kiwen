@@ -17,7 +17,7 @@ struct fs_buffer {
   // The caller's, and it stays open until fs_buffer_close().
   int connection;
   int shm;
-  // What pread_buf_async() and pwrite_buf_async() take.
+  // What fs_read_buf_async() and fs_write_buf_async() take.
   u64 handle;
   // Our mapping of it.
   u8 *base;

@@ -83,19 +83,19 @@ err_t fs_get_buf_once(int connection, int allocator, size_t length,
 // an attached buffer. `count` is not capped at FS_DATA_MAX; *out_n may be
 // less than it without that being end of file, and the caller asks again
 // for the rest.
-err_t pread_buf_async(int connection, u64 buffer, size_t buffer_offset,
-                      size_t count, size_t offset, int *out_reply_od);
-err_t pread_buf_result(int reply_od, size_t *out_n);
-// pread_buf_async() into `count` ranges of the buffer at once: the resource's
-// bytes from `offset` on fill ranges[0], then ranges[1], and so on. Collected
-// with pread_buf_result(), whose *out_n is the bytes read in all.
+err_t fs_read_buf_async(int connection, u64 buffer, size_t buffer_offset,
+                        size_t count, size_t offset, int *out_reply_od);
+err_t fs_write_buf_async(int connection, u64 buffer, size_t buffer_offset,
+                         size_t count, size_t offset, int *out_reply_od);
+// fs_read_buf_async() into `count` ranges of the buffer at once: the
+// resource's bytes from `offset` on fill ranges[0], then ranges[1], and so
+// on. *out_n of fs_buf_result() is the bytes read in all.
 // ERROR_OPERATION_NOT_SUPPORTED from a server that has no such read.
-err_t pread_bufv_async(int connection, u64 buffer,
-                       const struct fs_buf_range *ranges, size_t count,
-                       size_t offset, int *out_reply_od);
-err_t pwrite_buf_async(int connection, u64 buffer, size_t buffer_offset,
-                       size_t count, size_t offset, int *out_reply_od);
-err_t pwrite_buf_result(int reply_od, size_t *out_n);
+err_t fs_read_bufv_async(int connection, u64 buffer,
+                         const struct fs_buf_range *ranges, size_t count,
+                         size_t offset, int *out_reply_od);
+// The reply to any of the three: the bytes moved.
+err_t fs_buf_result(int reply_od, size_t *out_n);
 
 // One blocking round trip of the same, waiting without limit as
 // fs_read_once() does. `offset` may be FS_OFFSET_CURSOR.

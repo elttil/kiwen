@@ -423,10 +423,10 @@ static err_t submit_send(struct zap_ctx *ctx, const struct zap_request *proto) {
   size_t count = s->count - s->length;
   int reply;
   err_t e = (ZAP_REQUEST_SUBMIT_WRITE == proto->type)
-                ? pwrite_buf_async(s->fd, s->buffer->handle, at, count,
-                                   s->offset, &reply)
-                : pread_buf_async(s->fd, s->buffer->handle, at, count,
-                                  s->offset, &reply);
+                ? fs_write_buf_async(s->fd, s->buffer->handle, at, count,
+                                     s->offset, &reply)
+                : fs_read_buf_async(s->fd, s->buffer->handle, at, count,
+                                    s->offset, &reply);
   if (ERROR_SUCCESS != e) {
     return e;
   }
@@ -714,13 +714,13 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
     break;
   case ZAP_REQUEST_SUBMIT_READ:
     n = 0;
-    status = pread_buf_result(request.reply_od, &n);
+    status = fs_buf_result(request.reply_od, &n);
     request.req.submit.length = n;
     break;
   case ZAP_REQUEST_SUBMIT_WRITE: {
     struct zap_request_submit *s = &request.req.submit;
     n = 0;
-    status = pwrite_buf_result(request.reply_od, &n);
+    status = fs_buf_result(request.reply_od, &n);
     s->length += n;
     if (ERROR_SUCCESS == status && n > 0 && s->length < s->count) {
       status = submit_send(ctx, &request);

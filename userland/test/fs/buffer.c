@@ -28,15 +28,15 @@ static u8 *buffer_new(int *out_shm) {
 static err_t read_buf(int fd, u64 buffer, size_t at, size_t count,
                       size_t offset, size_t *out_n) {
   int reply_od;
-  err_t e = pread_buf_async(fd, buffer, at, count, offset, &reply_od);
-  return (ERROR_SUCCESS != e) ? e : pread_buf_result(reply_od, out_n);
+  err_t e = fs_read_buf_async(fd, buffer, at, count, offset, &reply_od);
+  return (ERROR_SUCCESS != e) ? e : fs_buf_result(reply_od, out_n);
 }
 
 static err_t write_buf(int fd, u64 buffer, size_t at, size_t count,
                        size_t offset, size_t *out_n) {
   int reply_od;
-  err_t e = pwrite_buf_async(fd, buffer, at, count, offset, &reply_od);
-  return (ERROR_SUCCESS != e) ? e : pwrite_buf_result(reply_od, out_n);
+  err_t e = fs_write_buf_async(fd, buffer, at, count, offset, &reply_od);
+  return (ERROR_SUCCESS != e) ? e : fs_buf_result(reply_od, out_n);
 }
 
 TEST(buffer_read_matches_file) {
@@ -306,11 +306,11 @@ TEST(buffer_read_into_ranges_is_refused_where_unsupported) {
   struct fs_buf_range ranges[2] = {{0, 5}, {100, 5}};
   int reply_od;
   size_t n = 0;
-  REQUIRE_OK(pread_bufv_async(fd, buffer, ranges, 2, 0, &reply_od));
-  CHECK_ERR(pread_buf_result(reply_od, &n), ERROR_OPERATION_NOT_SUPPORTED);
+  REQUIRE_OK(fs_read_bufv_async(fd, buffer, ranges, 2, 0, &reply_od));
+  CHECK_ERR(fs_buf_result(reply_od, &n), ERROR_OPERATION_NOT_SUPPORTED);
   CHECK_EQ(mem[0], 0x55);
   CHECK_EQ(mem[100], 0x55);
-  CHECK_ERR(pread_bufv_async(fd, buffer, ranges, 0, 0, &reply_od),
+  CHECK_ERR(fs_read_bufv_async(fd, buffer, ranges, 0, 0, &reply_od),
             ERROR_INVALID_ARGUMENT);
 
   CHECK_OK(fs_detach_once(fd, buffer));

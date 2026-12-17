@@ -109,16 +109,16 @@ err_t fs_buffer_write(struct fs_buffer *b, size_t at, size_t count, u64 offset,
 
 err_t fs_buffer_read_async(struct fs_buffer *b, size_t at, size_t count,
                            u64 offset, struct fs_buffer_request *out) {
-  TRY(pread_buf_async(b->connection, b->handle, at, count, offset,
-                      &out->reply_od));
+  TRY(fs_read_buf_async(b->connection, b->handle, at, count, offset,
+                        &out->reply_od));
   out->count = count;
   return ERROR_SUCCESS;
 }
 
 err_t fs_buffer_write_async(struct fs_buffer *b, size_t at, size_t count,
                             u64 offset, struct fs_buffer_request *out) {
-  TRY(pwrite_buf_async(b->connection, b->handle, at, count, offset,
-                       &out->reply_od));
+  TRY(fs_write_buf_async(b->connection, b->handle, at, count, offset,
+                         &out->reply_od));
   out->count = count;
   return ERROR_SUCCESS;
 }
@@ -134,15 +134,15 @@ err_t fs_buffer_readv_async(struct fs_buffer *b,
     return fs_buffer_read_async(b, ranges[0].buffer_offset, ranges[0].length,
                                 offset, out);
   }
-  TRY(pread_bufv_async(b->connection, b->handle, ranges, n, offset,
-                       &out->reply_od));
+  TRY(fs_read_bufv_async(b->connection, b->handle, ranges, n, offset,
+                         &out->reply_od));
   out->count = count;
   return ERROR_SUCCESS;
 }
 
 err_t fs_buffer_result(struct fs_buffer_request *q, size_t *out_n) {
   size_t n;
-  TRY(pread_buf_result(q->reply_od, &n));
+  TRY(fs_buf_result(q->reply_od, &n));
   // More than was asked for: nothing this server says can be relied on.
   if (n > q->count) {
     return ERROR_GENERIC_TODO;
