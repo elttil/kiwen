@@ -154,13 +154,32 @@ static void request_reinit(struct http_request *r) {
   }
 }
 
+static void on_fstat_error_page(err_t status, struct zap_request *request) {
+  struct http_request *r = request->ctx;
+  if (!request_op_begin(r)) {
+    return;
+  }
+  if (ERROR_SUCCESS == status) {
+    r->statbuf = request->req.fstat.statbuf;
+  } else {
+    request_close_file(r);
+  }
+  begin_response(r);
+}
+
 static void on_open_error_page(err_t status, struct zap_request *request) {
   struct http_request *r = request->ctx;
   if (!request_op_begin(r)) {
     return;
   }
   r->file_fd = (ERROR_SUCCESS == status) ? request->req.open.fd : -1;
-  if (-1 != r->file_fd && 0 != fstat(r->file_fd, &r->statbuf)) {
+  if (-1 != r->file_fd) {
+    request_ref(r);
+    if (ERROR_SUCCESS ==
+        zap_fstat(r->zap, r->file_fd, on_fstat_error_page, r)) {
+      return;
+    }
+    request_unref(r);
     request_close_file(r);
   }
   begin_response(r);
@@ -179,6 +198,23 @@ static void open_error_page(struct http_request *r) {
   }
 }
 
+static void on_fstat_index(err_t status, struct zap_request *request) {
+  struct http_request *r = request->ctx;
+  if (!request_op_begin(r)) {
+    return;
+  }
+  if (ERROR_SUCCESS != status) {
+    r->status_code = 500;
+    request_close_file(r);
+    open_error_page(r);
+    return;
+  }
+  r->statbuf = request->req.fstat.statbuf;
+  r->is_directory = 0;
+  r->status_code = 200;
+  begin_response(r);
+}
+
 static void on_open_index(err_t status, struct zap_request *request) {
   struct http_request *r = request->ctx;
   if (!request_op_begin(r)) {
@@ -194,39 +230,27 @@ static void on_open_index(err_t status, struct zap_request *request) {
 
   close(r->file_fd);
   r->file_fd = request->req.open.fd;
-  if (0 != fstat(r->file_fd, &r->statbuf)) {
+  request_ref(r);
+  if (ERROR_SUCCESS != zap_fstat(r->zap, r->file_fd, on_fstat_index, r)) {
+    request_unref(r);
     r->status_code = 500;
-    close(r->file_fd);
-    r->file_fd = -1;
+    request_close_file(r);
     open_error_page(r);
-    return;
   }
-  r->is_directory = 0;
-  r->status_code = 200;
-  begin_response(r);
 }
 
-static void on_open_main(err_t status, struct zap_request *request) {
+static void on_fstat_main(err_t status, struct zap_request *request) {
   struct http_request *r = request->ctx;
   if (!request_op_begin(r)) {
     return;
   }
-
   if (ERROR_SUCCESS != status) {
-    r->status_code = 404;
-    r->file_fd = -1;
-    open_error_page(r);
-    return;
-  }
-
-  r->file_fd = request->req.open.fd;
-  if (0 != fstat(r->file_fd, &r->statbuf)) {
     r->status_code = 500;
-    close(r->file_fd);
-    r->file_fd = -1;
+    request_close_file(r);
     open_error_page(r);
     return;
   }
+  r->statbuf = request->req.fstat.statbuf;
   r->is_directory = S_ISDIR(r->statbuf.st_mode);
 
   if (r->is_directory) {
@@ -248,6 +272,29 @@ static void on_open_main(err_t status, struct zap_request *request) {
 
   r->status_code = 200;
   begin_response(r);
+}
+
+static void on_open_main(err_t status, struct zap_request *request) {
+  struct http_request *r = request->ctx;
+  if (!request_op_begin(r)) {
+    return;
+  }
+
+  if (ERROR_SUCCESS != status) {
+    r->status_code = 404;
+    r->file_fd = -1;
+    open_error_page(r);
+    return;
+  }
+
+  r->file_fd = request->req.open.fd;
+  request_ref(r);
+  if (ERROR_SUCCESS != zap_fstat(r->zap, r->file_fd, on_fstat_main, r)) {
+    request_unref(r);
+    r->status_code = 500;
+    request_close_file(r);
+    open_error_page(r);
+  }
 }
 
 static void parse_incoming_request(struct http_request *r) {
