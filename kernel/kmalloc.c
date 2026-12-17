@@ -71,8 +71,10 @@ void kfree(const void *ptr) {
     kheap_free(p);
     return;
   }
+#ifndef KERNEL_RELEASE
   size_t off = (vaddr_t)p % PAGE_SIZE;
   memset((u8 *)p - off, 0x41, mmu_get_kernel_guardpage_allocation_size(p));
+#endif
   mmu_free_kernel_guardpage_allocation(p);
 }
 
@@ -81,7 +83,9 @@ void *kmalloc_from(struct object *alloc, size_t s) {
   if (!rc) {
     return NULL;
   }
+#ifndef KERNEL_RELEASE
   memset(rc, 0x41, s);
+#endif
   return rc;
 }
 

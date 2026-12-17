@@ -240,7 +240,7 @@ int build_c_file(char *file, char *object_output, Nob_Procs *procs,
                          "shift,signed-integer-overflow,bounds");
   }
   if (release_build) {
-    nob_cmd_append(&cmd, "-O2");
+    nob_cmd_append(&cmd, "-O2", "-DKERNEL_RELEASE");
   }
 
   if (debug) {
@@ -250,7 +250,7 @@ int build_c_file(char *file, char *object_output, Nob_Procs *procs,
     nob_cmd_append(&cmd, "-Oz");
   }
   if (really_fast_build) {
-    nob_cmd_append(&cmd, "-O3");
+    nob_cmd_append(&cmd, "-O3", "-DKERNEL_RELEASE");
   }
   if (uses_lto) {
     nob_cmd_append(&cmd, "-flto=auto");

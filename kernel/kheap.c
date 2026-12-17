@@ -349,7 +349,9 @@ void kheap_free(void *p) {
   bool was_full = (s->used == slab_capacity(s));
   bit_clear(s->bitmap, slot);
   s->used--;
+#ifndef KERNEL_RELEASE
   memset(p, 0x41, s->object_size);
+#endif
 
   if (was_full) {
     bool was_listed = list_unlink(&h->full[c], s);
