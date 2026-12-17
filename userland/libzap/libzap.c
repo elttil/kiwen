@@ -143,15 +143,10 @@ static err_t zap_submit(struct zap_ctx *ctx, int reply,
   return ERROR_SUCCESS;
 }
 
-err_t zap_open(struct zap_ctx *ctx, const char *path, int flags,
-               void (*callback)(err_t status, struct zap_request *request),
-               void *user_ctx) {
-  int reply;
-  int connection;
-  if (-1 == open_async(path, flags, &reply, &connection)) {
-    return ERROR_GENERIC_TODO;
-  }
-
+static err_t zap_open_submit(struct zap_ctx *ctx, int reply, int connection,
+                             void (*callback)(err_t status,
+                                              struct zap_request *request),
+                             void *user_ctx) {
   err_t e;
   struct zap_request *request = malloc(sizeof(struct zap_request));
   if (!request) {
@@ -174,6 +169,28 @@ err_zap_open:
   sa_close(reply);
   sa_close(connection);
   return e;
+}
+
+err_t zap_open(struct zap_ctx *ctx, const char *path, int flags,
+               void (*callback)(err_t status, struct zap_request *request),
+               void *user_ctx) {
+  int reply;
+  int connection;
+  if (-1 == open_async(path, flags, &reply, &connection)) {
+    return ERROR_GENERIC_TODO;
+  }
+  return zap_open_submit(ctx, reply, connection, callback, user_ctx);
+}
+
+err_t zap_open_on(struct zap_ctx *ctx, int dir_fd, const char *path, int flags,
+                  void (*callback)(err_t status, struct zap_request *request),
+                  void *user_ctx) {
+  int reply;
+  int connection;
+  if (-1 == open_async_on(dir_fd, path, flags, &reply, &connection)) {
+    return ERROR_GENERIC_TODO;
+  }
+  return zap_open_submit(ctx, reply, connection, callback, user_ctx);
 }
 
 err_t zap_fstat(struct zap_ctx *ctx, int fd,
@@ -348,6 +365,21 @@ struct zap_buffer {
   struct zap_pool *pool;
 };
 
+err_t zap_open_on_buf(struct zap_ctx *ctx, int dir_fd, const char *path,
+                      int flags, struct zap_buffer *buffer,
+                      void (*callback)(err_t status,
+                                       struct zap_request *request),
+                      void *user_ctx) {
+  int reply;
+  int connection;
+  u64 handle = buffer ? buffer->handle : 0;
+  if (-1 ==
+      open_async_on_buf(dir_fd, path, flags, handle, &reply, &connection)) {
+    return ERROR_GENERIC_TODO;
+  }
+  return zap_open_submit(ctx, reply, connection, callback, user_ctx);
+}
+
 err_t zap_buffer_establish(int fd, int allocator, size_t size,
                            struct zap_buffer **out_buffer) {
   size = (size + 4095) & ~(size_t)4095;
@@ -429,6 +461,24 @@ err_zap_buffer_attach:
   return e;
 }
 
+err_t zap_buffer_attach_once(struct zap_buffer *buffer, int fd,
+                             struct zap_buffer **out_buffer) {
+  struct zap_buffer *attached = calloc(1, sizeof(*attached));
+  if (!attached) {
+    return ERROR_NO_MEMORY;
+  }
+  err_t e = fs_attach_once(fd, buffer->pool->memory, buffer->pool->size,
+                           &attached->handle);
+  if (ERROR_SUCCESS != e) {
+    free(attached);
+    return e;
+  }
+  attached->pool = buffer->pool;
+  attached->pool->buffers++;
+  *out_buffer = attached;
+  return ERROR_SUCCESS;
+}
+
 void zap_buffer_close(struct zap_buffer *buffer) {
   struct zap_pool *pool = buffer->pool;
   free(buffer);
@@ -491,7 +541,8 @@ void zap_buffer_free(struct zap_buffer *buffer, void *region) {
 // Sends what `proto` has left to transfer and queues a copy of it.
 static err_t submit_send(struct zap_ctx *ctx, const struct zap_request *proto) {
   const struct zap_request_submit *s = &proto->req.submit;
-  size_t at = (size_t)((u8 *)s->data - s->buffer->pool->base) + s->length;
+  size_t at = (size_t)((u8 *)s->data - s->buffer->pool->base) +
+              s->region_offset + s->length;
   size_t count = s->count - s->length;
   int reply;
   err_t e = (ZAP_REQUEST_SUBMIT_WRITE == proto->type)
@@ -521,12 +572,13 @@ err_submit_send:
 
 static err_t
 submit_begin(struct zap_ctx *ctx, int type, int fd, struct zap_buffer *buffer,
-             void *region, size_t count, size_t offset,
+             void *region, size_t region_offset, size_t count, size_t offset,
              void (*callback)(err_t status, struct zap_request *request),
              void *user_ctx) {
   size_t first;
   size_t span = pool_span(buffer->pool, region, &first);
-  if (0 == count || count > span * ZAP_BUFFER_UNIT) {
+  size_t cap = span * ZAP_BUFFER_UNIT;
+  if (0 == count || region_offset > cap || count > cap - region_offset) {
     return ERROR_INVALID_ARGUMENT;
   }
   struct zap_request proto;
@@ -537,6 +589,7 @@ submit_begin(struct zap_ctx *ctx, int type, int fd, struct zap_buffer *buffer,
   proto.req.submit.fd = fd;
   proto.req.submit.buffer = buffer;
   proto.req.submit.data = region;
+  proto.req.submit.region_offset = region_offset;
   proto.req.submit.count = count;
   proto.req.submit.offset = offset;
   return submit_send(ctx, &proto);
@@ -547,8 +600,8 @@ err_t zap_submit_read(struct zap_ctx *ctx, int fd, struct zap_buffer *buffer,
                       void (*callback)(err_t status,
                                        struct zap_request *request),
                       void *user_ctx) {
-  return submit_begin(ctx, ZAP_REQUEST_SUBMIT_READ, fd, buffer, region, count,
-                      FS_OFFSET_CURSOR, callback, user_ctx);
+  return submit_begin(ctx, ZAP_REQUEST_SUBMIT_READ, fd, buffer, region, 0,
+                      count, FS_OFFSET_CURSOR, callback, user_ctx);
 }
 
 err_t zap_submit_pread(struct zap_ctx *ctx, int fd, struct zap_buffer *buffer,
@@ -556,8 +609,18 @@ err_t zap_submit_pread(struct zap_ctx *ctx, int fd, struct zap_buffer *buffer,
                        void (*callback)(err_t status,
                                         struct zap_request *request),
                        void *user_ctx) {
-  return submit_begin(ctx, ZAP_REQUEST_SUBMIT_READ, fd, buffer, region, count,
-                      offset, callback, user_ctx);
+  return submit_begin(ctx, ZAP_REQUEST_SUBMIT_READ, fd, buffer, region, 0,
+                      count, offset, callback, user_ctx);
+}
+
+err_t zap_submit_pread_at(struct zap_ctx *ctx, int fd,
+                          struct zap_buffer *buffer, void *region,
+                          size_t region_offset, size_t count, size_t offset,
+                          void (*callback)(err_t status,
+                                           struct zap_request *request),
+                          void *user_ctx) {
+  return submit_begin(ctx, ZAP_REQUEST_SUBMIT_READ, fd, buffer, region,
+                      region_offset, count, offset, callback, user_ctx);
 }
 
 err_t zap_submit_write(struct zap_ctx *ctx, int fd, struct zap_buffer *buffer,
@@ -565,8 +628,8 @@ err_t zap_submit_write(struct zap_ctx *ctx, int fd, struct zap_buffer *buffer,
                        void (*callback)(err_t status,
                                         struct zap_request *request),
                        void *user_ctx) {
-  return submit_begin(ctx, ZAP_REQUEST_SUBMIT_WRITE, fd, buffer, region, count,
-                      FS_OFFSET_CURSOR, callback, user_ctx);
+  return submit_begin(ctx, ZAP_REQUEST_SUBMIT_WRITE, fd, buffer, region, 0,
+                      count, FS_OFFSET_CURSOR, callback, user_ctx);
 }
 
 err_t zap_watch_fd(struct zap_ctx *ctx, int fd, u8 flags,

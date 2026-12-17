@@ -55,6 +55,7 @@ struct zap_request_submit {
   struct zap_buffer *buffer;
   // The region submitted. NULL after a write: it is free again.
   void *data;
+  size_t region_offset;
   size_t count;
   size_t offset; // FS_OFFSET_CURSOR unless zap_submit_pread() gave one
   size_t length; // bytes read into the region, or written from it
@@ -97,6 +98,14 @@ err_t zap_run(struct zap_ctx *ctx, i32 timeout);
 err_t zap_open(struct zap_ctx *ctx, const char *path, int flags,
                void (*callback)(err_t status, struct zap_request *request),
                void *user_ctx);
+err_t zap_open_on(struct zap_ctx *ctx, int dir_fd, const char *path, int flags,
+                  void (*callback)(err_t status, struct zap_request *request),
+                  void *user_ctx);
+err_t zap_open_on_buf(struct zap_ctx *ctx, int dir_fd, const char *path,
+                      int flags, struct zap_buffer *buffer,
+                      void (*callback)(err_t status,
+                                       struct zap_request *request),
+                      void *user_ctx);
 err_t zap_fstat(struct zap_ctx *ctx, int fd,
                 void (*callback)(err_t status, struct zap_request *request),
                 void *user_ctx);
@@ -130,6 +139,8 @@ err_t zap_buffer_attach(struct zap_ctx *ctx, struct zap_buffer *buffer, int fd,
                         void (*callback)(err_t status,
                                          struct zap_request *request),
                         void *user_ctx);
+err_t zap_buffer_attach_once(struct zap_buffer *buffer, int fd,
+                             struct zap_buffer **out_buffer);
 // The memory goes with the last buffer over it.
 void zap_buffer_close(struct zap_buffer *buffer);
 // A region of the buffer's memory, NULL when there is no room for `count`
@@ -150,6 +161,12 @@ err_t zap_submit_pread(struct zap_ctx *ctx, int fd, struct zap_buffer *buffer,
                        void (*callback)(err_t status,
                                         struct zap_request *request),
                        void *user_ctx);
+err_t zap_submit_pread_at(struct zap_ctx *ctx, int fd,
+                          struct zap_buffer *buffer, void *region,
+                          size_t region_offset, size_t count, size_t offset,
+                          void (*callback)(err_t status,
+                                           struct zap_request *request),
+                          void *user_ctx);
 // zap_write() of a region's first `count` bytes. All of them are written
 // unless `status` says otherwise, and the region is freed before `callback`
 // runs. One at a time per fd: a second would overtake the first's remainder.
