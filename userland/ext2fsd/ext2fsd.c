@@ -373,7 +373,7 @@ static void inode_add_links(u32 inode_num, int delta) {
 // fetching every indirect block on the way.
 static err_t inode_block_to_absolute_try(const inode_t *inode, u32 logical,
                                          u32 *out) {
-  u8 *unused;
+  u8 *data;
   u32 per = per_block();
   *out = 0;
   if (logical < 12) {
@@ -386,8 +386,8 @@ static err_t inode_block_to_absolute_try(const inode_t *inode, u32 logical,
     if (0 == single) {
       return ERROR_SUCCESS;
     }
-    TRY(block_fetch(&data_pool, single, &unused));
-    *out = ptr_get(single, logical);
+    TRY(block_fetch(&data_pool, single, &data));
+    memcpy(out, data + logical * sizeof(u32), sizeof(*out));
     return ERROR_SUCCESS;
   }
   logical -= per;
@@ -398,13 +398,14 @@ static err_t inode_block_to_absolute_try(const inode_t *inode, u32 logical,
   if (0 == dbl) {
     return ERROR_SUCCESS;
   }
-  TRY(block_fetch(&data_pool, dbl, &unused));
-  u32 mid = ptr_get(dbl, logical / per);
+  TRY(block_fetch(&data_pool, dbl, &data));
+  u32 mid;
+  memcpy(&mid, data + (logical / per) * sizeof(u32), sizeof(mid));
   if (0 == mid) {
     return ERROR_SUCCESS;
   }
-  TRY(block_fetch(&data_pool, mid, &unused));
-  *out = ptr_get(mid, logical % per);
+  TRY(block_fetch(&data_pool, mid, &data));
+  memcpy(out, data + (logical % per) * sizeof(u32), sizeof(*out));
   return ERROR_SUCCESS;
 }
 
@@ -1893,18 +1894,24 @@ static void fetch_ahead(const inode_t *inode, u32 i, u32 end) {
 // Into r->buf: the client's buffer, or what pending_prepare() staged.
 static err_t read_step(struct pending *p) {
   struct fs_server_request *r = p->request;
+  inode_t inode;
+  block_step();
+  TRY(inode_try(p->inode_num, &inode));
+  if (inode_is_dir(&inode)) {
+    return ERROR_IS_A_DIRECTORY;
+  }
+  u64 size = inode_file_size(&inode);
+  u32 total_blocks = (u32)((size + block_byte_size - 1) / block_byte_size);
   for (;;) {
-    inode_t inode;
     u32 block;
     u8 *data;
     block_step();
-    TRY(inode_try(p->inode_num, &inode));
-    if (inode_is_dir(&inode)) {
-      return ERROR_IS_A_DIRECTORY;
-    }
-    u64 size = inode_file_size(&inode);
     u64 at = r->offset + p->done;
     if (p->done == r->count) {
+      if (r->count >= 32768 && at < size) {
+        u32 next_logical = (u32)(at / block_byte_size);
+        fetch_ahead(&inode, next_logical, total_blocks);
+      }
       return ERROR_SUCCESS;
     }
     if (at >= size) {
@@ -1928,12 +1935,7 @@ static err_t read_step(struct pending *p) {
     }
     err_t e = block_fetch(&data_pool, block, &data);
     if (ERROR_COMPLETES_LATER == e) {
-      u64 end = r->offset + r->count;
-      if (end > size) {
-        end = size;
-      }
-      fetch_ahead(&inode, logical,
-                  (u32)((end + block_byte_size - 1) / block_byte_size));
+      fetch_ahead(&inode, logical, total_blocks);
       return e;
     }
     TRY(e);
