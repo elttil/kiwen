@@ -76,6 +76,8 @@ struct fs_server_entry {
   // POLL only.
   int poll_connection;
   u32 poll_events;
+
+  int slot;
 };
 
 // kpoll can echo an entry's address after it is removed, so an entry is
@@ -127,7 +129,9 @@ static struct fs_server_entry *entry_slot(void) {
   if (!e) {
     return NULL;
   }
-  g_entries[g_entries_high_water++] = e;
+  g_entries[g_entries_high_water] = e;
+  e->slot = g_entries_high_water;
+  g_entries_high_water++;
   return e;
 }
 
@@ -155,6 +159,7 @@ static struct fs_server_entry *add_entry(int od, int kind,
         g_entries_high_water, strerror(errno), errno, od, kind);
     return NULL;
   }
+  int slot = e->slot;
   *e = (struct fs_server_entry){
       .in_use = true,
       .od = od,
@@ -167,6 +172,7 @@ static struct fs_server_entry *add_entry(int od, int kind,
       .ctx_type = ctx_type,
       .cursor_reply = -1,
       .poll_connection = -1,
+      .slot = slot,
   };
   if (scope) {
     e->scope = strdup(scope);
@@ -1765,6 +1771,7 @@ void fs_server_dispatch(void) {
       // Added with KEVENT_ADD_ONESHOT_OD: kpoll has dropped the listener.
       e->in_use = false;
       e->on_ready = NULL;
+      g_entries_free_hint = e->slot;
       if (on_ready) {
         on_ready(od);
       }
