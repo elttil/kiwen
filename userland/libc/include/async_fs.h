@@ -173,6 +173,7 @@ err_t fs_rmdir_once(int fd, const char *path);
 // Both paths on the one connection `fd`.
 err_t fs_rename_once(int fd, const char *from, const char *to);
 err_t fs_truncate_once(int fd, u64 length);
+err_t fs_chmod_once(int fd, int mode);
 
 // ERROR_OD_HAS_NO_LSEEK if the connection has no position to move, and
 // ERROR_OPERATION_NOT_SUPPORTED from a server not on libfsserver.

@@ -939,6 +939,19 @@ err_t fs_truncate_once(int fd, u64 length) {
   return g_reply.status;
 }
 
+err_t fs_chmod_once(int fd, int mode) {
+  memset(&g_req, 0, sizeof(g_req));
+  g_req.op = FS_OP_CHMOD;
+  g_req.arg = (u64)mode;
+
+  u64 reply_len;
+  TRY(fs_call(fd, FS_REPLY_TIMEOUT_MS, &reply_len));
+  if (reply_len < FS_REPLY_HEADER_SIZE) {
+    return ERROR_GENERIC_TODO;
+  }
+  return g_reply.status;
+}
+
 err_t fs_sync_once(int fd) {
   memset(&g_req, 0, sizeof(g_req));
   g_req.op = FS_OP_SYNC;
