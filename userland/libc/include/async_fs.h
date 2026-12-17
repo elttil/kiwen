@@ -176,6 +176,8 @@ err_t fs_getdent_once(int fd, u64 cookie, struct dirent *out);
 
 // ERROR_OD_HAS_NO_STAT if the server owning `fd` does not implement stat.
 err_t fs_stat_once(int fd, struct stat *out);
+err_t fs_stat_async(int fd, int *out_reply_od);
+err_t fs_stat_result(int reply_od, struct stat *out);
 // ERROR_OPERATION_NOT_SUPPORTED: the server keeps no cache; treat as success.
 err_t fs_sync_once(int fd);
 err_t fs_mkdir_once(int fd, const char *path, int mode);

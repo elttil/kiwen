@@ -985,6 +985,22 @@ err_t fs_sync_once(int fd) {
   return g_reply.status;
 }
 
+err_t fs_stat_async(int fd, int *out_reply_od) {
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
+  g_req.op = FS_OP_STAT;
+  return send_request_status_ex(fd, &g_req, out_reply_od, -1);
+}
+
+err_t fs_stat_result(int reply_od, struct stat *out) {
+  TRY(recv_reply(reply_od, &g_reply, NULL));
+  size_t n = g_reply.length;
+  if (n > sizeof(*out)) {
+    n = sizeof(*out);
+  }
+  memcpy(out, g_reply.data, n);
+  return ERROR_SUCCESS;
+}
+
 err_t fs_stat_once(int fd, struct stat *out) {
   memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_STAT;
