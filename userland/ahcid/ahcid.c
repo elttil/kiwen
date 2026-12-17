@@ -55,12 +55,21 @@ struct HBA_PRDT_ENTRY {
   u32 i : 1;
 };
 
+// A read of READ_SLOT_SECTORS straight into memory whose every page lies
+// somewhere else needs an entry per page.
+#define AHCID_PRDT_MAX (READ_SLOT_SECTORS * SECTOR_SIZE / 4096)
+
 struct HBA_CMD_TBL {
   u8 cfis[64];
   u8 acmd[16];
   u8 rsv[48];
-  struct HBA_PRDT_ENTRY prdt_entry[1];
+  struct HBA_PRDT_ENTRY prdt_entry[AHCID_PRDT_MAX];
 };
+// What one command's table takes of cmdtbl_buf: a multiple of 128 (AHCI
+// 4.2.2).
+#define AHCID_CMD_TABLE_BYTES 2048
+_Static_assert(sizeof(struct HBA_CMD_TBL) <= AHCID_CMD_TABLE_BYTES,
+               "a command table fits its place");
 
 struct FIS_REG_H2D {
   u8 fis_type;
@@ -177,7 +186,8 @@ struct HBA_CMD_HEADER {
 #define HBA_PORT_IPM_ACTIVE 1
 #define HBA_PORT_DET_PRESENT 3
 
-#define AHCI_GHC_IE (1 << 1) // AHCI 3.1.2
+#define AHCI_GHC_IE (1 << 1)     // AHCI 3.1.2
+#define AHCI_CAP_S64A (1u << 31) // AHCI 3.1.1: 64-bit addresses
 // PxIE, AHCI 3.3.2. PxIE.TFEE has HBA_PxIS_TFES's bit position.
 #define AHCI_PxIE_DHRE (1 << 0)
 #define AHCI_PxIE_SDBE (1 << 3)
@@ -197,6 +207,8 @@ static struct pci_dma sync_buf;
 // Indexed by NCQ tag.
 struct ncq_slot {
   bool in_use;
+  // The disk wrote the client's buffer itself: nothing to copy.
+  bool direct;
   struct fs_server_request *request;
   size_t sector_offset;
   size_t byte_count;
@@ -273,7 +285,7 @@ static void ahci_set_base(volatile struct HBA_PORT *port) {
   struct HBA_CMD_HEADER *cmdheader = (struct HBA_CMD_HEADER *)clb_buf.virt;
   for (u8 i = 0; i < 32; i++) {
     cmdheader[i].prdtl = 1;
-    cmdheader[i].ctba = command_table_array + i * 256;
+    cmdheader[i].ctba = command_table_array + i * AHCID_CMD_TABLE_BYTES;
     cmdheader[i].ctbau = 0;
   }
 
@@ -293,7 +305,7 @@ static struct HBA_CMD_TBL *ahci_fill_slot_prdt(u8 slot, u32 count,
   struct HBA_CMD_TBL *cmdtbl =
       (struct HBA_CMD_TBL *)((u8 *)cmdtbl_buf.virt + ctba_offset);
 
-  memset((void *)cmdtbl, 0, sizeof(struct HBA_CMD_TBL));
+  memset((void *)cmdtbl, 0, offsetof(struct HBA_CMD_TBL, prdt_entry[1]));
   cmdtbl->prdt_entry[0].dba = (u32)phys_buffer;
   cmdtbl->prdt_entry[0].dbc = count * SECTOR_SIZE - 1;
   cmdtbl->prdt_entry[0].i = 1;
@@ -371,9 +383,112 @@ static bool ahci_raw_write(u32 startl, u32 starth, u32 count, u64 phys_buffer) {
   return ahci_perform_command(startl, starth, count, phys_buffer, 1);
 }
 
+// A client's buffer the disk reaches itself: addresses[i] is where it
+// reaches page i.
+struct direct_buffer {
+  int map;
+  u64 pages;
+  u64 addresses[];
+};
+
+// PCI_DMA_LIMIT_64BIT if the controller takes 64-bit addresses (CAP.S64A).
+static u64 direct_limit = PCI_DMA_LIMIT_32BIT;
+
+static void *ahcid_buffer_attached(int shm, size_t length) {
+  u64 pages = ((u64)length + 4095) / 4096;
+  struct direct_buffer *b =
+      malloc(sizeof(*b) + pages * sizeof(b->addresses[0]));
+  if (!b) {
+    return NULL;
+  }
+  // A buffer the disk cannot reach is read into through the slot.
+  if (ERROR_SUCCESS != sa_pci_dma_map(device.od, shm, 0, length, direct_limit,
+                                      &b->map, b->addresses, pages)) {
+    free(b);
+    return NULL;
+  }
+  b->pages = pages;
+  return b;
+}
+
+static void ahcid_buffer_detached(void *ctx) {
+  struct direct_buffer *b = ctx;
+  UNUSED(sa_close(b->map));
+  free(b);
+}
+
+// Adds [offset, offset + length) of the client's buffer to `prdt`, an entry
+// per run of pages the disk reaches one after another. False if an entry
+// cannot say it: an odd address or byte count (AHCI 4.2.3.3), or no entry
+// left.
+static bool prdt_add(const struct direct_buffer *b, u64 offset, u64 length,
+                     struct HBA_PRDT_ENTRY *prdt, u32 *n) {
+  if (0 != offset % 2 || 0 != length % 2) {
+    return false;
+  }
+  for (; length > 0;) {
+    u64 page = offset / 4096;
+    u64 address = b->addresses[page] + offset % 4096;
+    u64 run = 4096 - offset % 4096;
+    for (; run < length && page + 1 < b->pages &&
+           b->addresses[page + 1] == b->addresses[page] + 4096;) {
+      page++;
+      run += 4096;
+    }
+    if (run > length) {
+      run = length;
+    }
+    if (AHCID_PRDT_MAX == *n) {
+      return false;
+    }
+    prdt[*n] = (struct HBA_PRDT_ENTRY){
+        .dba = (u32)address,
+        .dbau = (u32)(address >> 32),
+        .dbc = (u32)(run - 1),
+    };
+    (*n)++;
+    offset += run;
+    length -= run;
+  }
+  return true;
+}
+
+// The PRDT of a read of `count` bytes the disk makes straight into the
+// request's buffer. 0 entries: it cannot, and the read goes through the
+// slot.
+static u32 prdt_direct(const struct fs_server_request *r, size_t count,
+                       struct HBA_PRDT_ENTRY *prdt) {
+  const struct direct_buffer *b = r->buffer_ctx;
+  u32 n = 0;
+  if (!b) {
+    return 0;
+  }
+  if (!r->ranges) {
+    if (!prdt_add(b, r->buffer_offset, count, prdt, &n)) {
+      return 0;
+    }
+    return n;
+  }
+  for (size_t i = 0; i < r->range_count && count > 0; i++) {
+    u64 length = r->ranges[i].length;
+    if (length > count) {
+      length = count;
+    }
+    if (!prdt_add(b, r->ranges[i].buffer_offset, length, prdt, &n)) {
+      return 0;
+    }
+    count -= length;
+  }
+  return n;
+}
+
 // No BSY/DRQ wait, unlike the sync path: the HBA defers a queued command
-// while the device is busy rather than rejecting it.
-static bool ahci_issue_ncq_read(u8 tag, u32 lba, u32 sector_count) {
+// while the device is busy rather than rejecting it. *out_direct: the disk
+// writes the request's own buffer, not ncq_buf[tag].
+static bool ahci_issue_ncq_read(u8 tag, const struct pending_read *read,
+                                bool *out_direct) {
+  u32 lba = read->lba;
+  u32 sector_count = read->sector_count;
   if (sector_count > READ_SLOT_SECTORS) {
     return false;
   }
@@ -381,6 +496,21 @@ static bool ahci_issue_ncq_read(u8 tag, u32 lba, u32 sector_count) {
   struct HBA_CMD_TBL *cmdtbl =
       ahci_fill_slot_prdt(tag, sector_count, ncq_buf[tag].device_addr, 0,
                           sizeof(struct FIS_NCQ_H2D) / sizeof(u32));
+  // Whole sectors only: the disk transfers nothing less.
+  *out_direct = false;
+  if (0 == read->sector_offset &&
+      (size_t)sector_count * SECTOR_SIZE == read->byte_count) {
+    struct HBA_PRDT_ENTRY prdt[AHCID_PRDT_MAX];
+    u32 n = prdt_direct(read->request, read->byte_count, prdt);
+    if (n > 0) {
+      struct HBA_CMD_HEADER *cmdheader =
+          (struct HBA_CMD_HEADER *)clb_buf.virt + tag;
+      prdt[n - 1].i = 1;
+      memcpy(cmdtbl->prdt_entry, prdt, n * sizeof(prdt[0]));
+      cmdheader->prdtl = (u16)n;
+      *out_direct = true;
+    }
+  }
 
   struct FIS_NCQ_H2D *cmdfis = (struct FIS_NCQ_H2D *)(&cmdtbl->cfis);
   cmdfis->fis_type = FIS_TYPE_REG_H2D;
@@ -450,7 +580,8 @@ static void ahcid_pump_read_queue(void) {
     memmove(&read_queue[0], &read_queue[1],
             (--read_queue_count) * sizeof(read_queue[0]));
 
-    if (!ahci_issue_ncq_read(tag, next.lba, next.sector_count)) {
+    bool direct;
+    if (!ahci_issue_ncq_read(tag, &next, &direct)) {
       LOG("ahci_issue_ncq_read failed for reply_od=%d\n",
           next.request->reply_od);
       fs_server_complete(next.request, ERROR_GENERIC_TODO);
@@ -458,6 +589,7 @@ static void ahcid_pump_read_queue(void) {
     }
     ncq_slots[tag] = (struct ncq_slot){
         .in_use = true,
+        .direct = direct,
         .request = next.request,
         .sector_offset = next.sector_offset,
         .byte_count = next.byte_count,
@@ -468,9 +600,8 @@ static void ahcid_pump_read_queue(void) {
   }
 }
 
-// The first `count` bytes at `src`, into the request's ranges in order.
-// TODO: once the kernel can tell this device where a client's buffer is,
-// each range becomes one PRDT entry of the command and this copy goes.
+// The first `count` bytes at `src`, into the request's ranges in order:
+// for a buffer the disk cannot be pointed at.
 static void copy_to_ranges(const struct fs_server_request *r, const u8 *src,
                            size_t count) {
   for (size_t i = 0; i < r->range_count && count > 0; i++) {
@@ -500,15 +631,18 @@ static u32 ahcid_complete_done_tags(const char *via) {
     LOG("DIAG ahcid completion tag=%u reply_od=%d via=%s\n", tag,
         done.request->reply_od, via);
 #endif
-    // An attached buffer gets the bytes, in one piece or over its ranges; a
-    // plain read is answered from the slot, which stays untouched until the
-    // completion returns.
-    if (done.request->ranges) {
-      copy_to_ranges(done.request, src, done.byte_count);
-    } else if (done.request->buf) {
-      memcpy(done.request->buf, src, done.byte_count);
-    } else {
-      done.request->buf = src;
+    // Unless the disk has already put the bytes where they go, an attached
+    // buffer gets them, in one piece or over its ranges; a plain read is
+    // answered from the slot, which stays untouched until the completion
+    // returns.
+    if (!done.direct) {
+      if (done.request->ranges) {
+        copy_to_ranges(done.request, src, done.byte_count);
+      } else if (done.request->buf) {
+        memcpy(done.request->buf, src, done.byte_count);
+      } else {
+        done.request->buf = src;
+      }
     }
     done.request->length = done.byte_count;
     fs_server_complete(done.request, ERROR_SUCCESS);
@@ -694,6 +828,9 @@ static bool ahci_find_and_setup_port(void) {
 
     LOG("SATA drive found at port %d\n", i);
     active_port = &hba->ports[i];
+    if (hba->cap & AHCI_CAP_S64A) {
+      direct_limit = PCI_DMA_LIMIT_64BIT;
+    }
     // A second gate independent of GHC.IE; ahcid_arm_irq() opens both.
     active_port->ie = 0;
 
@@ -704,8 +841,8 @@ static bool ahci_find_and_setup_port(void) {
         ERROR_SUCCESS ==
             (e = pci_dma_alloc(&device, 256, PCI_DMA_LIMIT_32BIT, &fb_buf)) &&
         ERROR_SUCCESS ==
-            (e = pci_dma_alloc(&device, 256 * 32, PCI_DMA_LIMIT_32BIT,
-                               &cmdtbl_buf)) &&
+            (e = pci_dma_alloc(&device, AHCID_CMD_TABLE_BYTES * 32,
+                               PCI_DMA_LIMIT_32BIT, &cmdtbl_buf)) &&
         ERROR_SUCCESS == (e = pci_dma_alloc(&device, SECTOR_SIZE * SYNC_SECTORS,
                                             PCI_DMA_LIMIT_32BIT, &sync_buf));
     for (int tag = 0; ok && tag < AHCID_NCQ_SLOTS; tag++) {
@@ -730,6 +867,8 @@ static const struct fs_server_ops ahcid_ops = {
     .read = ahcid_read,
     // One command for the whole range, as a read into one piece is.
     .read_bufv = ahcid_read,
+    .buffer_attached = ahcid_buffer_attached,
+    .buffer_detached = ahcid_buffer_detached,
     .write = ahcid_write,
     .close = NULL,
 };
