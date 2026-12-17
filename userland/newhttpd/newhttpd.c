@@ -190,6 +190,11 @@ static void on_open_error_page(err_t status, struct zap_request *request) {
   }
   r->file_fd = (ERROR_SUCCESS == status) ? request->req.open.fd : -1;
   if (-1 != r->file_fd) {
+    if (0 != request->req.open.statbuf.st_mode) {
+      r->statbuf = request->req.open.statbuf;
+      begin_response(r);
+      return;
+    }
     request_ref(r);
     if (ERROR_SUCCESS ==
         zap_fstat(r->zap, r->file_fd, on_fstat_error_page, r)) {
@@ -257,6 +262,13 @@ static void on_open_index(err_t status, struct zap_request *request) {
 
   close(r->file_fd);
   r->file_fd = request->req.open.fd;
+  if (0 != request->req.open.statbuf.st_mode) {
+    r->statbuf = request->req.open.statbuf;
+    r->is_directory = 0;
+    r->status_code = 200;
+    begin_response(r);
+    return;
+  }
   request_ref(r);
   if (ERROR_SUCCESS != zap_fstat(r->zap, r->file_fd, on_fstat_index, r)) {
     request_unref(r);
@@ -266,18 +278,8 @@ static void on_open_index(err_t status, struct zap_request *request) {
   }
 }
 
-static void on_fstat_main(err_t status, struct zap_request *request) {
-  struct http_request *r = request->ctx;
-  if (!request_op_begin(r)) {
-    return;
-  }
-  if (ERROR_SUCCESS != status) {
-    r->status_code = 500;
-    request_close_file(r);
-    open_error_page(r);
-    return;
-  }
-  r->statbuf = request->req.fstat.statbuf;
+static void handle_main_stat(struct http_request *r, struct stat statbuf) {
+  r->statbuf = statbuf;
   r->is_directory = S_ISDIR(r->statbuf.st_mode);
 
   if (r->is_directory) {
@@ -301,6 +303,20 @@ static void on_fstat_main(err_t status, struct zap_request *request) {
   begin_response(r);
 }
 
+static void on_fstat_main(err_t status, struct zap_request *request) {
+  struct http_request *r = request->ctx;
+  if (!request_op_begin(r)) {
+    return;
+  }
+  if (ERROR_SUCCESS != status) {
+    r->status_code = 500;
+    request_close_file(r);
+    open_error_page(r);
+    return;
+  }
+  handle_main_stat(r, request->req.fstat.statbuf);
+}
+
 static void on_open_main(err_t status, struct zap_request *request) {
   struct http_request *r = request->ctx;
   if (!request_op_begin(r)) {
@@ -315,6 +331,10 @@ static void on_open_main(err_t status, struct zap_request *request) {
   }
 
   r->file_fd = request->req.open.fd;
+  if (0 != request->req.open.statbuf.st_mode) {
+    handle_main_stat(r, request->req.open.statbuf);
+    return;
+  }
   request_ref(r);
   if (ERROR_SUCCESS != zap_fstat(r->zap, r->file_fd, on_fstat_main, r)) {
     request_unref(r);
