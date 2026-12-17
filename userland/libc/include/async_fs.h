@@ -31,11 +31,18 @@ err_t open_result_status(int reply_od, int connection, int *out_fd);
 // open_async() on a connection the caller already holds.
 int open_async_on(int fd, const char *path, int flags, int *out_reply_od,
                   int *out_connection);
+// open_async_on() that also grants `buffer_handle` (held on `fd`, 0 for none)
+// to the newly opened connection.
+int open_async_on_buf(int fd, const char *path, int flags, u64 buffer_handle,
+                      int *out_reply_od, int *out_connection);
 // open_async()/open_async_on() returning the err_t instead of -1/errno.
 err_t open_async_status(const char *path, int flags, int *out_reply_od,
                         int *out_connection);
 err_t open_async_on_status(int fd, const char *path, int flags,
                            int *out_reply_od, int *out_connection);
+err_t open_async_on_buf_status(int fd, const char *path, int flags,
+                               u64 buffer_handle, int *out_reply_od,
+                               int *out_connection);
 // Offers someone else's connection instead of creating one; the caller
 // keeps `connection_reader` and collects with a `connection` of -1. A
 // successful open_result_status() of -1 means the server took the offer.

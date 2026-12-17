@@ -229,13 +229,14 @@ static err_t recv_reply(int reply_od, struct fs_reply *reply,
   return reply->status;
 }
 
-static err_t send_open(int fd, const char *path, int flags, int offered_reader,
-                       int *out_reply_od) {
+static err_t send_open(int fd, const char *path, int flags, u64 buffer_handle,
+                       int offered_reader, int *out_reply_od) {
   if (strlen(path) >= FS_PATH_MAX) {
     return ERROR_INVALID_ARGUMENT;
   }
   memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_OPEN;
+  g_req.handle = buffer_handle;
   g_req.arg = (u64)flags;
   strlcpy(g_req.path, path, sizeof(g_req.path));
   return send_request_status_ex(fd, &g_req, out_reply_od, offered_reader);
@@ -243,11 +244,12 @@ static err_t send_open(int fd, const char *path, int flags, int offered_reader,
 
 // The connection is created here, on our own allocator, and offered to the
 // server; a server that answers with an od of its own makes it unused.
-err_t open_async_on_status(int fd, const char *path, int flags,
-                           int *out_reply_od, int *out_connection) {
+err_t open_async_on_buf_status(int fd, const char *path, int flags,
+                               u64 buffer_handle, int *out_reply_od,
+                               int *out_connection) {
   int reader, writer;
   TRY(request_channel(fd, &reader, &writer));
-  err_t e = send_open(fd, path, flags, reader, out_reply_od);
+  err_t e = send_open(fd, path, flags, buffer_handle, reader, out_reply_od);
   close(reader);
   if (ERROR_SUCCESS != e) {
     close(writer);
@@ -257,19 +259,31 @@ err_t open_async_on_status(int fd, const char *path, int flags,
   return ERROR_SUCCESS;
 }
 
-err_t open_async_on_offering(int fd, const char *path, int flags,
-                             int connection_reader, int *out_reply_od) {
-  return send_open(fd, path, flags, connection_reader, out_reply_od);
+err_t open_async_on_status(int fd, const char *path, int flags,
+                           int *out_reply_od, int *out_connection) {
+  return open_async_on_buf_status(fd, path, flags, 0, out_reply_od,
+                                  out_connection);
 }
 
-int open_async_on(int fd, const char *path, int flags, int *out_reply_od,
-                  int *out_connection) {
-  err_t e = open_async_on_status(fd, path, flags, out_reply_od, out_connection);
+err_t open_async_on_offering(int fd, const char *path, int flags,
+                             int connection_reader, int *out_reply_od) {
+  return send_open(fd, path, flags, 0, connection_reader, out_reply_od);
+}
+
+int open_async_on_buf(int fd, const char *path, int flags, u64 buffer_handle,
+                      int *out_reply_od, int *out_connection) {
+  err_t e = open_async_on_buf_status(fd, path, flags, buffer_handle,
+                                     out_reply_od, out_connection);
   if (ERROR_SUCCESS != e) {
     errno = error_to_errno(e);
     return -1;
   }
   return 0;
+}
+
+int open_async_on(int fd, const char *path, int flags, int *out_reply_od,
+                  int *out_connection) {
+  return open_async_on_buf(fd, path, flags, 0, out_reply_od, out_connection);
 }
 
 err_t open_async_status(const char *path, int flags, int *out_reply_od,
