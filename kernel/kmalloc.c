@@ -40,19 +40,21 @@ void dump_backtrace(u32 max_frames);
 static void *int_kmalloc(struct object *alloc, size_t s) {
   sa_assert_check(alloc);
 
-  u64 ordinal = atomic_fetch_add_u64(&kmalloc_ordinal, 1) + 1;
-  if (1 == ordinal && 0 != kmalloc_fault_at) {
-    kprintf("[kmalloc fault] armed at %lu for %lu allocation(s)\n",
-            (unsigned long)kmalloc_fault_at,
-            (unsigned long)kmalloc_fault_count);
-  }
-  if (0 != kmalloc_fault_at && ordinal >= kmalloc_fault_at &&
-      ordinal < kmalloc_fault_at + kmalloc_fault_count) {
-    // A backtrace: the caller is several wrapper frames up.
-    kprintf("[kmalloc fault] refused allocation %lu of %lu bytes\n",
-            (unsigned long)ordinal, (unsigned long)s);
-    dump_backtrace(12);
-    return NULL;
+  if (0 != kmalloc_fault_at) {
+    u64 ordinal = atomic_fetch_add_u64(&kmalloc_ordinal, 1) + 1;
+    if (1 == ordinal) {
+      kprintf("[kmalloc fault] armed at %lu for %lu allocation(s)\n",
+              (unsigned long)kmalloc_fault_at,
+              (unsigned long)kmalloc_fault_count);
+    }
+    if (ordinal >= kmalloc_fault_at &&
+        ordinal < kmalloc_fault_at + kmalloc_fault_count) {
+      // A backtrace: the caller is several wrapper frames up.
+      kprintf("[kmalloc fault] refused allocation %lu of %lu bytes\n",
+              (unsigned long)ordinal, (unsigned long)s);
+      dump_backtrace(12);
+      return NULL;
+    }
   }
 
   // A refusal is the answer, never a cue to try the other tier: kheap
