@@ -2112,11 +2112,15 @@ static bool break_shared_frame(const struct mmu_user_held *user, void *address,
   paddr_t frame = entry & ~(u64)0xFFF;
   if (!frame_is_shared(frame)) {
     if (frame_owner_move(frame, alloc)) {
-      // No invlpg: a stale read-only entry only faults again, which the
-      // re-walk resolves (AMD64 APM vol. 2, 5.5 "Use of Cached Entries When
-      // Reporting a Page Fault Exception").
       assert_not_writable_fake(entry | MMU_FLAG_RW);
       *pte = entry | MMU_FLAG_RW;
+      // This core may still cache the entry as read-only, and a ring-0 write
+      // fault is a panic.
+      void *page = (void *)((vaddr_t)address & ~(vaddr_t)0xFFF);
+      __asm__ volatile("invlpg (%0)" : : "r"(page) : "memory");
+      if (get_current_task()->process->ever_multithreaded) {
+        tlb_shootdown(mmu_get_active_directory());
+      }
       return true;
     }
   }
@@ -2230,14 +2234,7 @@ bool mmu_user_page_usable(const struct mmu_user_held *held, const void *address,
   }
   bool is_backed = !is_fake_allocation_frame(pte & ~(u64)0xFFF);
   bool is_writable = (pte & MMU_FLAG_RW);
-  if (!is_backed || !is_writable) {
-    return false;
-  }
-  // This core may still cache the entry as read-only, and a ring-0 write
-  // fault is a panic.
-  vaddr_t page = (vaddr_t)address & ~(vaddr_t)0xFFF;
-  __asm__ volatile("invlpg (%0)" : : "r"(page) : "memory");
-  return true;
+  return is_backed && is_writable;
 }
 
 void mmu_set_user_writable(void *start, u64 length, bool writable) {
