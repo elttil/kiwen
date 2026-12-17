@@ -62,6 +62,7 @@ struct virtio_blk_req {
 static struct pci_device device;
 static struct virtio_ctx v_ctx;
 static struct virtq_ctx queue;
+static bool queue_pushed;
 
 // Every request's header and status byte, indexed by the id of the request's
 // first descriptor.
@@ -252,11 +253,19 @@ static void requests_complete(void) {
   }
 }
 
+static void queue_wait(void) {
+  if (queue_pushed) {
+    queue_pushed = false;
+    virtq_kick(&queue);
+  }
+  requests_complete();
+}
+
 static u16 descriptor_take(void) {
   u16 id;
   // None is free until the device finishes a request.
   for (; !virtq_pop_free(&queue, &id);) {
-    requests_complete();
+    queue_wait();
   }
   return id;
 }
@@ -270,7 +279,7 @@ static int slot_take(void) {
       }
     }
     // None is free until the device finishes a request that holds one.
-    requests_complete();
+    queue_wait();
   }
 }
 
@@ -283,7 +292,7 @@ static u16 request_issue(struct fs_server_request *r, u32 type, u64 sector,
                          size_t sector_offset, size_t byte_count) {
   // The whole chain: the header, the runs, the status byte.
   for (; queue.num_free < n + 2;) {
-    requests_complete();
+    queue_wait();
   }
 
   u16 head = descriptor_take();
@@ -330,7 +339,7 @@ static u16 request_issue(struct fs_server_request *r, u32 type, u64 sector,
       .byte_count = byte_count,
   };
   virtq_push(&queue, head);
-  virtq_kick(&queue);
+  queue_pushed = true;
   return head;
 }
 
@@ -420,7 +429,7 @@ static err_t virtio_blockd_write(struct fs_server_request *r) {
                          &segment, n, 0, count);
   // Until requests_complete() has answered it.
   for (; requests[id].request;) {
-    requests_complete();
+    queue_wait();
   }
   return ERROR_COMPLETES_LATER;
 }
@@ -529,5 +538,16 @@ int main(int argc, char **argv) {
   fs_server_set_offsets(FS_SERVER_OFFSETS_SEEKABLE);
   fs_server_set_transfer_max(REQUEST_BYTES);
   fs_server_set_own_output(FS_OP_READ);
-  fs_server_run(server_channels, 1, &virtio_blockd_ops, NULL);
+  if (!fs_server_init(server_channels, 1, &virtio_blockd_ops)) {
+    LOG("fs_server_init failed\n");
+    return 1;
+  }
+  for (;;) {
+    fs_server_wait(-1);
+    fs_server_dispatch();
+    if (queue_pushed) {
+      queue_pushed = false;
+      virtq_kick(&queue);
+    }
+  }
 }
