@@ -29,6 +29,8 @@ struct listener {
   // Under `lock`. Set while on kpoll->list, the only time it can be in
   // kpoll->updates; both change together under kpoll->lock.
   struct kpoll *poll;
+  u32 list_index;
+  u32 update_index;
   // Under `lock`. Set while on obj->listeners; both change together under
   // obj->listeners_lock.
   struct object *obj;

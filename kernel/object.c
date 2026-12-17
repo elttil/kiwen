@@ -166,7 +166,8 @@ static void object_notify_one(struct object *obj, struct listener *listener,
   lock_acquire(&poll->updates_lock);
 
   // Cannot fail: kpoll() reserved this list at registration.
-  bool queued = list_listener_add(&poll->updates, NULL, listener, NULL);
+  bool queued = list_listener_add(&poll->updates, NULL, listener,
+                                  &listener->update_index);
   sa_assert_check(queued);
   sa_assert_check(0 != list_listener_num_entries(&poll->updates));
 

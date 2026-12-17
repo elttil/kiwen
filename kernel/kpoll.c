@@ -30,17 +30,10 @@ void kpoll_unlink_listener(struct kpoll *kpoll, u32 index,
   list_listener_remove(&kpoll->list, index);
   lock_acquire(&listener->lock);
   listener->poll = NULL;
-  lock_acquire(&kpoll->updates_lock);
-  for (u32 m = 0;; m++) {
-    struct listener *queued;
-    if (!list_listener_get(&kpoll->updates, m, &queued)) {
-      break;
-    }
-    if (queued == listener) {
-      list_listener_remove(&kpoll->updates, m);
-    }
+  if (listener->has_sent_update) {
+    listener->has_sent_update = false;
+    kpoll_updates_remove_if(kpoll, listener->update_index, listener);
   }
-  lock_release(&kpoll->updates_lock);
   bool on_obj = NULL != listener->obj;
   lock_release(&listener->lock);
   if (on_obj) {
@@ -51,14 +44,7 @@ void kpoll_unlink_listener(struct kpoll *kpoll, u32 index,
 
 // Under kpoll->lock, for a listener on kpoll->list.
 static void kpoll_unlink_found(struct kpoll *kpoll, struct listener *listener) {
-  for (u32 j = 0;; j++) {
-    struct listener *candidate;
-    sa_assert_check(list_listener_get(&kpoll->list, j, &candidate));
-    if (candidate == listener) {
-      kpoll_unlink_listener(kpoll, j, listener);
-      return;
-    }
-  }
+  kpoll_unlink_listener(kpoll, listener->list_index, listener);
 }
 
 void listener_unlink_obj(struct listener *listener) {
@@ -74,7 +60,8 @@ void listener_unlink_obj(struct listener *listener) {
   // listener on kpoll->list has a slot reserved in `updates`.
   if (!listener->has_sent_update) {
     lock_acquire(&poll->updates_lock);
-    bool queued = list_listener_add(&poll->updates, NULL, listener, NULL);
+    bool queued = list_listener_add(&poll->updates, NULL, listener,
+                                    &listener->update_index);
     sa_assert_check(queued);
     lock_release(&poll->updates_lock);
     listener->has_sent_update = true;
@@ -405,6 +392,7 @@ WARN_UNUSED err_t task_kpoll(int od, struct ubuf events, size_t nevents,
         lock_acquire(&kpoll->lock);
         continue;
       }
+      listener->list_index = index;
       // object_notify_listeners() appends to `updates` with nobody to report
       // a failure to, so it is reserved here: at most one entry per listener.
       if (!list_listener_reserve(&kpoll->updates, kpoll->payer,
