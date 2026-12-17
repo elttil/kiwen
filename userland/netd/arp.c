@@ -202,6 +202,10 @@ bool arp_resolve(u32 ip, u8 out_mac[6]) {
   return found;
 }
 
+bool arp_lookup(u32 ip, u8 out_mac[6]) {
+  return arp_table_lookup(ip, out_mac);
+}
+
 bool arp_send(u32 next_hop, u16 ethertype, const void *payload, u16 length) {
   u8 mac[6];
   if (arp_table_lookup(next_hop, mac) ||

@@ -51,19 +51,15 @@ static bool ip_inside_subnet(u32 ip) {
   return (ip & netd_netmask) == (netd_ip & netd_netmask);
 }
 
-bool ipv4_send(u32 dst_ip, u8 protocol, const void *payload, u16 length) {
-  u32 next_hop = ip_inside_subnet(dst_ip) ? dst_ip : netd_gateway;
+u32 ipv4_next_hop(u32 dst_ip) {
+  return ip_inside_subnet(dst_ip) ? dst_ip : netd_gateway;
+}
 
-  static u8 packet[NIC_MTU_MAX];
-  if (length > nic_mtu - sizeof(struct ipv4_header)) {
-    LOG("ipv4_send: payload too large (%u bytes)\n", length);
-    return false;
-  }
-
-  struct ipv4_header *hdr = (struct ipv4_header *)packet;
+void ipv4_write_header(u8 *dst, u32 dst_ip, u8 protocol, u16 payload_length) {
+  struct ipv4_header *hdr = (struct ipv4_header *)dst;
   hdr->version_ihl = (4 << 4) | 5;
   hdr->dscp_ecn = 0;
-  hdr->total_length = htons((u16)(sizeof(*hdr) + length));
+  hdr->total_length = htons((u16)(sizeof(*hdr) + payload_length));
   hdr->identification = 0;
   hdr->flags_fragment = 0;
   hdr->ttl = 64;
@@ -72,10 +68,22 @@ bool ipv4_send(u32 dst_ip, u8 protocol, const void *payload, u16 length) {
   hdr->src_ip = netd_ip;
   hdr->dst_ip = dst_ip;
   hdr->checksum = ipv4_checksum(hdr, sizeof(*hdr));
-  memcpy(packet + sizeof(*hdr), payload, length);
+}
+
+bool ipv4_send(u32 dst_ip, u8 protocol, const void *payload, u16 length) {
+  u32 next_hop = ipv4_next_hop(dst_ip);
+
+  static u8 packet[NIC_MTU_MAX];
+  if (length > nic_mtu - sizeof(struct ipv4_header)) {
+    LOG("ipv4_send: payload too large (%u bytes)\n", length);
+    return false;
+  }
+
+  ipv4_write_header(packet, dst_ip, protocol, length);
+  memcpy(packet + sizeof(struct ipv4_header), payload, length);
 
   if (!arp_send(next_hop, ETHERTYPE_IPV4, packet,
-                (u16)(sizeof(*hdr) + length))) {
+                (u16)(sizeof(struct ipv4_header) + length))) {
     LOG("ipv4_send: no MAC for next hop\n");
     return false;
   }

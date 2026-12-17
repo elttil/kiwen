@@ -14,6 +14,7 @@ bool arp_resolve(u32 ip, u8 out_mac[6]);
 // is queued until the ARP reply arrives, and dropped if none comes in ~2s.
 // False only when it was neither sent nor queued.
 bool arp_send(u32 next_hop, u16 ethertype, const void *payload, u16 length);
+bool arp_lookup(u32 ip, u8 out_mac[6]);
 
 void arp_handle(const u8 *payload, size_t len);
 

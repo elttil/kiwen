@@ -50,14 +50,17 @@ u32 nic_mtu = 1500;
 u32 nic_offload;
 bool rx_csum_valid;
 size_t nic_slot_bytes = 2048;
+size_t nic_payload_base_offset;
 u32 netd_ip = IPV4(10, 0, 2, 15);
 u32 netd_gateway = IPV4(10, 0, 2, 2);
 u32 netd_netmask = IPV4(255, 255, 255, 0);
 
 struct fs_buffer nic_buffer;
 
-#define NIC_BUFFER_BYTES                                                       \
-  ((size_t)(NIC_RX_SLOTS + NIC_TX_SLOTS) * nic_slot_bytes)
+static size_t nic_buffer_bytes(void) {
+  return (size_t)(NIC_RX_SLOTS + NIC_TX_SLOTS) * nic_slot_bytes +
+         (size_t)NIC_PAYLOAD_UNITS * NIC_PAYLOAD_UNIT;
+}
 
 // A NIC that does not answer is taken to carry 1500. False for one that
 // carries less than every IPv4 host has to accept.
@@ -101,23 +104,25 @@ static void nic_offload_query(void) {
 }
 
 static void nic_buffer_get(void) {
+  size_t bytes = nic_buffer_bytes();
+  nic_payload_base_offset =
+      (size_t)(NIC_RX_SLOTS + NIC_TX_SLOTS) * nic_slot_bytes;
   err_t e;
   int allocator;
   if (ERROR_SUCCESS !=
       (e = sa_alloc_mint(sa_default_allocator(), ALLOC_TIER_BEST_EFFORT,
-                         NIC_BUFFER_BYTES / 4096 + 16, &allocator))) {
+                         bytes / 4096 + 16, &allocator))) {
     LOG("minting the NIC buffer's allocator failed: %s (%d)\n", error_name(e),
         e);
     return;
   }
-  e = fs_buffer_open(&nic_buffer, nic, allocator, NIC_BUFFER_BYTES);
+  e = fs_buffer_open(&nic_buffer, nic, allocator, bytes);
   close(allocator);
   if (ERROR_SUCCESS != e) {
     LOG("no buffer shared with the NIC: %s (%d)\n", error_name(e), e);
     return;
   }
-  LOG("sharing a %lu KiB buffer with the NIC\n",
-      (unsigned long)(NIC_BUFFER_BYTES / 1024));
+  LOG("sharing a %lu KiB buffer with the NIC\n", (unsigned long)(bytes / 1024));
 }
 
 // The outstanding NIC read. Without a buffer only its reply_od is used.

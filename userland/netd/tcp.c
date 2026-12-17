@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "../libfsserver/fsserver.h"
+#include "arp.h"
 #include "ethernet.h"
 #include "ipv4.h"
 #include "net.h"
@@ -61,10 +62,12 @@ struct tcp_header {
 
 #define WINDOW_SCALE (5)
 #define TCP_MAX_DEFAULT_WINDOW_RX_BUFFER_SIZE (65535)
-#define TCP_SEND_QUEUE_MAX (1024 * 1024) // payload bytes, unsent and in flight
+// Payload bytes, unsent and in flight.
+#define TCP_SEND_QUEUE_MAX (2 * 1024 * 1024)
 // A segment's payload: the MTU less the IPv4 and TCP headers.
 #define TCP_SEGMENT_LIMIT (NIC_MTU_MAX - 40)
 #define TCP_SEGMENT_MAX ((int)nic_mtu - 40)
+#define TCP_TSO_SEGMENT_MAX 64240
 // RFC 9293: what a peer is sent when its SYN names no MSS.
 #define TCP_MSS_DEFAULT 536
 // A smaller MSS is raised to this: tcp_queue_data() never ends on 0.
@@ -78,10 +81,15 @@ struct tcp_header {
 struct tcp_segment {
   struct tcp_segment *next;
   u32 seq; // set when first sent
-  u16 off;
-  u16 len;
-  u8 flags;  // the header flags it is sent with
-  u8 data[]; // TCP_SEGMENT_MAX bytes for a data segment, none for SYN/FIN
+  u32 off;
+  u32 len;
+  u32 cap;
+  u16 refs;          // 1 for the TCP send queue + 1 per in-flight NIC TX batch
+  u8 flags;          // the header flags it is sent with
+  size_t buf_offset; // offset in nic_buffer when buf_units > 0
+  u32 buf_units;     // 0 when payload lives in inline_data[]
+  u8 *data;
+  u8 inline_data[];
 };
 
 // Every live connection is on the connections list and in quad_index[].
@@ -261,16 +269,13 @@ static u16 alloc_ephemeral_tcp_port(void) {
 
 // --- checksum: RFC 793 pseudo-header + TCP header + payload ---
 
-static u16 tcp_checksum(u32 src_ip, u32 dst_ip, const u8 *segment,
-                        u16 segment_len) {
-  u64 sum = 0;
-  sum += src_ip;
-  sum += dst_ip;
-  sum += htons((u16)IPV4_PROTOCOL_TCP);
-  sum += htons(segment_len);
-
-  const u8 *p = segment;
-  size_t len = segment_len;
+static u64 csum_add_bytes(u64 sum, const u8 *p, size_t len, bool *odd) {
+  if (*odd && len > 0) {
+    sum += (u64)p[0] << 8;
+    p++;
+    len--;
+    *odd = false;
+  }
   for (; len >= 8; len -= 8, p += 8) {
     u32 w0, w1;
     memcpy(&w0, p, 4);
@@ -292,12 +297,56 @@ static u16 tcp_checksum(u32 src_ip, u32 dst_ip, const u8 *segment,
   }
   if (1 == len) {
     sum += p[0];
+    *odd = true;
   }
+  return sum;
+}
+
+static u16 csum_fold(u64 sum) {
   sum = (sum & 0xffffffffu) + (sum >> 32);
   sum = (sum & 0xffffffffu) + (sum >> 32);
   sum = (sum & 0xffffu) + (sum >> 16);
   sum = (sum & 0xffffu) + (sum >> 16);
-  return (u16)~sum;
+  return (u16)sum;
+}
+
+static u16 tcp_pseudo_checksum(u32 src_ip, u32 dst_ip, u16 tcp_len) {
+  u64 sum = 0;
+  sum += src_ip;
+  sum += dst_ip;
+  sum += htons((u16)IPV4_PROTOCOL_TCP);
+  sum += htons(tcp_len);
+  return csum_fold(sum);
+}
+
+static u16 tcp_checksum(u32 src_ip, u32 dst_ip, const u8 *segment,
+                        u16 segment_len) {
+  u64 sum = 0;
+  sum += src_ip;
+  sum += dst_ip;
+  sum += htons((u16)IPV4_PROTOCOL_TCP);
+  sum += htons(segment_len);
+  bool odd = false;
+  sum = csum_add_bytes(sum, segment, segment_len, &odd);
+  return (u16)~csum_fold(sum);
+}
+
+static u16 tcp_checksum_scatter(u32 src_ip, u32 dst_ip,
+                                const struct tcp_header *hdr,
+                                const struct fs_buf_range *segs,
+                                size_t num_segs, u16 tcp_len) {
+  u64 sum = 0;
+  sum += src_ip;
+  sum += dst_ip;
+  sum += htons((u16)IPV4_PROTOCOL_TCP);
+  sum += htons(tcp_len);
+  bool odd = false;
+  sum = csum_add_bytes(sum, (const u8 *)hdr, sizeof(*hdr), &odd);
+  for (size_t k = 0; k < num_segs; k++) {
+    sum = csum_add_bytes(sum, nic_buffer.base + segs[k].buffer_offset,
+                         segs[k].length, &odd);
+  }
+  return (u16)~csum_fold(sum);
 }
 
 // What `peer_mss` lets us send: never more than our own MTU carries.
@@ -492,17 +541,57 @@ static void tcp_arm_rto(struct tcp_connection *con) {
   con->rto_deadline_ms = tcp_now_ms + con->rto_ms;
 }
 
-static struct tcp_segment *tcp_segment_append(struct tcp_connection *con,
-                                              u8 flags, size_t capacity) {
-  struct tcp_segment *s = malloc(sizeof(*s) + capacity);
-  if (!s) {
-    return NULL;
+static void tcp_segment_release(void *ptr) {
+  struct tcp_segment *s = ptr;
+  if (0 == --s->refs) {
+    if (s->buf_units > 0) {
+      ethernet_payload_free(s->buf_offset, s->buf_units);
+    }
+    free(s);
+  }
+}
+
+static struct tcp_segment *tcp_segment_alloc(u8 flags, size_t capacity) {
+  size_t buf_offset = 0;
+  u32 buf_units = 0;
+  struct tcp_segment *s;
+  if (ethernet_payload_alloc(capacity, &buf_offset, &buf_units)) {
+    s = malloc(sizeof(*s));
+    if (!s) {
+      ethernet_payload_free(buf_offset, buf_units);
+      return NULL;
+    }
+    s->buf_offset = buf_offset;
+    s->buf_units = buf_units;
+    s->data = nic_buffer.base + buf_offset;
+    size_t pool_cap = (size_t)buf_units * NIC_PAYLOAD_UNIT;
+    s->cap =
+        (u32)(pool_cap > TCP_TSO_SEGMENT_MAX ? TCP_TSO_SEGMENT_MAX : pool_cap);
+  } else {
+    s = malloc(sizeof(*s) + capacity);
+    if (!s) {
+      return NULL;
+    }
+    s->buf_offset = 0;
+    s->buf_units = 0;
+    s->data = s->inline_data;
+    s->cap = (u32)capacity;
   }
   s->next = NULL;
   s->seq = 0;
   s->off = 0;
   s->len = 0;
+  s->refs = 1;
   s->flags = flags;
+  return s;
+}
+
+static struct tcp_segment *tcp_segment_append(struct tcp_connection *con,
+                                              u8 flags, size_t capacity) {
+  struct tcp_segment *s = tcp_segment_alloc(flags, capacity);
+  if (!s) {
+    return NULL;
+  }
   if (con->send_tail) {
     con->send_tail->next = s;
   } else {
@@ -527,18 +616,24 @@ static bool tcp_queue_control(struct tcp_connection *con, u8 flags) {
 static u32 tcp_queue_data(struct tcp_connection *con, const u8 *buf,
                           u32 count) {
   count = min(count, TCP_SEND_QUEUE_MAX - con->send_queued);
+  bool tso = 0 != (nic_offload & NIC_OFFLOAD_TX_TSO4);
   u32 done = 0;
   while (done < count) {
     struct tcp_segment *s = con->send_tail;
-    if (!con->send_head || (s->flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) ||
-        s->off + s->len >= con->mss) {
+    u32 max_fill = tso ? (s ? s->cap : 0) : (u32)con->mss;
+    if (!con->send_head || 1 != s->refs ||
+        (s->flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) ||
+        s->off + s->len >= max_fill) {
       // Not con->mss: it rises at the SYN|ACK with this segment still queued.
-      s = tcp_segment_append(con, TCP_FLAG_PSH | TCP_FLAG_ACK, TCP_SEGMENT_MAX);
+      size_t cap = tso ? min(count - done, (u32)TCP_TSO_SEGMENT_MAX)
+                       : (size_t)TCP_SEGMENT_MAX;
+      s = tcp_segment_append(con, TCP_FLAG_PSH | TCP_FLAG_ACK, cap);
       if (!s) {
         break;
       }
+      max_fill = tso ? s->cap : (u32)con->mss;
     }
-    u32 n = min(count - done, (u32)(con->mss - s->off - s->len));
+    u32 n = min(count - done, max_fill - s->off - s->len);
     memcpy(s->data + s->off + s->len, buf + done, n);
     s->len += n;
     done += n;
@@ -547,24 +642,33 @@ static u32 tcp_queue_data(struct tcp_connection *con, const u8 *buf,
   return done;
 }
 
+static bool tcp_segment_split(struct tcp_connection *con, struct tcp_segment *s,
+                              u32 limit) {
+  u32 tail_len = s->len - limit;
+  struct tcp_segment *rest = tcp_segment_alloc(s->flags, tail_len);
+  if (!rest) {
+    return false;
+  }
+  rest->next = s->next;
+  rest->len = tail_len;
+  memcpy(rest->data, s->data + s->off + limit, tail_len);
+  s->len = limit;
+  s->next = rest;
+  if (con->send_tail == s) {
+    con->send_tail = rest;
+  }
+  return true;
+}
+
 // Sends at most `limit` payload bytes of send_head, splitting off the rest.
 static bool tcp_send_head(struct tcp_connection *con, u32 limit) {
   struct tcp_segment *s = con->send_head;
+  if (s->len > (u32)con->mss && limit > (u32)con->mss) {
+    limit = (u32)con->mss;
+  }
   if (s->len > limit) {
-    struct tcp_segment *rest = malloc(sizeof(*rest) + TCP_SEGMENT_MAX);
-    if (!rest) {
+    if (!tcp_segment_split(con, s, limit)) {
       return false;
-    }
-    rest->next = s->next;
-    rest->seq = 0;
-    rest->off = 0;
-    rest->len = (u16)(s->len - limit);
-    rest->flags = s->flags;
-    memcpy(rest->data, s->data + s->off + limit, rest->len);
-    s->len = (u16)limit;
-    s->next = rest;
-    if (con->send_tail == s) {
-      con->send_tail = rest;
     }
   }
 
@@ -574,7 +678,7 @@ static bool tcp_send_head(struct tcp_connection *con, u32 limit) {
       !(s->next->flags & (TCP_FLAG_SYN | TCP_FLAG_FIN))) {
     flags &= (u8)~TCP_FLAG_PSH;
   }
-  tcp_emit(con, s->seq, flags, s->data + s->off, s->len);
+  tcp_emit(con, s->seq, flags, s->data + s->off, (u16)s->len);
   con->snd_nxt += tcp_segment_span(s);
   con->send_head = s->next;
   if (con->send_queue == s) {
@@ -593,8 +697,8 @@ static void tcp_ack(struct tcp_connection *con, u32 ack_num) {
     u32 acked = ack_num - s->seq;
     if (acked < tcp_segment_span(s)) {
       s->seq += acked;
-      s->off += (u16)acked;
-      s->len -= (u16)acked;
+      s->off += acked;
+      s->len -= acked;
       con->send_queued -= acked;
       break;
     }
@@ -603,7 +707,7 @@ static void tcp_ack(struct tcp_connection *con, u32 ack_num) {
       con->send_tail = NULL;
     }
     con->send_queued -= s->len;
-    free(s);
+    tcp_segment_release(s);
   }
   con->retries = 0;
   con->rto_ms = TCP_RTO_INITIAL_MS;
@@ -612,6 +716,127 @@ static void tcp_ack(struct tcp_connection *con, u32 ack_num) {
   } else {
     con->rto_armed = false;
   }
+}
+
+#define TCP_SCATTER_SEGS_MAX 32
+
+// Writes a header-only TX slot and chains payload ranges from nic_buffer behind
+// it without copying the payload.
+static bool tcp_send_scatter(struct tcp_connection *con, u32 wnd) {
+  bool can_tso = 0 != (nic_offload & NIC_OFFLOAD_TX_TSO4);
+  bool can_csum = 0 != (nic_offload & NIC_OFFLOAD_TX_CSUM);
+  u32 max_payload =
+      can_tso ? min(wnd, (u32)TCP_TSO_SEGMENT_MAX) : min(wnd, (u32)con->mss);
+  struct tcp_segment *first = con->send_head;
+  if (0 == first->len || 0 == first->buf_units ||
+      (first->flags & (TCP_FLAG_SYN | TCP_FLAG_FIN))) {
+    return false;
+  }
+  if (first->len > max_payload) {
+    if (con->send_queue != con->send_head && max_payload < con->mss) {
+      return false;
+    }
+    if (!tcp_segment_split(con, first, max_payload)) {
+      return false;
+    }
+  }
+  struct fs_buf_range segs[TCP_SCATTER_SEGS_MAX];
+  void *refs[TCP_SCATTER_SEGS_MAX];
+  size_t num_segs = 0;
+  struct tcp_segment *last = NULL;
+  u32 total = 0;
+  for (struct tcp_segment *s = first; s && num_segs < TCP_SCATTER_SEGS_MAX;
+       s = s->next) {
+    if (0 == s->len || 0 == s->buf_units ||
+        (s->flags & (TCP_FLAG_SYN | TCP_FLAG_FIN))) {
+      break;
+    }
+    if (total + s->len > max_payload) {
+      break;
+    }
+    segs[num_segs] = (struct fs_buf_range){
+        .buffer_offset = s->buf_offset + s->off,
+        .length = s->len,
+    };
+    refs[num_segs] = s;
+    num_segs++;
+    total += s->len;
+    last = s;
+  }
+  if (0 == num_segs) {
+    return false;
+  }
+  u8 dst_mac[6];
+  if (!arp_lookup(ipv4_next_hop(con->remote_ip), dst_mac)) {
+    return false;
+  }
+
+  bool is_tso = can_tso && total > con->mss;
+  u16 tcp_len = (u16)(sizeof(struct tcp_header) + total);
+  struct nic_pkt_hdr pkt = {
+      .frame_len = (u32)(14 + 20 + tcp_len),
+  };
+  if (can_csum) {
+    pkt.flags = NIC_PKT_F_NEEDS_CSUM;
+    pkt.csum_start = 14 + 20;
+    pkt.csum_offset = 16;
+  }
+  if (is_tso) {
+    pkt.gso_type = NIC_PKT_GSO_TCPV4;
+    pkt.hdr_len = 14 + 20 + sizeof(struct tcp_header);
+    pkt.gso_size = con->mss;
+  }
+
+  u8 *ip = ethernet_tx_scatter(dst_mac, &pkt, 20 + sizeof(struct tcp_header),
+                               segs, num_segs, refs, tcp_segment_release);
+  if (!ip) {
+    return false;
+  }
+  ipv4_write_header(ip, con->remote_ip, IPV4_PROTOCOL_TCP, tcp_len);
+
+  struct tcp_header *hdr = (struct tcp_header *)(ip + 20);
+  memset(hdr, 0, sizeof(*hdr));
+  hdr->src_port = htons(con->local_port);
+  hdr->dst_port = htons(con->remote_port);
+  hdr->seq_num = htonl(con->snd_nxt);
+  hdr->ack_num = htonl(con->rcv_nxt);
+  hdr->data_offset = (u8)(5 << 4);
+  u8 flags = TCP_FLAG_ACK;
+  if ((last->flags & TCP_FLAG_PSH) &&
+      (!last->next || last->len < con->mss ||
+       (last->next->flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)))) {
+    flags |= TCP_FLAG_PSH;
+  }
+  hdr->flags = flags;
+  con->should_send_ack = false;
+
+  u8 window_scale = con->has_window_scaling ? WINDOW_SCALE : 0;
+  u32 unused = con->rx_buffer_has_init ? ringbuffer_unused(&con->rx_buffer)
+                                       : tcp_rx_buffer_size(con) - 1;
+  u16 window = (u16)min(unused >> window_scale, 0xFFFF);
+  con->rcv_adv = con->rcv_nxt + (window << window_scale);
+  hdr->window_size = htons(window);
+  if (can_csum) {
+    hdr->checksum =
+        tcp_pseudo_checksum(netd_ip, con->remote_ip, is_tso ? 0 : tcp_len);
+  } else {
+    hdr->checksum = tcp_checksum_scatter(netd_ip, con->remote_ip, hdr, segs,
+                                         num_segs, tcp_len);
+  }
+
+  for (struct tcp_segment *s = first;; s = s->next) {
+    s->refs++;
+    s->seq = con->snd_nxt;
+    con->snd_nxt += s->len;
+    if (s == last) {
+      break;
+    }
+  }
+  con->send_head = last->next;
+  if (con->send_queue == first) {
+    tcp_arm_rto(con);
+  }
+  return true;
 }
 
 static void tcp_flush_connection(struct tcp_connection *con) {
@@ -633,6 +858,19 @@ static void tcp_flush_connection(struct tcp_connection *con) {
     struct tcp_segment *s = con->send_head;
     if (!(s->flags & TCP_FLAG_SYN) && !tcp_syn_acked(con)) {
       break;
+    }
+    if (s->len > 0 && s->buf_units > 0 &&
+        !(s->flags & (TCP_FLAG_SYN | TCP_FLAG_FIN))) {
+      i32 wnd = (i32)(con->snd_una + con->snd_wnd - con->snd_nxt);
+      if (wnd <= 0) {
+        if (!con->rto_armed) {
+          tcp_arm_rto(con);
+        }
+        break;
+      }
+      if (tcp_send_scatter(con, (u32)wnd)) {
+        continue;
+      }
     }
     u32 limit = s->len;
     if (s->len > 0) {
@@ -709,7 +947,8 @@ static bool tcp_rto_expired(struct tcp_connection *con) {
   }
   if (con->send_queue != con->send_head) {
     struct tcp_segment *s = con->send_queue;
-    tcp_emit(con, s->seq, s->flags, s->data + s->off, s->len);
+    u16 rlen = (u16)min(s->len, (u32)con->mss);
+    tcp_emit(con, s->seq, s->flags, s->data + s->off, rlen);
   } else if (con->send_head && tcp_syn_acked(con)) {
     tcp_send_head(con, 1); // zero-window probe
   }
@@ -931,7 +1170,7 @@ static void tcp_destroy_connection(struct tcp_connection *con, err_t reason) {
   while (con->send_queue) {
     struct tcp_segment *s = con->send_queue;
     con->send_queue = s->next;
-    free(s);
+    tcp_segment_release(s);
   }
 
   if (con->prev) {

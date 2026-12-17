@@ -27,10 +27,14 @@ extern u32 netd_gateway;
 extern u32 netd_netmask;
 
 // The buffer netd shares with the NIC, its `base` NULL when there is none.
-// Slots 0..NIC_RX_SLOTS-1 receive; TX slot i is slot NIC_RX_SLOTS + i.
+// Slots 0..NIC_RX_SLOTS-1 receive; TX/header slot i is NIC_RX_SLOTS + i;
+// the TX payload pool follows the TX slots.
 extern size_t nic_slot_bytes;
+extern size_t nic_payload_base_offset;
 #define NIC_RX_SLOTS 32
 #define NIC_TX_SLOTS 256
+#define NIC_PAYLOAD_UNIT 4096
+#define NIC_PAYLOAD_UNITS 2048
 extern struct fs_buffer nic_buffer;
 
 // True once the RX pump owns nic's incoming frames.
