@@ -27,7 +27,7 @@ static u64 zap_diag_completed = 0;
 #define ZAP_WATCH_OBJECT_TYPE 0x01
 
 #define ZAP_MAX_WATCHES 64
-#define ZAP_PENDING_MAX 64
+#define ZAP_PENDING_MAX 128
 
 struct zap_watch {
   int fd;
@@ -910,9 +910,43 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
 err_t zap_run(struct zap_ctx *ctx, i32 timeout) {
   err_t e;
   for (;;) {
+    size_t pending = ctx->pending_count;
+    if (pending > ctx->max_events) {
+      zap_flush_pending(ctx);
+      pending = 0;
+    }
+    if (pending > 0) {
+      ctx->pending_count = 0;
+      memcpy(ctx->events, ctx->pending, pending * sizeof(ctx->events[0]));
+    }
+    if (pending < ctx->max_events) {
+      memset(ctx->events + pending, 0,
+             (ctx->max_events - pending) * sizeof(ctx->events[0]));
+    }
     size_t nevents = 0;
     if (ERROR_SUCCESS != (e = kpoll(ctx->kpoll_od, ctx->events, ctx->max_events,
                                     &nevents, timeout))) {
+      if (pending > 0) {
+        for (size_t i = 0; i < pending; i++) {
+          if (KEVENT_KERNEL_RETURN == ctx->events[i].mod) {
+            continue;
+          }
+          struct zap_request *req = ctx->events[i].object;
+          struct zap_request copy = *req;
+          free(req);
+          sa_close(copy.reply_od);
+          if (ZAP_REQUEST_OPEN == copy.type) {
+            sa_close(copy.req.open.connection);
+          } else if (ZAP_REQUEST_ATTACH == copy.type) {
+            free(copy.req.attach.buffer);
+            copy.req.attach.buffer = NULL;
+          }
+          if (copy.callback) {
+            copy.callback(ERROR_NO_MEMORY, &copy);
+          }
+        }
+        continue;
+      }
       return e;
     }
 
@@ -937,7 +971,6 @@ err_t zap_run(struct zap_ctx *ctx, i32 timeout) {
       }
     }
     ctx->in_dispatch = false;
-    zap_flush_pending(ctx);
 
     while (ctx->pending_free) {
       struct zap_watch *watch = ctx->pending_free;
