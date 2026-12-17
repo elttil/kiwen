@@ -42,15 +42,22 @@ void ethernet_handle_frame(const u8 *frame, size_t len) {
 
 // A frame handed to the NIC whose reply nic_tx_reap() has not collected yet.
 // Entry i's frame is in TX slot i of the shared buffer, or, without one, was
-// copied into its request.
+// copied into its request. The frames of one flush share its request.
 struct nic_tx {
   bool in_use;
-  // Without a buffer only its reply_od is used.
+  // Without a buffer only its reply_od is used. -1 while queued.
   struct fs_buffer_request request;
 };
 static struct nic_tx nic_tx[NIC_TX_SLOTS];
 
+_Static_assert(NIC_TX_SLOTS <= FS_BUFV_MAX,
+               "every queued frame fits one write");
+static struct fs_buf_range nic_tx_queue[NIC_TX_SLOTS];
+static int nic_tx_queue_slot[NIC_TX_SLOTS];
+static size_t nic_tx_queued;
+
 static void nic_tx_reap(int od) {
+  bool collected = false;
   for (int i = 0; i < NIC_TX_SLOTS; i++) {
     if (!nic_tx[i].in_use) {
       continue;
@@ -58,19 +65,25 @@ static void nic_tx_reap(int od) {
     if (nic_tx[i].request.reply_od != od) {
       continue;
     }
+    nic_tx[i].in_use = false;
+    if (collected) {
+      continue;
+    }
+    collected = true;
     if (nic_buffer.base) {
       size_t n;
       err_t e = fs_buffer_result(&nic_tx[i].request, &n);
       if (ERROR_SUCCESS != e) {
         LOG("nic_tx_reap: fs_buffer_result failed: %s (%d)\n", error_name(e),
             e);
+      } else if (n < nic_tx[i].request.count) {
+        LOG("nic_tx_reap: the NIC sent %lu of %lu bytes\n", (unsigned long)n,
+            (unsigned long)nic_tx[i].request.count);
       }
     } else if (-1 == write_result(nic_tx[i].request.reply_od)) {
       LOG("nic_tx_reap: write_result failed: %s (errno %d)\n", strerror(errno),
           errno);
     }
-    nic_tx[i].in_use = false;
-    return;
   }
 }
 
@@ -128,18 +141,50 @@ void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
       (unsigned long)total);
 #endif
 
-  struct fs_buffer_request request;
   if (nic_buffer.base) {
-    err_t e = fs_buffer_write_async(&nic_buffer, at, total, 0, &request);
-    if (ERROR_SUCCESS != e) {
-      LOG("ethernet_send: fs_buffer_write_async() failed: %s (%d)\n",
-          error_name(e), e);
-      return;
-    }
-  } else if (-1 == write_async(nic, frame, total, &request.reply_od)) {
+    nic_tx[i] = (struct nic_tx){.in_use = true, .request = {.reply_od = -1}};
+    nic_tx_queue[nic_tx_queued] =
+        (struct fs_buf_range){.buffer_offset = at, .length = total};
+    nic_tx_queue_slot[nic_tx_queued] = i;
+    nic_tx_queued++;
+    return;
+  }
+  struct fs_buffer_request request;
+  if (-1 == write_async(nic, frame, total, &request.reply_od)) {
     LOG("ethernet_send: write_async() failed: %s (errno %d)\n", strerror(errno),
         errno);
     return;
   }
   (void)nic_tx_watch(i, request);
+}
+
+void ethernet_flush(void) {
+  if (0 == nic_tx_queued) {
+    return;
+  }
+  size_t queued = nic_tx_queued;
+  nic_tx_queued = 0;
+  struct fs_buffer_request request;
+  err_t e =
+      fs_buffer_writev_async(&nic_buffer, nic_tx_queue, queued, 0, &request);
+  if (ERROR_SUCCESS != e) {
+    LOG("ethernet_flush: fs_buffer_writev_async() failed: %s (%d)\n",
+        error_name(e), e);
+    goto err_ethernet_flush;
+  }
+  if (!fs_server_watch_od(request.reply_od, nic_tx_reap)) {
+    LOG("ethernet_flush: fs_server_watch_od failed for TX reap, dropping "
+        "pending=%d\n",
+        request.reply_od);
+    sa_close(request.reply_od);
+    goto err_ethernet_flush;
+  }
+  for (size_t q = 0; q < queued; q++) {
+    nic_tx[nic_tx_queue_slot[q]].request = request;
+  }
+  return;
+err_ethernet_flush:
+  for (size_t q = 0; q < queued; q++) {
+    nic_tx[nic_tx_queue_slot[q]].in_use = false;
+  }
 }

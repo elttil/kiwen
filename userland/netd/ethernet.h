@@ -18,7 +18,10 @@ void ethernet_handle_frame(const u8 *frame, size_t len);
 
 // No FCS and no minimum-size padding: the emulated NIC generates and requires
 // neither. Do not add either without re-verifying against a real capture.
+// Queued until ethernet_flush() when netd shares a buffer with the NIC.
 void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
                    size_t payload_length);
+// Sends the queued frames in one write.
+void ethernet_flush(void);
 
 #endif // NETD_ETHERNET_H

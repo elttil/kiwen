@@ -178,6 +178,8 @@ bool arp_resolve(u32 ip, u8 out_mac[6]) {
   }
 
   arp_send_request(ip);
+  // netd_poll(), which flushes otherwise, does not run until the pump does.
+  ethernet_flush();
   ipc_control(nic, IPC_CONTROL_SET_TIMEOUT, &(struct timespec){.tv_sec = 2});
   u64 start = uptime_ms();
   bool found = false;

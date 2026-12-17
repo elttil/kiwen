@@ -187,6 +187,8 @@ static void netd_poll(void) {
   arm_nic_watch();
   tcp_poll();
   udp_poll();
+  // Last, so what tcp_poll() and udp_poll() send goes out this pass.
+  ethernet_flush();
 }
 
 // Owns no socket: netd_read()/netd_write() refuse it, netd_close() closes it.
