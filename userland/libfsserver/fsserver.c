@@ -80,6 +80,9 @@ struct fs_server_entry {
   int slot;
 };
 
+static struct kevent g_pending_kpoll[FS_SERVER_MAX_EVENTS];
+static size_t g_pending_kpoll_count;
+
 // kpoll can echo an entry's address after it is removed, so an entry is
 // never freed; removal only clears in_use.
 static struct fs_server_entry **g_entries;
@@ -133,6 +136,43 @@ static struct fs_server_entry *entry_slot(void) {
   e->slot = g_entries_high_water;
   g_entries_high_water++;
   return e;
+}
+
+static void kpoll_flush_pending(void) {
+  if (0 == g_pending_kpoll_count) {
+    return;
+  }
+  size_t count = g_pending_kpoll_count;
+  g_pending_kpoll_count = 0;
+  if (ERROR_SUCCESS != kpoll(g_kpoll_od, g_pending_kpoll, count, NULL, 0)) {
+    for (size_t i = 0; i < count; i++) {
+      kpoll(g_kpoll_od, &g_pending_kpoll[i], 1, NULL, 0);
+    }
+  }
+}
+
+static void kpoll_queue_change(struct kevent ev) {
+  if (FS_SERVER_MAX_EVENTS == g_pending_kpoll_count) {
+    kpoll_flush_pending();
+  }
+  g_pending_kpoll[g_pending_kpoll_count++] = ev;
+}
+
+static bool kpoll_cancel_pending_add(int od, u64 generation) {
+  for (size_t i = 0; i < g_pending_kpoll_count; i++) {
+    if (g_pending_kpoll[i].od == od &&
+        g_pending_kpoll[i].identifier == generation &&
+        (KEVENT_ADD_OD == g_pending_kpoll[i].mod ||
+         KEVENT_ADD_ONESHOT_OD == g_pending_kpoll[i].mod)) {
+      g_pending_kpoll_count--;
+      if (i < g_pending_kpoll_count) {
+        memmove(&g_pending_kpoll[i], &g_pending_kpoll[i + 1],
+                (g_pending_kpoll_count - i) * sizeof(g_pending_kpoll[0]));
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 static struct fs_server_entry *add_entry(int od, int kind,
@@ -192,17 +232,7 @@ static struct fs_server_entry *add_entry(int od, int kind,
   // Echoed back on every event, so dispatch finds the entry directly.
   ev.object = e;
   ev.identifier = e->generation;
-  // NULL nchanges: apply the change without waiting.
-  err_t err;
-  if (ERROR_SUCCESS != (err = kpoll(g_kpoll_od, &ev, 1, NULL, 0))) {
-    LOG("add_entry: registering od=%d failed: %s (%d), mod=%u\n", od,
-        error_name(err), err, (unsigned)ev.mod);
-    e->in_use = false;
-    free(e->scope);
-    e->scope = NULL;
-    e->ctx = NULL;
-    return NULL;
-  }
+  kpoll_queue_change(ev);
   return e;
 }
 
@@ -229,12 +259,14 @@ static void remove_entry(int od) {
     if (FS_SERVER_ENTRY_POLL == e->kind) {
       g_poll_count--;
     }
-    struct kevent ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.od = od;
-    ev.mod = KEVENT_DEL_OD;
-    ev.identifier = e->generation;
-    kpoll(g_kpoll_od, &ev, 1, NULL, 0);
+    if (!kpoll_cancel_pending_add(od, e->generation)) {
+      struct kevent ev;
+      memset(&ev, 0, sizeof(ev));
+      ev.od = od;
+      ev.mod = KEVENT_DEL_OD;
+      ev.identifier = e->generation;
+      kpoll_queue_change(ev);
+    }
     for (int w = 0; w < FS_SERVER_BUFFER_WORDS; w++) {
       held[w] |= e->buffers[w];
       e->buffers[w] = 0;
@@ -499,6 +531,7 @@ static bool poll_park(int connection, int reply, u32 events) {
 static struct fs_server_entry *find_client(int od);
 
 static bool client_listen(struct fs_server_entry *conn, bool listen) {
+  kpoll_flush_pending();
   struct kevent ev;
   memset(&ev, 0, sizeof(ev));
   ev.od = conn->od;
@@ -1730,9 +1763,26 @@ bool fs_server_init(int *channels, size_t num_channels,
 }
 
 void fs_server_wait(i32 timeout_ms) {
-  memset(g_events, 0, sizeof(g_events));
+  size_t pending = g_pending_kpoll_count;
+  g_pending_kpoll_count = 0;
+  if (pending > 0) {
+    memcpy(g_events, g_pending_kpoll, pending * sizeof(g_events[0]));
+  }
+  if (pending < FS_SERVER_MAX_EVENTS) {
+    memset(g_events + pending, 0,
+           (FS_SERVER_MAX_EVENTS - pending) * sizeof(g_events[0]));
+  }
   g_nevents = 0;
-  kpoll(g_kpoll_od, g_events, FS_SERVER_MAX_EVENTS, &g_nevents, timeout_ms);
+  err_t e =
+      kpoll(g_kpoll_od, g_events, FS_SERVER_MAX_EVENTS, &g_nevents, timeout_ms);
+  if (ERROR_SUCCESS != e && pending > 0) {
+    for (size_t i = 0; i < pending; i++) {
+      kpoll(g_kpoll_od, &g_pending_kpoll[i], 1, NULL, 0);
+    }
+    memset(g_events, 0, sizeof(g_events));
+    g_nevents = 0;
+    kpoll(g_kpoll_od, g_events, FS_SERVER_MAX_EVENTS, &g_nevents, timeout_ms);
+  }
 }
 
 void fs_server_dispatch(void) {
