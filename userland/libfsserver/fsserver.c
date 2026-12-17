@@ -807,6 +807,11 @@ bool fs_server_complete(struct fs_server_request *r, err_t status) {
         fs_server_inherit_buffer(r->connection, r->server, r->handle);
       }
     }
+    if (ERROR_SUCCESS == status && 0 != r->stat.st_mode) {
+      memcpy(reply->data, &r->stat, sizeof(r->stat));
+      data_len = sizeof(r->stat);
+      reply->length = sizeof(r->stat);
+    }
     break;
   case FS_OP_READ:
     data_len = reply_data(r, reply, r->buf, r->count, length);

@@ -2031,6 +2031,8 @@ static err_t write_step(struct pending *p) {
 
 static err_t open_done(struct pending *p, u32 inode_num, bool modified) {
   struct fs_server_request *r = p->request;
+  inode_t inode;
+  TRY(inode_try(inode_num, &inode));
   if (!remember_open_conn(r->offered, inode_num, modified)) {
     LOG("open refused: out of memory growing open_conns\n");
     return ERROR_NO_MEMORY;
@@ -2046,6 +2048,11 @@ static err_t open_done(struct pending *p, u32 inode_num, bool modified) {
       return ERROR_INVALID_ARGUMENT;
     }
   }
+  memset(&r->stat, 0, sizeof(r->stat));
+  r->stat.st_ino = inode_num;
+  r->stat.st_mode = inode.types_permissions;
+  r->stat.st_nlink = inode.num_hard_links;
+  r->stat.st_size = (off_t)inode_file_size(&inode);
   r->offered = -1;
   return ERROR_SUCCESS;
 }
