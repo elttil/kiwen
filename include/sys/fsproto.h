@@ -99,9 +99,12 @@ enum {
   // Sets the permission bits of the connection's file to those in `arg`.
   // Optional (ERROR_OPERATION_NOT_SUPPORTED).
   FS_OP_CHMOD = 25,
+  // FS_OP_WRITE_BUF of ranges[0], then ranges[1], and so on, one write per
+  // range; `arg` ranges. Optional (ERROR_OPERATION_NOT_SUPPORTED).
+  FS_OP_WRITE_BUFV = 26,
 };
 
-// One range of a buffer, for FS_OP_READ_BUFV.
+// One range of a buffer, for FS_OP_READ_BUFV and FS_OP_WRITE_BUFV.
 struct fs_buf_range {
   u64 buffer_offset;
   u64 length;
@@ -137,7 +140,7 @@ struct fs_request {
     char path[FS_PATH_MAX]; // OPEN, MKDIR, UNLINK, RMDIR, RENAME, WATCH
     u8 data[FS_DATA_MAX];   // WRITE, RENAME, CTL
     u64 buffer_offset;      // READ_BUF, WRITE_BUF
-    struct fs_buf_range ranges[FS_BUFV_MAX]; // READ_BUFV
+    struct fs_buf_range ranges[FS_BUFV_MAX]; // READ_BUFV, WRITE_BUFV
   };
 };
 _Static_assert(32 == offsetof(struct fs_request, path), "fs_request is ABI");

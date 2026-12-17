@@ -94,7 +94,11 @@ err_t fs_write_buf_async(int connection, u64 buffer, size_t buffer_offset,
 err_t fs_read_bufv_async(int connection, u64 buffer,
                          const struct fs_buf_range *ranges, size_t count,
                          size_t offset, int *out_reply_od);
-// The reply to any of the three: the bytes moved.
+// fs_write_buf_async() of `count` ranges, one write per range.
+err_t fs_write_bufv_async(int connection, u64 buffer,
+                          const struct fs_buf_range *ranges, size_t count,
+                          size_t offset, int *out_reply_od);
+// The reply to any of the four: the bytes moved.
 err_t fs_buf_result(int reply_od, size_t *out_n);
 
 // One blocking round trip of the same, waiting without limit as

@@ -318,6 +318,36 @@ TEST(buffer_read_into_ranges_is_refused_where_unsupported) {
   scratch_done(dir);
 }
 
+// A server with no write from several ranges says so rather than writing
+// one of them.
+TEST(buffer_write_from_ranges_is_refused_where_unsupported) {
+  char dir[FS_PATH], path[FS_PATH];
+  scratch_make(dir, sizeof(dir), "bufwv");
+  path_join(path, sizeof(path), dir, "f");
+  REQUIRE(make_file(path, "0123456789", 10));
+
+  int shm;
+  u8 *mem = buffer_new(&shm);
+  memset(mem, 0x55, 200);
+  int fd = open(path, O_RDWR);
+  REQUIRE_POSIX(fd);
+  u64 buffer;
+  REQUIRE_OK(fs_attach_once(fd, shm, BUFFER_BYTES, &buffer));
+
+  struct fs_buf_range ranges[2] = {{0, 5}, {100, 5}};
+  int reply_od;
+  size_t n = 0;
+  REQUIRE_OK(fs_write_bufv_async(fd, buffer, ranges, 2, 0, &reply_od));
+  CHECK_ERR(fs_buf_result(reply_od, &n), ERROR_OPERATION_NOT_SUPPORTED);
+  CHECK_ERR(fs_write_bufv_async(fd, buffer, ranges, 0, 0, &reply_od),
+            ERROR_INVALID_ARGUMENT);
+
+  CHECK_OK(fs_detach_once(fd, buffer));
+  close(fd);
+  check_file(path, "0123456789", 10);
+  scratch_done(dir);
+}
+
 // fs_buffer_read() and fs_buffer_write() move the bytes to and from where
 // in the buffer the caller says, and nowhere else.
 TEST(fs_buffer_transfers_where_asked) {

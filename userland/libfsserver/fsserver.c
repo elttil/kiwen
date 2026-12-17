@@ -738,6 +738,7 @@ bool fs_server_complete(struct fs_server_request *r, err_t status) {
   case FS_OP_READ_BUF:
   case FS_OP_READ_BUFV:
   case FS_OP_WRITE_BUF:
+  case FS_OP_WRITE_BUFV:
     reply->length = length < r->count ? length : r->count;
     break;
   case FS_OP_GETDENT:
@@ -1153,6 +1154,50 @@ static void handle_write_buf(struct fs_server_request *r,
   run_write(r, req);
 }
 
+static void handle_write_bufv(struct fs_server_request *r,
+                              struct fs_request *req, size_t body_len) {
+  u64 total;
+  if (!g_ops->write_bufv) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  if (0 == req->arg || req->arg > FS_BUFV_MAX ||
+      body_len < req->arg * sizeof(req->ranges[0])) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  struct fs_server_buffer *buffer = buffer_find(r->conn, req->handle);
+  if (!buffer) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  if (!bufv_ranges(buffer, req->ranges, req->arg, &total)) {
+    fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+    return;
+  }
+  if (!fs_conn_writable(r->conn)) {
+    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    return;
+  }
+  if (!request_offset(r->conn, req->offset, &r->at_cursor, &r->offset)) {
+    fs_server_complete(r, ERROR_OD_HAS_NO_LSEEK);
+    return;
+  }
+  buffer->in_flight++;
+  r->transfer = buffer;
+  r->buffer_ctx = buffer->ctx;
+  r->buf = buffer->base;
+  r->count = total < g_transfer_max ? total : g_transfer_max;
+  // The ranges lie in the received request, held until it is answered.
+  r->ranges = req->ranges;
+  r->range_count = req->arg;
+  r->input = g_receive;
+  g_receive->held = true;
+  r->flags = r->conn->oflags;
+  cursor_begin(r);
+  op_returned(r, g_ops->write_bufv(r));
+}
+
 static void handle_attach(struct fs_server_request *r, struct fs_request *req,
                           int supplied) {
   if (-1 == supplied) {
@@ -1486,6 +1531,9 @@ static void handle(struct fs_server_request *r, struct fs_request *req,
     return;
   case FS_OP_WRITE_BUF:
     handle_write_buf(r, req, body_len);
+    return;
+  case FS_OP_WRITE_BUFV:
+    handle_write_bufv(r, req, body_len);
     return;
   case FS_OP_ATTACH:
     handle_attach(r, req, supplied);

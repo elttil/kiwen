@@ -65,10 +65,11 @@ struct fs_server_request {
   // order, as offsets from `buf`, which is the start of that buffer. At
   // most `count` bytes go in, however much the ranges hold. Valid until the
   // request is answered.
+  // WRITE_BUFV: the ranges written from, one write per range.
   const struct fs_buf_range *ranges;
   size_t range_count;
-  // READ_BUF, READ_BUFV, WRITE_BUF: what ops->buffer_attached() returned
-  // for the client's buffer, NULL if nothing.
+  // READ_BUF, READ_BUFV, WRITE_BUF, WRITE_BUFV: what ops->buffer_attached()
+  // returned for the client's buffer, NULL if nothing.
   void *buffer_ctx;
   // READ_BUF, WRITE_BUF: where in the client's buffer `buf` lies.
   size_t buffer_offset;
@@ -133,6 +134,8 @@ struct fs_server_ops {
   err_t (*read_bufv)(struct fs_server_request *r);
   // Same O_NONBLOCK rule, with ERROR_WRITE_WOULD_BLOCK.
   err_t (*write)(struct fs_server_request *r);
+  // FS_OP_WRITE_BUFV: one write per range of r->ranges. Optional.
+  err_t (*write_bufv)(struct fs_server_request *r);
   void (*close)(int connection); // optional, may be NULL
 
   // FS_OP_CTL, in this server's own protocol. Same O_NONBLOCK rule, with
@@ -216,7 +219,8 @@ void fs_server_set_ready(int od, u32 ready);
 void fs_server_set_default_ready(u32 ready);
 
 // FS_OP_READ_BUF and FS_OP_WRITE_BUF reach ops->read and ops->write with
-// `buf` inside the client's buffer. Their count is cut to FS_DATA_MAX, as
+// `buf` inside the client's buffer. Their count, and the bytes of all of a
+// READ_BUFV's or WRITE_BUFV's ranges, are cut to FS_DATA_MAX, as
 // every other request's is, unless the server raises that here; an op may
 // still transfer less than it was asked for.
 void fs_server_set_transfer_max(size_t max);
