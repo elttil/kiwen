@@ -96,6 +96,9 @@ enum {
   // Optional (ERROR_OPERATION_NOT_SUPPORTED): a caller then reads each range
   // with its own FS_OP_READ_BUF.
   FS_OP_READ_BUFV = 24,
+  // Sets the permission bits of the connection's file to those in `arg`.
+  // Optional (ERROR_OPERATION_NOT_SUPPORTED).
+  FS_OP_CHMOD = 25,
 };
 
 // One range of a buffer, for FS_OP_READ_BUFV.

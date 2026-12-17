@@ -1374,6 +1374,19 @@ static void handle_truncate(struct fs_server_request *r,
   op_returned(r, g_ops->truncate(r));
 }
 
+static void handle_chmod(struct fs_server_request *r, struct fs_request *req) {
+  if (!fs_conn_writable(r->conn)) {
+    fs_server_complete(r, ERROR_PERMISSION_DENIED);
+    return;
+  }
+  if (!g_ops->chmod) {
+    fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
+    return;
+  }
+  r->flags = (int)req->arg;
+  op_returned(r, g_ops->chmod(r));
+}
+
 static void handle_sync(struct fs_server_request *r) {
   if (!g_ops->sync) {
     fs_server_complete(r, ERROR_OPERATION_NOT_SUPPORTED);
@@ -1509,6 +1522,9 @@ static void handle(struct fs_server_request *r, struct fs_request *req,
     return;
   case FS_OP_TRUNCATE:
     handle_truncate(r, req);
+    return;
+  case FS_OP_CHMOD:
+    handle_chmod(r, req);
     return;
   case FS_OP_SYNC:
     handle_sync(r);

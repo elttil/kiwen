@@ -38,7 +38,7 @@ struct fs_server_request {
   // RENAME: where `path` goes, resolved as `path` is.
   char to[FS_PATH_MAX];
   // OPEN: O_* flags, masked by the connection's own. READ, WRITE: the
-  // connection's O_* flags. MKDIR: the mode.
+  // connection's O_* flags. MKDIR, CHMOD: the mode.
   int flags;
   // OPEN: the reader end of a connection the client created and offered, -1
   // for none. The op takes it by setting this to -1; an offer still here at
@@ -164,6 +164,7 @@ struct fs_server_ops {
 
   // Never reached on a connection without write access.
   err_t (*truncate)(struct fs_server_request *r);
+  err_t (*chmod)(struct fs_server_request *r);
 
   // Never reached on a connection without read access.
   err_t (*watch)(struct fs_server_request *r);
