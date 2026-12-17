@@ -2,10 +2,9 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include <errno.h>
 #include <sys/time.h>
-#include <sys/uptime.h>
 #include <time.h>
 
-// Time since boot: there is no real-time clock.
+// The real time when /ipc/clock answers, otherwise the time since boot.
 int gettimeofday(struct timeval *tp, void *tzp) {
   (void)tzp;
   if (!tp) {
@@ -13,9 +12,7 @@ int gettimeofday(struct timeval *tp, void *tzp) {
     return -1;
   }
   struct timespec ts;
-  err_t e = sa_uptime(&ts);
-  if (ERROR_SUCCESS != e) {
-    errno = error_to_errno(e);
+  if (0 != clock_gettime(CLOCK_REALTIME, &ts)) {
     return -1;
   }
   tp->tv_sec = ts.tv_sec;
