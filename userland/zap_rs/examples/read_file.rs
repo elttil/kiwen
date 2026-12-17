@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
-// Reads /bin/minibox with AsyncOpen/AsyncRead and writes a summary to fd 1 with AsyncWrite.
+// Reads /bin/toybox with AsyncOpen/AsyncRead and writes a summary to fd 1 with AsyncWrite.
 
 async fn read_whole_file(path: &str) -> std::io::Result<Vec<u8>> {
     const O_RDONLY: i32 = 2; // include/fcntl.h's O_READ
@@ -22,7 +22,7 @@ async fn read_whole_file(path: &str) -> std::io::Result<Vec<u8>> {
 
 #[zap_rs::main]
 async fn main() {
-    let path = "/bin/minibox";
+    let path = "/bin/toybox";
     match read_whole_file(path).await {
         Ok(contents) => {
             let summary = format!("read {} bytes from {path} asynchronously\n", contents.len());

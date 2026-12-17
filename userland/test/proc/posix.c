@@ -114,7 +114,7 @@ TEST_CASE(shell_long_pipeline_and_quoting, 30000, 0) {
   // A reader that stops early while its writer has far more than a pipe
   // holds.
   REQUIRE(
-      capture_script("cat /bin/minibox | head -c 5 | wc -c\necho end\n", &c));
+      capture_script("cat /bin/toybox | head -c 5 | wc -c\necho end\n", &c));
   CHECK_STR_EQ(c.data, "5\nend\n");
   capture_free(&c);
 }

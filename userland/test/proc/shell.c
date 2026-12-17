@@ -46,10 +46,10 @@ TEST(shell_bounded_reader_in_a_pipeline) {
 
 TEST_CASE(shell_bulk_through_a_pipe, 30000, 0) {
   struct stat st;
-  REQUIRE_POSIX(stat("/bin/minibox", &st));
+  REQUIRE_POSIX(stat("/bin/toybox", &st));
   char want[32];
   snprintf(want, sizeof(want), "%lld\n", (long long)st.st_size);
-  expect_output("cat /bin/minibox | wc -c\n", want);
+  expect_output("cat /bin/toybox | wc -c\n", want);
 }
 
 TEST(shell_redirect_then_read_back) {

@@ -1,0 +1,4 @@
+Salsola commands
+
+Commands written for Salsola, where toybox's own cannot be ported: they read
+what the OS's services answer, not /proc.
