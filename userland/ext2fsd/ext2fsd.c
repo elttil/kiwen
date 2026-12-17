@@ -1435,6 +1435,7 @@ enum pending_kind {
   PENDING_RENAME,
   PENDING_TRUNCATE,
   PENDING_WATCH,
+  PENDING_CHMOD,
   // Freeing an inode after its last connection closed. No client waits.
   PENDING_RELEASE,
 };
@@ -2577,6 +2578,16 @@ static err_t watch_step(struct pending *p) {
   return ERROR_SUCCESS;
 }
 
+// Keeps the type nibble; only the permission bits change.
+static err_t chmod_step(struct pending *p) {
+  inode_t inode;
+  TRY(inode_try(p->inode_num, &inode));
+  inode.types_permissions = (u16)((inode.types_permissions & EXT2_TYPE_MASK) |
+                                  ((u32)p->request->flags & 07777));
+  inode_put(p->inode_num, &inode);
+  return ERROR_SUCCESS;
+}
+
 static err_t pending_step(struct pending *p) {
   switch (p->kind) {
   case PENDING_READ:
@@ -2603,6 +2614,8 @@ static err_t pending_step(struct pending *p) {
     return truncate_step(p);
   case PENDING_WATCH:
     return watch_step(p);
+  case PENDING_CHMOD:
+    return chmod_step(p);
   case PENDING_RELEASE:
     return release_try(p->inode_num, p);
   }
@@ -2748,6 +2761,14 @@ static err_t ext2fsd_watch(struct fs_server_request *r) {
                        path_start(r->connection));
 }
 
+static err_t ext2fsd_chmod(struct fs_server_request *r) {
+  u32 inode_num;
+  if (!find_open_conn(r->connection, &inode_num)) {
+    return ERROR_INVALID_OD;
+  }
+  return pending_queue(PENDING_CHMOD, r, inode_num, true, false, 0);
+}
+
 // An inode with no links lives until its last connection closes. Nothing
 // can name it, so freeing it holds only the inode.
 static void ext2fsd_on_conn_closed(int od) {
@@ -2779,6 +2800,7 @@ static const struct fs_server_ops ext2fsd_ops = {
     .rmdir = ext2fsd_rmdir,
     .rename = ext2fsd_rename,
     .truncate = ext2fsd_truncate,
+    .chmod = ext2fsd_chmod,
     .watch = ext2fsd_watch,
 };
 
