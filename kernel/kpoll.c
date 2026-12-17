@@ -119,85 +119,110 @@ static WARN_UNUSED err_t kpoll_final(struct kpoll *kpoll, struct ubuf events,
   size_t ch = 0;
   struct kevent out_batch[KPOLL_COPY_BATCH];
   size_t out_count = 0;
+  struct listener *batch_listener[KPOLL_COPY_BATCH];
+  u32 batch_slot[KPOLL_COPY_BATCH];
   lock_acquire(&kpoll->updates_lock);
   u32 span = kpoll->updates.length;
+  u32 entries = (u32)list_listener_num_entries(&kpoll->updates);
   lock_release(&kpoll->updates_lock);
+  if (0 == entries) {
+    *nchanges = 0;
+    return ERROR_SUCCESS;
+  }
   u32 start = span ? (u32)(kpoll->updates_cursor % span) : 0;
-  for (u32 n = 0; n < span && ch < nevents; n++) {
-    u32 j = (start + n) % span;
-    struct listener *listener = NULL;
+  u32 n = 0;
+  for (; n < span && ch < nevents;) {
+    size_t nbatch = 0;
     lock_acquire(&kpoll->updates_lock);
-    bool got = list_listener_get(&kpoll->updates, j, &listener);
+    if (0 == list_listener_num_entries(&kpoll->updates)) {
+      lock_release(&kpoll->updates_lock);
+      break;
+    }
+    for (; n < span && nbatch < KPOLL_COPY_BATCH && ch + nbatch < nevents;
+         n++) {
+      u32 j = (start + n) % span;
+      struct listener *listener = NULL;
+      if (!list_listener_get(&kpoll->updates, j, &listener)) {
+        continue;
+      }
+      if (!listener) {
+        continue;
+      }
+      batch_listener[nbatch] = listener;
+      batch_slot[nbatch] = j;
+      nbatch++;
+    }
     lock_release(&kpoll->updates_lock);
-    if (!got || !listener) {
-      continue;
-    }
-    // Alive with updates_lock dropped: a listener in `updates` is on
-    // kpoll->list, which only a holder of kpoll->lock takes it off.
-    lock_acquire(&listener->lock);
-    if (!listener->has_sent_update) {
-      lock_release(&listener->lock);
-      continue;
-    }
-    // Closed delivers as both CAN_READ and CAN_WRITE, so the caller finds
-    // out through a real read or write.
-    u8 flags = 0;
-    // An object that let go of the listener nulls obj and leaves it queued;
-    // it must still reach the removal below.
-    bool on_obj = NULL != listener->obj;
-    if (on_obj) {
-      bool closed = listener->obj->ready.is_closed;
-      if (closed || ((listener->flags & KEVENT_CAN_READ) &&
-                     listener->obj->ready.can_read)) {
-        flags |= KEVENT_CAN_READ;
+    for (size_t k = 0; k < nbatch && ch < nevents; k++) {
+      struct listener *listener = batch_listener[k];
+      u32 j = batch_slot[k];
+      // Alive with updates_lock dropped: a listener in `updates` is on
+      // kpoll->list, which only a holder of kpoll->lock takes it off.
+      lock_acquire(&listener->lock);
+      if (!listener->has_sent_update) {
+        lock_release(&listener->lock);
+        continue;
       }
-      if (closed || ((listener->flags & KEVENT_CAN_WRITE) &&
-                     listener->obj->ready.can_write)) {
-        flags |= KEVENT_CAN_WRITE;
+      // Closed delivers as both CAN_READ and CAN_WRITE, so the caller finds
+      // out through a real read or write.
+      u8 flags = 0;
+      // An object that let go of the listener nulls obj and leaves it queued;
+      // it must still reach the removal below.
+      bool on_obj = NULL != listener->obj;
+      if (on_obj) {
+        bool closed = listener->obj->ready.is_closed;
+        if (closed || ((listener->flags & KEVENT_CAN_READ) &&
+                       listener->obj->ready.can_read)) {
+          flags |= KEVENT_CAN_READ;
+        }
+        if (closed || ((listener->flags & KEVENT_CAN_WRITE) &&
+                       listener->obj->ready.can_write)) {
+          flags |= KEVENT_CAN_WRITE;
+        }
       }
-    }
-    // Level-triggered unless KEVENT_EDGE_TRIGGERED: a listener leaves
-    // `updates` here once no longer ready, or once delivered if edge or
-    // one-shot.
-    if (0 == flags || listener->oneshot ||
-        (listener->flags & KEVENT_EDGE_TRIGGERED)) {
-      listener->has_sent_update = false;
-      kpoll_updates_remove_if(kpoll, j, listener);
-    }
-    if (0 == flags) {
+      // Level-triggered unless KEVENT_EDGE_TRIGGERED: a listener leaves
+      // `updates` here once no longer ready, or once delivered if edge or
+      // one-shot.
+      if (0 == flags || listener->oneshot ||
+          (listener->flags & KEVENT_EDGE_TRIGGERED)) {
+        listener->has_sent_update = false;
+        kpoll_updates_remove_if(kpoll, j, listener);
+      }
+      if (0 == flags) {
+        lock_release(&listener->lock);
+        if (!on_obj) {
+          kpoll_unlink_found(kpoll, listener);
+        }
+        continue;
+      }
+
+      struct kevent *ev = &out_batch[out_count];
+      memset(ev, 0, sizeof(*ev));
+      ev->mod = KEVENT_KERNEL_RETURN;
+      ev->flags = flags;
+      ev->od = listener->od;
+      ev->object = listener->object;
+      ev->object_type = listener->object_type;
+      ev->identifier = listener->identifier;
+      kpoll->updates_cursor = j + 1;
+
+      bool teardown_oneshot = listener->oneshot;
       lock_release(&listener->lock);
-      if (!on_obj) {
+
+      out_count++;
+      ch++;
+      if (KPOLL_COPY_BATCH == out_count) {
+        err_t copied =
+            kpoll_flush_out(events, ch - out_count, out_batch, out_count);
+        if (ERROR_SUCCESS != copied) {
+          return copied;
+        }
+        out_count = 0;
+      }
+
+      if (teardown_oneshot) {
         kpoll_unlink_found(kpoll, listener);
       }
-      continue;
-    }
-
-    struct kevent *ev = &out_batch[out_count];
-    memset(ev, 0, sizeof(*ev));
-    ev->mod = KEVENT_KERNEL_RETURN;
-    ev->flags = flags;
-    ev->od = listener->od;
-    ev->object = listener->object;
-    ev->object_type = listener->object_type;
-    ev->identifier = listener->identifier;
-    kpoll->updates_cursor = j + 1;
-
-    bool teardown_oneshot = listener->oneshot;
-    lock_release(&listener->lock);
-
-    out_count++;
-    ch++;
-    if (KPOLL_COPY_BATCH == out_count) {
-      err_t copied =
-          kpoll_flush_out(events, ch - out_count, out_batch, out_count);
-      if (ERROR_SUCCESS != copied) {
-        return copied;
-      }
-      out_count = 0;
-    }
-
-    if (teardown_oneshot) {
-      kpoll_unlink_found(kpoll, listener);
     }
   }
 
