@@ -70,6 +70,10 @@ static struct virtio_ctx v_ctx;
 static struct virtq_ctx recv;
 static struct virtq_ctx send;
 
+// Kicked once per loop pass, not once per request.
+static bool recv_pushed;
+static bool send_pushed;
+
 static err_t virtio_netd_ctl(struct fs_server_request *r) {
   struct nic_ctl req;
   if (r->count < sizeof(req)) {
@@ -124,7 +128,7 @@ static bool rx_answer(struct fs_server_request *r) {
   r->length = n;
   fs_server_complete(r, ERROR_SUCCESS);
   virtq_push(&recv, id);
-  virtq_kick(&recv);
+  recv_pushed = true;
   return true;
 }
 
@@ -164,7 +168,7 @@ static err_t virtio_netd_write(struct fs_server_request *r) {
   memcpy(p + sizeof(struct virtio_net_hdr), r->buf, r->count);
   send.desc[id].len = sizeof(struct virtio_net_hdr) + r->count;
   virtq_push(&send, id);
-  virtq_kick(&send);
+  send_pushed = true;
   r->length = r->count;
   return ERROR_SUCCESS;
 }
@@ -327,10 +331,25 @@ int main(int argc, char **argv) {
   }
   LOG("announced on '%s'\n", argv[2]);
 
-  // Registers the first watch, so fs_server_run() needs no poll callback.
+  // Registers the first watch, so fs_server_wait() needs no timeout.
   virtio_netd_arm_irq();
 
   int server_channels[] = {serve_reader};
   fs_server_set_own_output(FS_OP_READ);
-  fs_server_run(server_channels, 1, &virtio_netd_ops, NULL);
+  if (!fs_server_init(server_channels, 1, &virtio_netd_ops)) {
+    LOG("fs_server_init failed\n");
+    return 1;
+  }
+  for (;;) {
+    fs_server_wait(-1);
+    fs_server_dispatch();
+    if (recv_pushed) {
+      recv_pushed = false;
+      virtq_kick(&recv);
+    }
+    if (send_pushed) {
+      send_pushed = false;
+      virtq_kick(&send);
+    }
+  }
 }
