@@ -9,7 +9,7 @@ STDLIB_OBJ=stdlib/setenv.o stdlib/getenv.o stdlib/exit.o stdlib/atoi.o stdlib/st
     stdlib/atexit.o stdlib/atol.o stdlib/atoll.o stdlib/mbstowcs.o stdlib/mkstemp.o stdlib/div.o stdlib/mb.o stdlib/_Exit.o stdlib/realpath.o
 STRING_OBJ=string/memchr.o string/memcmp.o string/memcpy.o string/memmove.o string/memset.o string/sscanf.o string/strcasecmp.o string/strcat.o string/strchr.o string/strcmp.o string/strcpy.o string/strcspn.o string/strdup.o string/strlcpy.o string/strlen.o string/strncasecmp.o string/strncmp.o string/strncpy.o string/strndup.o string/strnlen.o string/strpbrk.o string/strrchr.o string/strspn.o string/strstr.o string/strtok.o string/strerror.o string/memcpy_v.o string/memset_v.o string/strncat.o string/strcoll.o string/strxfrm.o
 ERRNO_OBJ=errno/error_to_errno.o errno/error_name.o errno/errno.o
-FCNTL_OBJ=fcntl/ipc_control.o fcntl/open.o fcntl/open_retry.o fcntl/fcntl.o
+FCNTL_OBJ=fcntl/ipc_control.o fcntl/open.o fcntl/openat.o fcntl/open_retry.o fcntl/fcntl.o
 TIME_OBJ=time/difftime.o time/clock.o time/mktime.o time/time.o time/gmtime.o \
     time/localtime.o time/strftime.o time/ctime_r.o time/clock_gettime.o time/clock_getres.o time/tzset.o
 DIRENT_OBJ=dirent/alphasort.o dirent/opendir.o dirent/fdopendir.o dirent/readdir.o dirent/scandir.o dirent/closedir.o dirent/rewinddir.o

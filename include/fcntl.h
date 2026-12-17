@@ -47,6 +47,17 @@ struct flock {
 };
 
 int open(const char *file, int flags, ...);
+
+// As `dir` in openat(): the path is relative to the working directory, as
+// open()'s is.
+#define AT_FDCWD (-100)
+
+// open() of `file` relative to the open directory `dir`. An absolute `file`
+// ignores `dir`. The open is sent on `dir`'s own connection, so it reaches
+// only what `dir`'s server resolves from that connection: ext2fsd resolves
+// from the directory. A ".." that would leave `dir` is dropped, and a mount
+// point below `dir` is not followed.
+int openat(int dir, const char *file, int flags, ...);
 // F_GETFL/F_SETFL, O_NONBLOCK only. SETFL sets the object, as
 // ipc_control() does, and also tells the od's server, so a raw channel
 // writer must not be passed: it receives the request as a message.

@@ -11,22 +11,8 @@
 #include <tb/sv.h>
 #include <unistd.h>
 
-int open(const char *file, int flags, ...) {
-  mode_t mode = 0;
-  (void)mode;
-
-  if (flags & O_CREAT) {
-    va_list ap;
-    va_start(ap, flags);
-    mode = va_arg(ap, int);
-    va_end(ap);
-  }
-
-  int reply_od;
-  int connection;
-  if (0 != open_async(file, flags, &reply_od, &connection)) {
-    return -1;
-  }
+// What open() and openat() return, once the open has been sent.
+int __open_finish(int reply_od, int connection, int flags) {
   int fd = open_result(reply_od, connection);
   if (-1 == fd) {
     return -1;
@@ -52,4 +38,23 @@ int open(const char *file, int flags, ...) {
   fd = tmp;
 
   return fd;
+}
+
+int open(const char *file, int flags, ...) {
+  mode_t mode = 0;
+  (void)mode;
+
+  if (flags & O_CREAT) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = va_arg(ap, int);
+    va_end(ap);
+  }
+
+  int reply_od;
+  int connection;
+  if (0 != open_async(file, flags, &reply_od, &connection)) {
+    return -1;
+  }
+  return __open_finish(reply_od, connection, flags);
 }
