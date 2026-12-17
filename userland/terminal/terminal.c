@@ -87,6 +87,10 @@ static u64 line_next = 1;  // one past the newest
 static u64 cursor_line = 0;
 static int cursor_col = 0;
 static int cols, rows;
+// Same slots as `lines`. Whether the line's text runs on into the next
+// line because it filled the row and the cursor wrapped. A resize joins
+// such lines back into one and wraps it again at the new width.
+static bool line_wrapped[TERM_SCROLLBACK];
 
 // What the next character written will look like.
 static struct term_cell pen = {.ch = ' '};
@@ -244,13 +248,21 @@ static struct term_cell *line_at(u64 line) {
   return lines[line % TERM_SCROLLBACK];
 }
 
-static void line_blank(u64 line) {
-  struct term_cell *l = line_at(line);
+static bool *wrapped_at(u64 line) {
+  return &line_wrapped[line % TERM_SCROLLBACK];
+}
+
+static void cells_blank(struct term_cell *l) {
   for (int i = 0; i < TERM_MAX_COLS; i++) {
     l[i].ch = ' ';
     l[i].fg = l[i].bg = 0;
     l[i].attr = 0;
   }
+}
+
+static void line_blank(u64 line) {
+  cells_blank(line_at(line));
+  *wrapped_at(line) = false;
 }
 
 // Not derivable from line_next: an erase leaves the cursor a screenful
@@ -330,6 +342,7 @@ static void term_putc(char c) {
   } else if (c >= 0x20 && c < 0x7F) {
     if (wrap_pending) {
       wrap_pending = false;
+      *wrapped_at(cursor_line) = true;
       cursor_col = 0;
       line_feed();
       line_reach(cursor_line);
@@ -648,9 +661,11 @@ static void region_up(int top, int bottom, int n) {
   for (int r = top; r <= bottom - n; r++) {
     memcpy(line_at(base + (u64)r), line_at(base + (u64)(r + n)),
            sizeof(lines[0]));
+    *wrapped_at(base + (u64)r) = *wrapped_at(base + (u64)(r + n));
   }
   for (int r = bottom - n + 1; r <= bottom; r++) {
     erase_cells(base + (u64)r, 0, TERM_MAX_COLS - 1);
+    *wrapped_at(base + (u64)r) = false;
   }
   dirty = true;
 }
@@ -663,9 +678,11 @@ static void region_down(int top, int bottom, int n) {
   for (int r = bottom; r >= top + n; r--) {
     memcpy(line_at(base + (u64)r), line_at(base + (u64)(r - n)),
            sizeof(lines[0]));
+    *wrapped_at(base + (u64)r) = *wrapped_at(base + (u64)(r - n));
   }
   for (int r = top; r < top + n; r++) {
     erase_cells(base + (u64)r, 0, TERM_MAX_COLS - 1);
+    *wrapped_at(base + (u64)r) = false;
   }
   dirty = true;
 }
@@ -856,6 +873,8 @@ static void csi_dispatch(char final) {
     }
     if (0 == mode) {
       erase_cells(cursor_line, cursor_col, cols - 1);
+      // The text ends here now, so it no longer runs on into the next line.
+      *wrapped_at(cursor_line) = false;
       for (int i = row + 1; i < rows; i++) {
         line_blank(top + (u64)i);
       }
@@ -874,8 +893,10 @@ static void csi_dispatch(char final) {
       erase_cells(cursor_line, 0, cursor_col);
     } else if (2 == mode) {
       erase_cells(cursor_line, 0, cols - 1);
+      *wrapped_at(cursor_line) = false;
     } else {
       erase_cells(cursor_line, cursor_col, cols - 1);
+      *wrapped_at(cursor_line) = false;
     }
     dirty = true;
     break;
@@ -1272,7 +1293,124 @@ static bool start_shell(void) {
   exit(1);
 }
 
+// The ring a resize wraps the text into, copied back over `lines`.
+static struct term_cell reflow_lines[TERM_SCROLLBACK][TERM_MAX_COLS];
+static bool reflow_wrapped[TERM_SCROLLBACK];
+
+// A space with no background of its own: what a line holds past its text.
+static bool cell_is_blank(const struct term_cell *c) {
+  if (' ' != c->ch) {
+    return false;
+  }
+  return 0 == (c->attr & (TERM_ATTR_BG_SET | TERM_ATTR_REVERSE));
+}
+
+// How far into the text of a logical line that starts at old line `from`
+// the cell at `col` of old line `line` is.
+static int reflow_offset(u64 from, int old_cols, u64 line, int col) {
+  return (int)(line - from) * old_cols + col;
+}
+
+// Joins each run of wrapped lines back into the one line of text it was
+// written as, and wraps that at `cols`. The cursor, the saved cursor, the
+// top of the screen and the view stay on the text they were on.
+static void term_reflow(int old_cols) {
+  u64 new_cursor_line = line_first;
+  int new_cursor_col = 0;
+  bool new_wrap_pending = false;
+  u64 new_saved_line = line_first;
+  int new_saved_col = 0;
+  u64 new_screen_base = line_first;
+  u64 new_view_top = line_first;
+
+  u64 to = line_first;
+  u64 end;
+  for (u64 from = line_first; from < line_next; from = end) {
+    // The logical line is old lines [from, end).
+    end = from + 1;
+    for (; end < line_next && *wrapped_at(end - 1); end++)
+      ;
+    const struct term_cell *last = line_at(end - 1);
+    int last_len = old_cols;
+    for (; last_len > 0 && cell_is_blank(&last[last_len - 1]); last_len--)
+      ;
+    int len = reflow_offset(from, old_cols, end - 1, last_len);
+
+    // Cells the new rows must hold: the text, and the cursors past its end.
+    int need = len;
+    if (cursor_line >= from && cursor_line < end) {
+      int at = reflow_offset(from, old_cols, cursor_line, cursor_col);
+      new_cursor_line = to + (u64)(at / cols);
+      new_cursor_col = at % cols;
+      new_wrap_pending = wrap_pending;
+      // No longer at the end of a row, the next character goes beside the
+      // last one rather than on the next row.
+      if (wrap_pending && new_cursor_col < cols - 1) {
+        new_cursor_col++;
+        new_wrap_pending = false;
+      }
+      if (at + 1 > need) {
+        need = at + 1;
+      }
+    }
+    if (saved_line >= from && saved_line < end) {
+      int at = reflow_offset(from, old_cols, saved_line, saved_col);
+      new_saved_line = to + (u64)(at / cols);
+      new_saved_col = at % cols;
+      if (at + 1 > need) {
+        need = at + 1;
+      }
+    }
+    if (screen_base >= from && screen_base < end) {
+      int at = reflow_offset(from, old_cols, screen_base, 0);
+      new_screen_base = to + (u64)(at / cols);
+    }
+    if (view_top >= from && view_top < end) {
+      int at = reflow_offset(from, old_cols, view_top, 0);
+      new_view_top = to + (u64)(at / cols);
+    }
+
+    int n = (need + cols - 1) / cols;
+    if (n < 1) {
+      n = 1;
+    }
+    for (int r = 0; r < n; r++) {
+      cells_blank(reflow_lines[(to + (u64)r) % TERM_SCROLLBACK]);
+      reflow_wrapped[(to + (u64)r) % TERM_SCROLLBACK] = (r < n - 1);
+    }
+    for (int i = 0; i < len; i++) {
+      u64 dst = (to + (u64)(i / cols)) % TERM_SCROLLBACK;
+      reflow_lines[dst][i % cols] =
+          line_at(from + (u64)(i / old_cols))[i % old_cols];
+    }
+    to += (u64)n;
+  }
+
+  memcpy(lines, reflow_lines, sizeof(lines));
+  memcpy(line_wrapped, reflow_wrapped, sizeof(line_wrapped));
+  // A narrower window takes more lines, and the oldest fall out of the ring.
+  if (to - line_first > TERM_SCROLLBACK) {
+    line_first = to - TERM_SCROLLBACK;
+  }
+  line_next = to;
+  cursor_line = new_cursor_line;
+  cursor_col = new_cursor_col;
+  wrap_pending = new_wrap_pending;
+  saved_line = new_saved_line;
+  saved_col = new_saved_col;
+  screen_base = new_screen_base;
+  view_top = new_view_top;
+  if (cursor_line < line_first) {
+    cursor_line = line_first;
+  }
+  if (saved_line < line_first) {
+    saved_line = line_first;
+  }
+  // line_reach() pulls screen_base and view_top up to line_first.
+}
+
 static void term_fit_grid(void) {
+  int cols_was = cols;
   cols = ((int)win.width - 2 * pad) / cell_w;
   rows = ((int)win.height - 2 * pad) / cell_h;
   if (cols > TERM_MAX_COLS) {
@@ -1289,9 +1427,9 @@ static void term_fit_grid(void) {
   }
   pad_x = pad;
   pad_y = pad;
-  // Only the column needs clamping: cursor_line is a buffer coordinate.
-  if (cursor_col >= cols) {
-    cursor_col = cols - 1;
+  // The first fit, from main(), has no text laid out yet.
+  if (0 != cols_was && cols != cols_was) {
+    term_reflow(cols_was);
   }
   scroll_top = 0;
   scroll_bottom = rows - 1;
