@@ -67,6 +67,11 @@ struct fs_server_request {
   // request is answered.
   const struct fs_buf_range *ranges;
   size_t range_count;
+  // READ_BUF, READ_BUFV, WRITE_BUF: what ops->buffer_attached() returned
+  // for the client's buffer, NULL if nothing.
+  void *buffer_ctx;
+  // READ_BUF, WRITE_BUF: where in the client's buffer `buf` lies.
+  size_t buffer_offset;
 
   // The bytes put at `buf` or `out` (READ, GETDENT, CTL) or written (WRITE).
   size_t length;
@@ -162,6 +167,15 @@ struct fs_server_ops {
 
   // Never reached on a connection without read access.
   err_t (*watch)(struct fs_server_request *r);
+
+  // A client made the first `length` bytes of shared-memory object `shm` a
+  // buffer. What this returns comes back as r->buffer_ctx on every transfer
+  // in that buffer, and to buffer_detached() once the buffer has ended and
+  // no transfer in it is left. NULL: the server leaves the buffer alone, and
+  // buffer_detached() is not called for it. `shm` stays libfsserver's.
+  // Optional, both or neither.
+  void *(*buffer_attached)(int shm, size_t length);
+  void (*buffer_detached)(void *ctx);
 };
 
 // For FS_OP_READ, FS_OP_GETDENT or FS_OP_CTL: the op's output pointer (`buf`,

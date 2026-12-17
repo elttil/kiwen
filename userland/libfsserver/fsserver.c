@@ -253,6 +253,8 @@ struct fs_server_buffer {
   size_t length;
   // READ_BUFs and WRITE_BUFs not yet completed.
   u32 in_flight;
+  // What ops->buffer_attached() returned for it.
+  void *ctx;
 };
 static struct fs_server_buffer g_buffers[FS_SERVER_MAX_BUFFERS];
 
@@ -297,7 +299,12 @@ static struct fs_server_receive *receive_free(void) {
   return b;
 }
 
+static const struct fs_server_ops *g_ops;
+
 static void buffer_release(struct fs_server_buffer *b) {
+  if (b->ctx) {
+    g_ops->buffer_detached(b->ctx);
+  }
   (void)sa_munmap(b->base, b->length);
   sa_close(b->shm);
   b->in_use = false;
@@ -347,6 +354,10 @@ static err_t buffer_attach(struct fs_server_entry *conn, int shm, u64 length,
     b->base = base;
     b->length = length;
     b->in_flight = 0;
+    b->ctx = NULL;
+    if (g_ops->buffer_attached) {
+      b->ctx = g_ops->buffer_attached(shm, length);
+    }
     *out_id = (u64)i;
     return ERROR_SUCCESS;
   }
@@ -934,8 +945,6 @@ bool fs_dirents_put(struct fs_dirents *out, u64 d_off, u32 ino,
   return true;
 }
 
-static const struct fs_server_ops *g_ops;
-
 static bool op_takes_od(i32 op) {
   switch (op) {
   case FS_OP_OPEN:
@@ -1031,6 +1040,8 @@ static void handle_read_buf(struct fs_server_request *r, struct fs_request *req,
   }
   buffer->in_flight++;
   r->transfer = buffer;
+  r->buffer_ctx = buffer->ctx;
+  r->buffer_offset = req->buffer_offset;
   r->buf = at;
   r->count = req->arg < g_transfer_max ? req->arg : g_transfer_max;
   run_read(r, req);
@@ -1085,6 +1096,7 @@ static void handle_read_bufv(struct fs_server_request *r,
   }
   buffer->in_flight++;
   r->transfer = buffer;
+  r->buffer_ctx = buffer->ctx;
   r->buf = buffer->base;
   r->count = total < g_transfer_max ? total : g_transfer_max;
   // The ranges lie in the received request, held until it is answered.
@@ -1134,6 +1146,8 @@ static void handle_write_buf(struct fs_server_request *r,
   }
   buffer->in_flight++;
   r->transfer = buffer;
+  r->buffer_ctx = buffer->ctx;
+  r->buffer_offset = req->buffer_offset;
   r->buf = at;
   r->count = req->arg < g_transfer_max ? req->arg : g_transfer_max;
   run_write(r, req);
