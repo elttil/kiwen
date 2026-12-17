@@ -71,6 +71,9 @@ int stat(const char *path, struct stat *buf);
 int fstat(int od, struct stat *buf);
 int mkdir(const char *path, mode_t mode);
 int lstat(const char *path, struct stat *buf);
+// stat() of `path` relative to the open directory `dir`, resolved as
+// openat() resolves it. `flags` is 0 or AT_SYMLINK_NOFOLLOW.
+int fstatat(int dir, const char *path, struct stat *buf, int flags);
 mode_t umask(mode_t mask);
 int chmod(const char *path, mode_t mode);
 int fchmod(int od, mode_t mode);

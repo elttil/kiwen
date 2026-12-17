@@ -48,9 +48,11 @@ struct flock {
 
 int open(const char *file, int flags, ...);
 
-// As `dir` in openat(): the path is relative to the working directory, as
-// open()'s is.
+// As `dir` in openat() and fstatat(): the path is relative to the working
+// directory, as open()'s is.
 #define AT_FDCWD (-100)
+// No filesystem here has symbolic links, so this flag changes nothing.
+#define AT_SYMLINK_NOFOLLOW 0x100
 
 // open() of `file` relative to the open directory `dir`. An absolute `file`
 // ignores `dir`. The open is sent on `dir`'s own connection, so it reaches
