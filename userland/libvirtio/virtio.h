@@ -80,15 +80,26 @@ void virtio_device_fault(struct virtio_ctx *ctx) __attribute__((noreturn));
 
 err_t virtq_init(struct virtio_ctx *ctx, u16 queue, struct virtq_ctx *q,
                  size_t buffer_size, u16 desc_flags);
+// The rings only: every descriptor starts free and describes no memory, and
+// the caller fills in each one's addr, len, flags and next before pushing
+// it. virtq_get_address() and virtq_get_used() mean nothing on such a queue;
+// finished requests come back through virtq_get_used_chain().
+err_t virtq_init_rings(struct virtio_ctx *ctx, u16 queue, struct virtq_ctx *q);
 void virtq_add_free(struct virtq_ctx *ctx, u16 id);
 bool virtq_pop_free(struct virtq_ctx *ctx, u16 *out_id);
 u8 *virtq_get_address(struct virtq_ctx *ctx, u16 id);
 bool virtq_get_used(struct virtq_ctx *ctx, u16 *out_id, u8 **out_buf,
                     u32 *out_len);
+// The next chain the device has finished: the id of its first descriptor,
+// and how many bytes the device wrote into it. False if there is none.
+bool virtq_get_used_chain(struct virtq_ctx *ctx, u16 *out_id, u32 *out_len);
 void virtq_refill(struct virtq_ctx *ctx);
 void virtq_push(struct virtq_ctx *ctx, u16 id);
 void virtq_kick(struct virtq_ctx *ctx);
 void virtq_set_interrupts(struct virtq_ctx *ctx, bool enabled);
 // Before virtq_init() enables the queue. False if the device refused it.
 bool virtq_set_msix_entry(struct virtio_ctx *ctx, u16 queue, u16 entry);
+// Before virtq_init(), which takes whatever size the queue has: a queue of
+// more than `max` descriptors, a power of two, is shrunk to `max`.
+void virtq_limit_size(struct virtio_ctx *ctx, u16 queue, u16 max);
 #endif

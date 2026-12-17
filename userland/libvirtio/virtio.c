@@ -64,8 +64,7 @@ u8 *virtq_get_address(struct virtq_ctx *ctx, u16 id) {
   return (u8 *)ctx->data_dma.virt + ctx->buffer_size * id;
 }
 
-bool virtq_get_used(struct virtq_ctx *ctx, u16 *out_id, u8 **out_buf,
-                    u32 *out_len) {
+bool virtq_get_used_chain(struct virtq_ctx *ctx, u16 *out_id, u32 *out_len) {
   if (ctx->last_used == used_idx(ctx)) {
     return false;
   }
@@ -78,6 +77,18 @@ bool virtq_get_used(struct virtq_ctx *ctx, u16 *out_id, u8 **out_buf,
     LOG("queue %u: device used descriptor %u of %u\n", ctx->index, id,
         (unsigned)ctx->queue_size);
     virtio_device_fault(ctx->ctx);
+  }
+  *out_id = id;
+  *out_len = len;
+  return true;
+}
+
+bool virtq_get_used(struct virtq_ctx *ctx, u16 *out_id, u8 **out_buf,
+                    u32 *out_len) {
+  u16 id;
+  u32 len;
+  if (!virtq_get_used_chain(ctx, &id, &len)) {
+    return false;
   }
   if (len > ctx->buffer_size) {
     LOG("queue %u: device used %u bytes of a %u-byte buffer\n", ctx->index, len,
@@ -129,8 +140,18 @@ bool virtq_set_msix_entry(struct virtio_ctx *ctx, u16 queue, u16 entry) {
   return entry == cfg->queue_msix_vector;
 }
 
-err_t virtq_init(struct virtio_ctx *ctx, u16 queue, struct virtq_ctx *q,
-                 size_t buffer_size, u16 desc_flags) {
+void virtq_limit_size(struct virtio_ctx *ctx, u16 queue, u16 max) {
+  volatile struct virtio_pci_common_cfg *cfg = ctx->virtio_cfg;
+  cfg->queue_select = queue;
+  if (cfg->queue_size > max) {
+    cfg->queue_size = max;
+  }
+}
+
+// The rings of queue `queue`, as long as the device makes it, with every
+// descriptor free and describing nothing. Not enabled yet.
+static err_t virtq_alloc_rings(struct virtio_ctx *ctx, u16 queue,
+                               struct virtq_ctx *q) {
   q->ctx = ctx;
   q->index = queue;
   volatile struct virtio_pci_common_cfg *cfg = ctx->virtio_cfg;
@@ -146,13 +167,8 @@ err_t virtq_init(struct virtio_ctx *ctx, u16 queue, struct virtq_ctx *q,
     LOG("queue %u pci_dma_alloc failed: %s (%d)\n", queue, error_name(e), e);
     return e;
   }
-  if (ERROR_SUCCESS != (e = pci_dma_alloc(ctx->device, n * buffer_size,
-                                          PCI_DMA_LIMIT_64BIT, &q->data_dma))) {
-    LOG("pci_dma_alloc failed: %s (%d)\n", error_name(e), e);
-    return e;
-  }
   q->queue_size = n;
-  q->buffer_size = buffer_size;
+  q->buffer_size = 0;
   q->last_used = 0;
   q->num_free = 0;
 
@@ -163,18 +179,53 @@ err_t virtq_init(struct virtio_ctx *ctx, u16 queue, struct virtq_ctx *q,
   q->avail->flags = VIRTQ_AVAIL_F_NO_INTERRUPT;
 
   for (u16 i = 0; i < n; i++) {
-    q->desc[i].addr = q->data_dma.device_addr + buffer_size * i;
-    q->desc[i].len = buffer_size;
-    q->desc[i].flags = desc_flags;
     virtq_add_free(q, i);
   }
+  return ERROR_SUCCESS;
+}
 
+// Tells the device where the rings are, and turns the queue on.
+static void virtq_enable(struct virtq_ctx *q) {
+  volatile struct virtio_pci_common_cfg *cfg = q->ctx->virtio_cfg;
+  u16 n = (u16)q->queue_size;
+  cfg->queue_select = q->index;
   write64(&cfg->queue_desc, q->dma.device_addr);
   write64(&cfg->queue_driver, q->dma.device_addr + virtq_avail_offset(n));
   write64(&cfg->queue_device, q->dma.device_addr + virtq_used_offset(n));
-  q->notify = (volatile le16 *)(ctx->notify_base +
-                                cfg->queue_notify_off * ctx->notify_mult);
+  q->notify = (volatile le16 *)(q->ctx->notify_base +
+                                cfg->queue_notify_off * q->ctx->notify_mult);
   cfg->queue_enable = 1;
+}
+
+err_t virtq_init_rings(struct virtio_ctx *ctx, u16 queue, struct virtq_ctx *q) {
+  err_t e;
+  if (ERROR_SUCCESS != (e = virtq_alloc_rings(ctx, queue, q))) {
+    return e;
+  }
+  virtq_enable(q);
+  return ERROR_SUCCESS;
+}
+
+err_t virtq_init(struct virtio_ctx *ctx, u16 queue, struct virtq_ctx *q,
+                 size_t buffer_size, u16 desc_flags) {
+  err_t e;
+  if (ERROR_SUCCESS != (e = virtq_alloc_rings(ctx, queue, q))) {
+    return e;
+  }
+  u16 n = (u16)q->queue_size;
+  if (ERROR_SUCCESS != (e = pci_dma_alloc(ctx->device, n * buffer_size,
+                                          PCI_DMA_LIMIT_64BIT, &q->data_dma))) {
+    LOG("pci_dma_alloc failed: %s (%d)\n", error_name(e), e);
+    return e;
+  }
+  q->buffer_size = buffer_size;
+
+  for (u16 i = 0; i < n; i++) {
+    q->desc[i].addr = q->data_dma.device_addr + buffer_size * i;
+    q->desc[i].len = buffer_size;
+    q->desc[i].flags = desc_flags;
+  }
+  virtq_enable(q);
   return ERROR_SUCCESS;
 }
 
