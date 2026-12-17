@@ -234,7 +234,7 @@ static err_t send_open(int fd, const char *path, int flags, int offered_reader,
   if (strlen(path) >= FS_PATH_MAX) {
     return ERROR_INVALID_ARGUMENT;
   }
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_OPEN;
   g_req.arg = (u64)flags;
   strlcpy(g_req.path, path, sizeof(g_req.path));
@@ -325,7 +325,7 @@ int open_result(int reply_od, int connection) {
 }
 
 int pread_async(int fd, size_t count, size_t offset, int *out_reply_od) {
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_READ;
   g_req.arg = count;
   g_req.offset = offset;
@@ -567,7 +567,7 @@ int pwrite_async(int fd, const void *buf, size_t count, size_t offset,
     count = FS_DATA_MAX;
   }
 
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_WRITE;
   g_req.arg = count;
   g_req.offset = offset;
@@ -631,7 +631,7 @@ static err_t fs_write_once_impl(int fd, const void *buf, size_t count,
     count = FS_DATA_MAX;
   }
 
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_WRITE;
   g_req.arg = count;
   g_req.offset = offset;
@@ -654,7 +654,7 @@ static err_t fs_read_once_impl(int fd, void *buf, size_t count, size_t offset,
     count = FS_DATA_MAX;
   }
 
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_READ;
   g_req.arg = count;
   g_req.offset = offset;
@@ -730,7 +730,7 @@ err_t fs_control_once(int fd, const void *in, size_t in_len, void *out,
     return ERROR_INVALID_ARGUMENT;
   }
 
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_CTL;
   g_req.arg = in_len;
   if (in_len) {
@@ -843,7 +843,7 @@ err_t fs_control_result(int reply_od, void *out, size_t out_max,
 }
 
 err_t fs_setfl_once(int fd, int flags) {
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_SETFL;
   g_req.arg = (u64)(flags & O_NONBLOCK);
 
@@ -857,7 +857,7 @@ err_t fs_setfl_once(int fd, int flags) {
 
 err_t fs_getdents_once(int fd, u64 cookie, void *buf, size_t size,
                        size_t *out_len) {
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_GETDENT;
   g_req.arg = size;
   g_req.offset = cookie;
@@ -891,7 +891,7 @@ static err_t fs_path_op_once(int fd, int op, const char *path, u64 arg) {
   if (strlen(path) >= FS_PATH_MAX) {
     return ERROR_INVALID_ARGUMENT;
   }
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = op;
   g_req.arg = arg;
   strlcpy(g_req.path, path, FS_PATH_MAX);
@@ -920,7 +920,7 @@ err_t fs_rename_once(int fd, const char *from, const char *to) {
   if (strlen(from) >= FS_PATH_MAX || strlen(to) >= FS_PATH_MAX) {
     return ERROR_INVALID_ARGUMENT;
   }
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE + FS_PATH_MAX);
   g_req.op = FS_OP_RENAME;
   strlcpy(g_req.path, from, FS_PATH_MAX);
   strlcpy((char *)g_req.data + FS_PATH_MAX, to, FS_PATH_MAX);
@@ -934,7 +934,7 @@ err_t fs_rename_once(int fd, const char *from, const char *to) {
 }
 
 err_t fs_truncate_once(int fd, u64 length) {
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_TRUNCATE;
   g_req.offset = length;
 
@@ -947,7 +947,7 @@ err_t fs_truncate_once(int fd, u64 length) {
 }
 
 err_t fs_chmod_once(int fd, int mode) {
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_CHMOD;
   g_req.arg = (u64)mode;
 
@@ -960,7 +960,7 @@ err_t fs_chmod_once(int fd, int mode) {
 }
 
 err_t fs_sync_once(int fd) {
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_SYNC;
 
   u64 reply_len;
@@ -972,7 +972,7 @@ err_t fs_sync_once(int fd) {
 }
 
 err_t fs_stat_once(int fd, struct stat *out) {
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_STAT;
 
   u64 reply_len;
@@ -991,7 +991,7 @@ err_t fs_stat_once(int fd, struct stat *out) {
 }
 
 err_t fs_seek_once(int fd, i64 offset, int whence, u64 *out_position) {
-  memset(&g_req, 0, sizeof(g_req));
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
   g_req.op = FS_OP_SEEK;
   g_req.arg = (u64)whence;
   g_req.offset = (u64)offset;
