@@ -261,6 +261,9 @@ int fs_server_current_oflags(void);
 // Connection `to` also holds every buffer `from` holds now, under the same
 // handles. A buffer lasts until its last holder detaches it or closes.
 void fs_server_inherit_buffers(int from, int to);
+// Connection `to` also holds `from`'s buffer `handle`, under the same handle.
+// False if either connection is unknown or `from` does not hold `handle`.
+bool fs_server_inherit_buffer(int from, int to, u64 handle);
 
 // While held, `od`'s requests wait in its channel undispatched, and its
 // readiness and parked polls are kept. A held connection's EOF waits too.

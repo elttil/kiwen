@@ -131,7 +131,8 @@ struct fs_buf_range {
 struct fs_request {
   i32 op;
   u32 reserved;
-  u64 handle; // READ/WRITE/CLOSE: which handle to operate on.
+  u64 handle; // READ/WRITE/CLOSE: which handle to operate on. OPEN: a buffer
+              // handle the new connection also holds, 0 for none.
   u64 arg;    // OPEN: flags. READ: requested length. WRITE: data length.
   u64 offset; // READ/WRITE: byte offset into the resource, or
               // FS_OFFSET_CURSOR. SEEK: a signed distance. GETDENT: a

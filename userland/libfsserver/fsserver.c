@@ -370,7 +370,8 @@ static err_t buffer_attach(struct fs_server_entry *conn, int shm, u64 length,
     if (g_ops->buffer_attached) {
       b->ctx = g_ops->buffer_attached(shm, length);
     }
-    *out_id = (u64)i;
+    // 1-based so 0 means "no buffer" on FS_OP_OPEN.
+    *out_id = (u64)i + 1;
     return ERROR_SUCCESS;
   }
   return ERROR_EXHAUSTED;
@@ -378,13 +379,14 @@ static err_t buffer_attach(struct fs_server_entry *conn, int shm, u64 length,
 
 static struct fs_server_buffer *buffer_find(const struct fs_server_entry *conn,
                                             u64 id) {
-  if (id >= FS_SERVER_MAX_BUFFERS) {
+  if (0 == id || id > FS_SERVER_MAX_BUFFERS) {
     return NULL;
   }
-  if (!buffer_held(conn->buffers, id)) {
+  u64 idx = id - 1;
+  if (!buffer_held(conn->buffers, idx)) {
     return NULL;
   }
-  return &g_buffers[id];
+  return &g_buffers[idx];
 }
 
 // The buffer and address a READ_BUF or WRITE_BUF names, false unless all of
@@ -667,6 +669,24 @@ void fs_server_inherit_buffers(int from, int to) {
   }
 }
 
+bool fs_server_inherit_buffer(int from, int to, u64 handle) {
+  struct fs_server_entry *parent = find_client(from);
+  struct fs_server_entry *child = find_client(to);
+  if (!parent || !child) {
+    return false;
+  }
+  struct fs_server_buffer *b = buffer_find(parent, handle);
+  if (!b) {
+    return false;
+  }
+  u64 idx = handle - 1;
+  if (!buffer_held(child->buffers, idx)) {
+    b->holders++;
+    child->buffers[idx / 64] |= (u64)1 << (idx % 64);
+  }
+  return true;
+}
+
 // Requests are reused, never freed: one in flight per waiting client.
 static struct fs_server_request *g_free_requests;
 
@@ -744,6 +764,9 @@ bool fs_server_complete(struct fs_server_request *r, err_t status) {
   case FS_OP_OPEN:
     if (ERROR_SUCCESS == status && -1 != r->server) {
       register_new_conn(r->server, r->flags);
+      if (0 != r->handle) {
+        fs_server_inherit_buffer(r->connection, r->server, r->handle);
+      }
     }
     break;
   case FS_OP_READ:
@@ -1005,6 +1028,13 @@ static void handle_open(struct fs_server_request *r, struct fs_request *req,
   // Without this a read-only connection hands out read-write children,
   // so a caller can reopen its way back to the access it was denied.
   r->flags = (int)req->arg & (r->conn->oflags | ~O_ACCMODE);
+  if (0 != req->handle) {
+    if (!buffer_find(r->conn, req->handle)) {
+      fs_server_complete(r, ERROR_INVALID_ARGUMENT);
+      return;
+    }
+    r->handle = req->handle;
+  }
   if (!request_path(r, req, body_len)) {
     fs_server_complete(r, ERROR_NO_FILE);
     return;
@@ -1262,7 +1292,8 @@ static void handle_detach(struct fs_server_request *r, struct fs_request *req) {
     fs_server_complete(r, ERROR_INVALID_ARGUMENT);
     return;
   }
-  r->conn->buffers[id / 64] &= ~((u64)1 << (id % 64));
+  u64 idx = id - 1;
+  r->conn->buffers[idx / 64] &= ~((u64)1 << (idx % 64));
   buffer_unhold(b);
   fs_server_complete(r, ERROR_SUCCESS);
 }
