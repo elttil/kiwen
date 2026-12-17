@@ -36,7 +36,7 @@ struct input_key {
 _Static_assert(4 == sizeof(struct input_key), "input_key is ABI");
 
 // What a read of a mouse source gives: one struct input_mouse for every
-// movement or button change, in order.
+// movement, wheel turn or button change, in order.
 
 #define INPUT_MOUSE_LEFT (1 << 0)
 #define INPUT_MOUSE_RIGHT (1 << 1)
@@ -46,9 +46,10 @@ struct input_mouse {
   // How far the mouse moved since the previous event, y growing downwards.
   // Where the pointer is on a screen is the reader's to keep.
   i32 dx, dy;
+  i32 wheel;  // notches, positive towards the user
   u8 buttons; // INPUT_MOUSE_* held once it has moved
   u8 reserved[3];
 };
-_Static_assert(12 == sizeof(struct input_mouse), "input_mouse is ABI");
+_Static_assert(16 == sizeof(struct input_mouse), "input_mouse is ABI");
 
 #endif // SYS_INPUTPROTO_H

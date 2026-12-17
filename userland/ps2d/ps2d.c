@@ -141,8 +141,10 @@ static void handle_keyboard_byte(u8 c) {
 }
 
 static u8 mouse_cycle = 0;
-static u8 mouse_bytes[3];
+static u8 mouse_bytes[4];
 static u8 mouse_buttons;
+// 4 with the IntelliMouse wheel.
+static u8 mouse_packet_size = 3;
 
 #define MOUSE_EVENT_MAX 32
 static struct input_mouse mouse_events[MOUSE_EVENT_MAX];
@@ -157,6 +159,7 @@ static void mouse_push(struct input_mouse ev, bool is_motion) {
         &mouse_events[(mouse_head + mouse_count - 1) % MOUSE_EVENT_MAX];
     tail->dx += ev.dx;
     tail->dy += ev.dy;
+    tail->wheel += ev.wheel;
     return;
   }
   mouse_tail_is_motion = is_motion;
@@ -178,43 +181,43 @@ static bool mouse_pop(struct input_mouse *out) {
   return true;
 }
 
+static void handle_mouse_packet(void) {
+  int16_t dx = mouse_bytes[1];
+  int16_t dy = mouse_bytes[2];
+  if (mouse_bytes[0] & (1 << 4)) {
+    dx |= 0xFF00;
+  }
+  if (mouse_bytes[0] & (1 << 5)) {
+    dy |= 0xFF00;
+  }
+  // The packet's y grows upwards.
+  struct input_mouse e = {.dx = dx, .dy = -dy};
+  if (4 == mouse_packet_size) {
+    e.wheel = (i8)mouse_bytes[3];
+  }
+  // Bits 0 to 2 are left, right and middle, as INPUT_MOUSE_* are.
+  e.buttons = mouse_bytes[0] & 0x7;
+  bool is_motion = e.buttons == mouse_buttons;
+  if (is_motion && 0 == e.dx && 0 == e.dy && 0 == e.wheel) {
+    return;
+  }
+  mouse_push(e, is_motion);
+  mouse_buttons = e.buttons;
+}
+
 static void handle_mouse_byte(u8 b) {
-  switch (mouse_cycle) {
-  case 0:
-    mouse_bytes[0] = b;
-    if (!(b & (1 << 3))) {
-      mouse_cycle = 0;
-      break;
-    }
-    mouse_cycle = 1;
-    break;
-  case 1:
-    mouse_bytes[1] = b;
-    mouse_cycle = 2;
-    break;
-  case 2: {
-    mouse_bytes[2] = b;
-    int16_t dx = mouse_bytes[1];
-    int16_t dy = mouse_bytes[2];
-    if (mouse_bytes[0] & (1 << 4)) {
-      dx |= 0xFF00;
-    }
-    if (mouse_bytes[0] & (1 << 5)) {
-      dy |= 0xFF00;
-    }
-    // The packet's y grows upwards.
-    struct input_mouse e = {.dx = dx, .dy = -dy};
-    // Bits 0 to 2 are left, right and middle, as INPUT_MOUSE_* are.
-    e.buttons = mouse_bytes[0] & 0x7;
-    bool is_motion = e.buttons == mouse_buttons;
-    if (!is_motion || 0 != dx || 0 != dy) {
-      mouse_push(e, is_motion);
-      mouse_buttons = e.buttons;
-    }
-    mouse_cycle = 0;
-    break;
+  // Bit 3 of the first byte is always set: a byte without it is not the
+  // start of a packet.
+  if (0 == mouse_cycle && !(b & (1 << 3))) {
+    return;
   }
+  mouse_bytes[mouse_cycle] = b;
+  mouse_cycle++;
+  if (mouse_cycle < mouse_packet_size) {
+    return;
   }
+  mouse_cycle = 0;
+  handle_mouse_packet();
 }
 
 static void ps2_wait_for_write(void) {
@@ -277,6 +280,44 @@ static u8 ps2_mouse_call_arg(u8 command) {
   u8 v = 0;
   port_in(ps2d_data_port, &v);
   return v;
+}
+
+static u8 ps2_read(void) {
+  ps2_wait_for_read();
+  u8 v = 0;
+  port_in(ps2d_data_port, &v);
+  return v;
+}
+
+static void ps2_mouse_set_rate(u8 samples_per_second) {
+  ps2_mouse_call_arg(0xF3); // set sample rate
+  ps2_mouse_call_arg(samples_per_second);
+}
+
+// Sets mouse_packet_size from the mouse's ID. False for an ID whose packets
+// we do not know.
+static bool ps2_mouse_detect_wheel(void) {
+  // The IntelliMouse knock: a mouse with a wheel then answers Get ID with 3.
+  ps2_mouse_set_rate(200);
+  ps2_mouse_set_rate(100);
+  ps2_mouse_set_rate(80);
+  ps2_mouse_call_arg(0xF2); // get ID
+  u8 id = ps2_read();
+  // Back to the rate 0xF6 set.
+  ps2_mouse_set_rate(100);
+  switch (id) {
+  case 0x00:
+    mouse_packet_size = 3;
+    LOG("mouse has no wheel\n");
+    return true;
+  case 0x03:
+    mouse_packet_size = 4;
+    LOG("mouse has a wheel\n");
+    return true;
+  default:
+    LOG("mouse answered Get ID with %02x, an ID we do not know\n", id);
+    return false;
+  }
 }
 
 static u8 read_config(void) {
@@ -347,7 +388,10 @@ static bool ps2_controller_init(void) {
   }
 
   ps2_mouse_call_arg(0xF6); // set mouse defaults
-  ps2_mouse_call_arg(0xF4); // enable mouse data streaming
+  // A mouse whose packets we cannot read is left silent.
+  if (ps2_mouse_detect_wheel()) {
+    ps2_mouse_call_arg(0xF4); // enable mouse data streaming
+  }
 
   ps2_command(0xAE); // enable port1
   ps2_command(0xA8); // enable port2

@@ -25,6 +25,7 @@
 #define SYN_REPORT 0
 #define REL_X 0
 #define REL_Y 1
+#define REL_WHEEL 8
 #define KEY_ESC 1
 #define BTN_LEFT 0x110
 #define BTN_RIGHT 0x111
@@ -121,6 +122,7 @@ static void mouse_push(struct input_mouse ev, bool is_motion) {
         &mouse_events[(mouse_head + mouse_count - 1) % MOUSE_EVENT_MAX];
     tail->dx += ev.dx;
     tail->dy += ev.dy;
+    tail->wheel += ev.wheel;
     return;
   }
   mouse_tail_is_motion = is_motion;
@@ -150,7 +152,7 @@ static bool has_pointer;
 static bool key_down[CFG_BITS];
 
 // The frame being built until SYN_REPORT ends it.
-static i32 frame_dx, frame_dy;
+static i32 frame_dx, frame_dy, frame_wheel;
 static u8 frame_buttons;
 // The buttons of the last frame that went out.
 static u8 mouse_buttons;
@@ -200,12 +202,13 @@ static void handle_key(u16 code, u32 value) {
 }
 
 static void handle_frame_end(void) {
-  struct input_mouse e = {.dx = frame_dx, .dy = frame_dy};
+  struct input_mouse e = {.dx = frame_dx, .dy = frame_dy, .wheel = frame_wheel};
   e.buttons = frame_buttons;
   frame_dx = 0;
   frame_dy = 0;
+  frame_wheel = 0;
   bool is_motion = e.buttons == mouse_buttons;
-  if (is_motion && 0 == e.dx && 0 == e.dy) {
+  if (is_motion && 0 == e.dx && 0 == e.dy && 0 == e.wheel) {
     return;
   }
   mouse_push(e, is_motion);
@@ -223,11 +226,20 @@ static void handle_event(const struct virtio_input_event *ev) {
     handle_key(ev->code, ev->value);
     break;
   case EV_REL:
-    // REL_WHEEL and the rest have no field in struct input_mouse.
-    if (REL_X == ev->code) {
+    // REL_HWHEEL and the rest have no field in struct input_mouse.
+    switch (ev->code) {
+    case REL_X:
       frame_dx += (i32)ev->value;
-    } else if (REL_Y == ev->code) {
+      break;
+    case REL_Y:
       frame_dy += (i32)ev->value;
+      break;
+    case REL_WHEEL:
+      // Positive away from the user.
+      frame_wheel -= (i32)ev->value;
+      break;
+    default:
+      break;
     }
     break;
   default:
