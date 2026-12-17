@@ -149,6 +149,37 @@ static u32 rx_frame_len(u32 len) {
 // Answers `r` with the oldest received frame and gives its buffer back, false
 // when there is none.
 static bool rx_answer(struct fs_server_request *r) {
+  if (r->ranges) {
+    size_t count = 0;
+    for (; count < r->range_count; count++) {
+      size_t cap = r->ranges[count].length;
+      if (cap < sizeof(u16)) {
+        break;
+      }
+      u16 id;
+      u8 *p;
+      u32 len;
+      if (!virtq_get_used(&recv, &id, &p, &len)) {
+        break;
+      }
+      size_t n = rx_frame_len(len);
+      if (n > cap - sizeof(u16)) {
+        n = cap - sizeof(u16);
+      }
+      u8 *dst = (u8 *)r->buf + r->ranges[count].buffer_offset;
+      u16 frame_len = (u16)n;
+      memcpy(dst, &frame_len, sizeof(frame_len));
+      memcpy(dst + sizeof(frame_len), p + sizeof(struct virtio_net_hdr), n);
+      virtq_push(&recv, id);
+      recv_pushed = true;
+    }
+    if (0 == count) {
+      return false;
+    }
+    r->length = count;
+    fs_server_complete(r, ERROR_SUCCESS);
+    return true;
+  }
   u16 id;
   u8 *p;
   u32 len;
@@ -369,6 +400,7 @@ static void tx_direct_frame(struct tx_request *t,
 // One frame per range. tx_complete() answers once the device has sent them.
 static err_t tx_direct(struct fs_server_request *r,
                        const struct fs_buf_range *ranges, size_t n) {
+  tx_complete();
   const struct direct_buffer *b = r->buffer_ctx;
   struct tx_request *t = tx_request_take();
   // The extra frame keeps tx_wait() from answering before all are queued.
@@ -489,6 +521,7 @@ static void virtio_netd_arm_irq(void) {
 static const struct fs_server_ops virtio_netd_ops = {
     .open = NULL,
     .read = virtio_netd_read,
+    .read_bufv = virtio_netd_read,
     .write = virtio_netd_write,
     .write_bufv = virtio_netd_write_bufv,
     .ctl = virtio_netd_ctl,
