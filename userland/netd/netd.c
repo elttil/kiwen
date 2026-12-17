@@ -402,5 +402,6 @@ int main(int argc, char **argv) {
   fs_server_set_own_output(FS_OP_READ);
   fs_server_set_own_output(FS_OP_CTL);
   fs_server_set_offsets(FS_SERVER_OFFSETS_STREAM);
+  fs_server_set_transfer_max(SIZE_MAX);
   fs_server_run(server_channels, 1, &netd_ops, netd_poll);
 }

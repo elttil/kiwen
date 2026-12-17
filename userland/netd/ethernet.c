@@ -49,12 +49,18 @@ struct nic_tx {
   struct fs_buffer_request request;
 };
 static struct nic_tx nic_tx[NIC_TX_SLOTS];
+static size_t nic_tx_in_flight;
+static int nic_tx_cursor;
 
 _Static_assert(NIC_TX_SLOTS <= FS_BUFV_MAX,
                "every queued frame fits one write");
 static struct fs_buf_range nic_tx_queue[NIC_TX_SLOTS];
 static int nic_tx_queue_slot[NIC_TX_SLOTS];
 static size_t nic_tx_queued;
+
+size_t ethernet_tx_available(void) {
+  return NIC_TX_SLOTS - nic_tx_in_flight;
+}
 
 static void nic_tx_reap(int od) {
   bool collected = false;
@@ -66,6 +72,7 @@ static void nic_tx_reap(int od) {
       continue;
     }
     nic_tx[i].in_use = false;
+    nic_tx_in_flight--;
     if (collected) {
       continue;
     }
@@ -88,8 +95,13 @@ static void nic_tx_reap(int od) {
 }
 
 static int nic_tx_free(void) {
-  for (int i = 0; i < NIC_TX_SLOTS; i++) {
+  if (nic_tx_in_flight >= NIC_TX_SLOTS) {
+    return -1;
+  }
+  for (int k = 0; k < NIC_TX_SLOTS; k++) {
+    int i = (nic_tx_cursor + k) % NIC_TX_SLOTS;
     if (!nic_tx[i].in_use) {
+      nic_tx_cursor = (i + 1) % NIC_TX_SLOTS;
       return i;
     }
   }
@@ -108,6 +120,7 @@ static bool nic_tx_watch(int i, struct fs_buffer_request pending) {
     return false;
   }
   nic_tx[i] = (struct nic_tx){.in_use = true, .request = pending};
+  nic_tx_in_flight++;
   return true;
 }
 
@@ -143,6 +156,7 @@ void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
 
   if (nic_buffer.base) {
     nic_tx[i] = (struct nic_tx){.in_use = true, .request = {.reply_od = -1}};
+    nic_tx_in_flight++;
     nic_tx_queue[nic_tx_queued] =
         (struct fs_buf_range){.buffer_offset = at, .length = total};
     nic_tx_queue_slot[nic_tx_queued] = i;
@@ -186,5 +200,6 @@ void ethernet_flush(void) {
 err_ethernet_flush:
   for (size_t q = 0; q < queued; q++) {
     nic_tx[nic_tx_queue_slot[q]].in_use = false;
+    nic_tx_in_flight--;
   }
 }

@@ -21,6 +21,7 @@ void ethernet_handle_frame(const u8 *frame, size_t len);
 // Queued until ethernet_flush() when netd shares a buffer with the NIC.
 void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
                    size_t payload_length);
+size_t ethernet_tx_available(void);
 // Sends the queued frames in one write.
 void ethernet_flush(void);
 

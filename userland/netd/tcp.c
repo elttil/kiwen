@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "../libfsserver/fsserver.h"
+#include "ethernet.h"
 #include "ipv4.h"
 #include "net.h"
 #include "tcp.h"
@@ -624,6 +625,11 @@ static void tcp_flush_connection(struct tcp_connection *con) {
     }
   }
   while (con->send_head) {
+    if (nic_buffer.base) {
+      if (0 == ethernet_tx_available()) {
+        break;
+      }
+    }
     struct tcp_segment *s = con->send_head;
     if (!(s->flags & TCP_FLAG_SYN) && !tcp_syn_acked(con)) {
       break;
