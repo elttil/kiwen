@@ -76,8 +76,9 @@ struct object {
   // and one of them. Both under listeners_lock.
   u32 waiters;
   struct task *waiter;
-  // NULL until the first object_add_listener(), which pays for it. Under
-  // listeners_lock.
+  // Inline slot for the common single-listener case; `listeners` is allocated
+  // only when a second concurrent listener attaches. Both under listeners_lock.
+  struct listener *inline_listener;
   struct list_listener_ctx *listeners;
 
   // Last: an object is allocated only up to its own type's member, see

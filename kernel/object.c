@@ -122,77 +122,83 @@ static int waiter_wake_target(struct object *obj) {
   return task_wake_target(obj->waiter);
 }
 
+static void object_notify_one(struct object *obj, struct listener *listener,
+                              bool *wake_any, u64 *wake_cores) {
+  // Closed wakes every listener, which finds out through its next recv or
+  // send.
+  bool closed = obj->ready.is_closed;
+  bool update_read =
+      closed || ((KEVENT_CAN_READ & listener->flags) && obj->ready.can_read);
+  bool update_write =
+      closed || ((KEVENT_CAN_WRITE & listener->flags) && obj->ready.can_write);
+
+  if (!(update_read || update_write)) {
+    return;
+  }
+
+  lock_acquire(&listener->lock);
+  // Under listener->lock: kpoll_final() reads ready and clears this flag
+  // under the same lock, so an unlocked check can skip a listener it is
+  // about to drop from updates.
+  if (listener->has_sent_update) {
+    lock_release(&listener->lock);
+    return;
+  }
+
+  // NULL once its kpoll let go of it; this object's side frees it later.
+  // Set, the kpoll cannot be freed while listener->lock is held.
+  struct kpoll *poll = listener->poll;
+  if (!poll) {
+    lock_release(&listener->lock);
+    return;
+  }
+
+  lock_acquire(&poll->updates_lock);
+
+  // Cannot fail: kpoll() reserved this list at registration.
+  bool queued = list_listener_add(&poll->updates, NULL, listener, NULL);
+  sa_assert_check(queued);
+  sa_assert_check(0 != list_listener_num_entries(&poll->updates));
+
+  lock_release(&poll->updates_lock);
+
+  listener->has_sent_update = true;
+
+  struct task_anchor *owner = listener->owner;
+  lock_acquire(&owner->lock);
+  if (owner->task) {
+    int target = task_wake_target(owner->task);
+    if (TASK_WAKE_ANY == target) {
+      task_add_wake_hint(owner->task);
+      *wake_any = true;
+    } else if (0 <= target) {
+      *wake_cores |= 1ull << target;
+    }
+  }
+  lock_release(&owner->lock);
+
+  lock_release(&listener->lock);
+}
+
 void object_notify_listeners(struct object *obj) {
   bool wake_any = false;
   u64 wake_cores = 0;
   lock_acquire(&obj->listeners_lock);
-  struct list_listener_ctx *listeners = obj->listeners;
-  if (!listeners) {
-    lock_release(&obj->listeners_lock);
-    return;
+  if (obj->inline_listener) {
+    object_notify_one(obj, obj->inline_listener, &wake_any, &wake_cores);
   }
-  for (u32 i = 0;; i++) {
-    struct listener *listener;
-    if (!list_listener_get(listeners, i, &listener)) {
-      break;
-    }
-    if (!listener) {
-      continue;
-    }
-    // Closed wakes every listener, which finds out through its next recv or
-    // send.
-    bool closed = obj->ready.is_closed;
-    bool update_read =
-        closed || ((KEVENT_CAN_READ & listener->flags) && obj->ready.can_read);
-    bool update_write = closed || ((KEVENT_CAN_WRITE & listener->flags) &&
-                                   obj->ready.can_write);
-
-    if (!(update_read || update_write)) {
-      continue;
-    }
-
-    lock_acquire(&listener->lock);
-    // Under listener->lock: kpoll_final() reads ready and clears this flag
-    // under the same lock, so an unlocked check can skip a listener it is
-    // about to drop from updates.
-    if (listener->has_sent_update) {
-      lock_release(&listener->lock);
-      continue;
-    }
-
-    // NULL once its kpoll let go of it; this object's side frees it later.
-    // Set, the kpoll cannot be freed while listener->lock is held.
-    struct kpoll *poll = listener->poll;
-    if (!poll) {
-      lock_release(&listener->lock);
-      continue;
-    }
-
-    lock_acquire(&poll->updates_lock);
-
-    // Cannot fail: kpoll() reserved this list at registration.
-    bool queued = list_listener_add(&poll->updates, NULL, listener, NULL);
-    sa_assert_check(queued);
-    sa_assert_check(0 != list_listener_num_entries(&poll->updates));
-
-    lock_release(&poll->updates_lock);
-
-    listener->has_sent_update = true;
-
-    struct task_anchor *owner = listener->owner;
-    lock_acquire(&owner->lock);
-    if (owner->task) {
-      int target = task_wake_target(owner->task);
-      if (TASK_WAKE_ANY == target) {
-        task_add_wake_hint(owner->task);
-        wake_any = true;
-      } else if (0 <= target) {
-        wake_cores |= 1ull << target;
+  struct list_listener_ctx *listeners = obj->listeners;
+  if (listeners) {
+    for (u32 i = 0;; i++) {
+      struct listener *listener;
+      if (!list_listener_get(listeners, i, &listener)) {
+        break;
       }
+      if (!listener) {
+        continue;
+      }
+      object_notify_one(obj, listener, &wake_any, &wake_cores);
     }
-    lock_release(&owner->lock);
-
-    lock_release(&listener->lock);
   }
   lock_release(&obj->listeners_lock);
 
@@ -213,12 +219,35 @@ WARN_UNUSED err_t object_add_listener(struct object *obj,
                                       struct object *alloc) {
   lock_acquire(&obj->listeners_lock);
   if (!obj->listeners) {
+    if (obj->inline_listener) {
+      struct listener *existing = obj->inline_listener;
+      lock_acquire(&existing->lock);
+      bool on_poll = NULL != existing->poll;
+      lock_release(&existing->lock);
+      if (!on_poll) {
+        obj->inline_listener = NULL;
+        listener_unlink_obj(existing);
+      }
+    }
+    if (!obj->inline_listener) {
+      obj->inline_listener = listener;
+      lock_release(&obj->listeners_lock);
+      return ERROR_SUCCESS;
+    }
     obj->listeners = kmalloc_from(alloc, sizeof(*obj->listeners));
     if (!obj->listeners) {
       lock_release(&obj->listeners_lock);
       return ERROR_NO_MEMORY;
     }
     list_listener_init(obj->listeners);
+    if (!list_listener_add(obj->listeners, alloc, obj->inline_listener, NULL)) {
+      list_listener_free(obj->listeners);
+      kfree(obj->listeners);
+      obj->listeners = NULL;
+      lock_release(&obj->listeners_lock);
+      return ERROR_NO_MEMORY;
+    }
+    obj->inline_listener = NULL;
   }
   // Frees the listeners their kpoll let go of, so they cannot pile up.
   for (u32 i = 0;; i++) {
@@ -469,6 +498,11 @@ WARN_UNUSED err_t object_mmap(struct object *obj, void *addr, size_t length,
 // Lets go of every listener still on obj, before obj is freed.
 static void object_invalidate_listeners(struct object *obj) {
   lock_acquire(&obj->listeners_lock);
+  if (obj->inline_listener) {
+    struct listener *listener = obj->inline_listener;
+    obj->inline_listener = NULL;
+    listener_unlink_obj(listener);
+  }
   for (u32 i = 0; obj->listeners; i++) {
     struct listener *listener;
     if (!list_listener_get(obj->listeners, i, &listener)) {

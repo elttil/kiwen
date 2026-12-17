@@ -88,6 +88,13 @@ void kpoll_close_listeners_for_od(struct process *p, int od,
   // under the same od number. `od` and `registrant` never change after
   // registration, so they are read without listener->lock.
   lock_acquire(&obj->listeners_lock);
+  if (obj->inline_listener) {
+    struct listener *listener = obj->inline_listener;
+    if (listener->od == od && listener->registrant == p) {
+      obj->inline_listener = NULL;
+      listener_unlink_obj(listener);
+    }
+  }
   for (u32 i = 0; obj->listeners; i++) {
     struct listener *listener;
     if (!list_listener_get(obj->listeners, i, &listener)) {
