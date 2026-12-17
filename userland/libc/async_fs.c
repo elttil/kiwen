@@ -311,7 +311,8 @@ int open_async(const char *path, int flags, int *out_reply_od,
   return open_async_on(conn_fd, remainder, flags, out_reply_od, out_connection);
 }
 
-err_t open_result_status(int reply_od, int connection, int *out_fd) {
+err_t open_result_stat_status(int reply_od, int connection, int *out_fd,
+                              struct stat *out_stat) {
   int kept = connection;
   int attached_fd = -1;
   err_t status = recv_reply_with_timeout(reply_od, &g_reply, &attached_fd);
@@ -321,11 +322,21 @@ err_t open_result_status(int reply_od, int connection, int *out_fd) {
   }
   if (ERROR_SUCCESS == status) {
     *out_fd = connection_from_reply(attached_fd, &kept);
+    if (out_stat) {
+      memset(out_stat, 0, sizeof(*out_stat));
+      if (g_reply.length >= sizeof(*out_stat)) {
+        memcpy(out_stat, g_reply.data, sizeof(*out_stat));
+      }
+    }
   } else {
     sa_close(attached_fd);
   }
   sa_close(kept);
   return status;
+}
+
+err_t open_result_status(int reply_od, int connection, int *out_fd) {
+  return open_result_stat_status(reply_od, connection, out_fd, NULL);
 }
 
 int open_result(int reply_od, int connection) {

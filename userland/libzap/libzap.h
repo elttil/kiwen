@@ -27,6 +27,8 @@ enum {
 struct zap_request_open {
   int fd;         // the freshly opened connection, on success.
   int connection; // the caller's end while the open is in flight.
+  // st_mode 0 when the server sent none.
+  struct stat statbuf;
 };
 
 struct zap_request_read {

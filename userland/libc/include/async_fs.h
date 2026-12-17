@@ -27,6 +27,10 @@ int open_async(const char *path, int flags, int *out_reply_od,
                int *out_connection);
 int open_result(int reply_od, int connection);
 err_t open_result_status(int reply_od, int connection, int *out_fd);
+// Like open_result_status(), also copying any struct stat the server attached
+// to the open reply into `out_stat` (zeroed when the server sent none).
+err_t open_result_stat_status(int reply_od, int connection, int *out_fd,
+                              struct stat *out_stat);
 
 // open_async() on a connection the caller already holds.
 int open_async_on(int fd, const char *path, int flags, int *out_reply_od,

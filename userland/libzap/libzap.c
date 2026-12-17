@@ -819,7 +819,8 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
   case ZAP_REQUEST_OPEN: {
     int fd = -1;
     status =
-        open_result_status(request.reply_od, request.req.open.connection, &fd);
+        open_result_stat_status(request.reply_od, request.req.open.connection,
+                                &fd, &request.req.open.statbuf);
     request.req.open.fd = fd;
     break;
   }
