@@ -58,6 +58,7 @@
 // header/CRC.
 #define RX_BUFFER_PAD 16
 #define RX_PACKET_MAX 2048
+#define RX_SLOT_MAX (sizeof(struct nic_pkt_hdr) + RX_PACKET_MAX)
 
 #define TX_BUFFER_SIZE 0x1000
 #define TX_BUFFER_COUNT 4
@@ -123,27 +124,38 @@ static void rtl8139_reset(void) {
 
 // A slot must not be reused until TSD_OWN is set again: the NIC may still be
 // DMAing out of it.
+static int rtl8139_tx_acquire(void) {
+  int slot = tx_next;
+
+  u64 wait_start_ms = uptime_ms();
+  while (!(reg_read32(REG_TSD0 + (u32)slot * 4) & TSD_OWN)) {
+    if (uptime_ms() - wait_start_ms > 100) {
+      LOG("rtl8139_tx_acquire: slot %d still owned by NIC after 100ms "
+          "(TSD=%08x) - dropping this frame rather than corrupting it\n",
+          slot, reg_read32(REG_TSD0 + (u32)slot * 4));
+      return -1;
+    }
+  }
+  return slot;
+}
+
+static void rtl8139_tx_kick(int slot, u16 len) {
+  tx_next = (slot + 1) % TX_BUFFER_COUNT;
+  reg_write32(REG_TSAD0 + (u32)slot * 4, (u32)tx_buf[slot].device_addr);
+  reg_write32(REG_TSD0 + (u32)slot * 4, len);
+}
+
 static bool rtl8139_send(const u8 *data, u16 len) {
   if (len > TX_BUFFER_SIZE) {
     LOG("frame too large for one TX buffer (%u bytes)\n", len);
     return false;
   }
-  int slot = tx_next;
-  tx_next = (tx_next + 1) % TX_BUFFER_COUNT;
-
-  u64 wait_start_ms = uptime_ms();
-  while (!(reg_read32(REG_TSD0 + (u32)slot * 4) & TSD_OWN)) {
-    if (uptime_ms() - wait_start_ms > 100) {
-      LOG("rtl8139_send: slot %d still owned by NIC after 100ms (TSD=%08x) "
-          "- dropping this frame rather than corrupting it\n",
-          slot, reg_read32(REG_TSD0 + (u32)slot * 4));
-      return false;
-    }
+  int slot = rtl8139_tx_acquire();
+  if (-1 == slot) {
+    return false;
   }
-
   memcpy(tx_buf[slot].virt, data, len);
-  reg_write32(REG_TSAD0 + (u32)slot * 4, (u32)tx_buf[slot].device_addr);
-  reg_write32(REG_TSD0 + (u32)slot * 4, len);
+  rtl8139_tx_kick(slot, len);
   return true;
 }
 
@@ -152,7 +164,7 @@ static bool rtl8139_send(const u8 *data, u16 len) {
 
 #define RX_QUEUE_CAPACITY 256
 struct queued_frame {
-  u8 data[RX_PACKET_MAX];
+  u8 data[RX_SLOT_MAX];
   u16 len;
 };
 static struct queued_frame rx_queue[RX_QUEUE_CAPACITY];
@@ -168,7 +180,7 @@ static void rx_queue_push(const u8 *data, u16 len) {
     rx_queue_count--;
   }
   int tail = (rx_queue_head + rx_queue_count) % RX_QUEUE_CAPACITY;
-  u16 copy_len = len > RX_PACKET_MAX ? RX_PACKET_MAX : len;
+  u16 copy_len = len > RX_SLOT_MAX ? RX_SLOT_MAX : len;
   memcpy(rx_queue[tail].data, data, copy_len);
   rx_queue[tail].len = copy_len;
   rx_queue_count++;
@@ -193,7 +205,7 @@ static void relay_frame_to_client(const u8 *frame, u16 len) {
   if (rx_pending) {
     struct fs_server_request *r = rx_pending;
     rx_pending = NULL;
-    u16 copy_len = len > RX_PACKET_MAX ? RX_PACKET_MAX : len;
+    u16 copy_len = len > RX_SLOT_MAX ? RX_SLOT_MAX : len;
     rx_fill(r, frame, copy_len);
     fs_server_complete(r, ERROR_SUCCESS);
   } else {
@@ -226,17 +238,20 @@ static void rtl8139_handle_rx(void) {
     }
 
     u16 frame_len = rx_size - 4; // strip the trailing CRC
-    static u8 frame[RX_PACKET_MAX];
+    static u8 frame[RX_SLOT_MAX];
+    struct nic_pkt_hdr hdr = {.frame_len = frame_len};
+    memcpy(frame, &hdr, sizeof(hdr));
     u32 payload_offset = ring_offset + 4;
     if (payload_offset + frame_len > RX_BUFFER_SIZE) {
       u32 first = RX_BUFFER_SIZE - payload_offset;
-      memcpy(frame, (u8 *)rx_buf.virt + payload_offset, first);
-      memcpy(frame + first, rx_buf.virt, frame_len - first);
+      memcpy(frame + sizeof(hdr), (u8 *)rx_buf.virt + payload_offset, first);
+      memcpy(frame + sizeof(hdr) + first, rx_buf.virt, frame_len - first);
     } else {
-      memcpy(frame, (u8 *)rx_buf.virt + payload_offset, frame_len);
+      memcpy(frame + sizeof(hdr), (u8 *)rx_buf.virt + payload_offset,
+             frame_len);
     }
 
-    on_frame_received(frame, frame_len);
+    on_frame_received(frame, (u16)(sizeof(hdr) + frame_len));
 
     rx_offset = (u16)((rx_offset + rx_size + 4 + 3) & ~3);
     reg_write16(REG_CAPR, rx_offset - 0x10);
@@ -293,6 +308,12 @@ static err_t rtl8139d_ctl(struct fs_server_request *r) {
     r->length = sizeof(mtu);
     return ERROR_SUCCESS;
   }
+  if (NIC_CTL_OFFLOAD == req.op) {
+    u32 caps = 0;
+    memcpy(r->out, &caps, sizeof(caps));
+    r->length = sizeof(caps);
+    return ERROR_SUCCESS;
+  }
   if (NIC_CTL_MAC != req.op) {
     return ERROR_INVALID_ARGUMENT;
   }
@@ -327,32 +348,63 @@ static err_t rtl8139d_write(struct fs_server_request *r) {
   LOG("HOP rtl8139d dispatched netd write: t=%lu count=%lu\n",
       (unsigned long)uptime_ms(), (unsigned long)r->count);
 #endif
-  if (r->count > 0xFFFF) {
-    return ERROR_GENERIC_TODO;
+  if (r->count < sizeof(struct nic_pkt_hdr)) {
+    return ERROR_INVALID_ARGUMENT;
   }
-  if (!rtl8139_send(r->buf, (u16)r->count)) {
+  struct nic_pkt_hdr hdr;
+  memcpy(&hdr, r->buf, sizeof(hdr));
+  if (0 == hdr.frame_len || hdr.frame_len > TX_BUFFER_SIZE ||
+      hdr.frame_len != r->count - sizeof(hdr)) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  if (!rtl8139_send((const u8 *)r->buf + sizeof(hdr), (u16)hdr.frame_len)) {
     return ERROR_GENERIC_TODO;
   }
   r->length = r->count;
   return ERROR_SUCCESS;
 }
 
-// One frame per range.
 static err_t rtl8139d_write_bufv(struct fs_server_request *r) {
   size_t done = 0;
-  for (size_t i = 0; i < r->range_count; i++) {
+  for (size_t i = 0; i < r->range_count;) {
     size_t n = r->ranges[i].length;
-    if (n > r->count - done) {
+    if (n < sizeof(struct nic_pkt_hdr) || n > r->count - done) {
       break;
     }
-    if (n > 0xFFFF) {
+    const u8 *first = (const u8 *)r->buf + r->ranges[i].buffer_offset;
+    struct nic_pkt_hdr hdr;
+    memcpy(&hdr, first, sizeof(hdr));
+    if (0 == hdr.frame_len || hdr.frame_len > TX_BUFFER_SIZE) {
       break;
     }
-    if (!rtl8139_send((const u8 *)r->buf + r->ranges[i].buffer_offset,
-                      (u16)n)) {
+    size_t head_bytes = n - sizeof(hdr);
+    if (head_bytes > hdr.frame_len) {
       break;
     }
-    done += n;
+    int slot = rtl8139_tx_acquire();
+    if (-1 == slot) {
+      break;
+    }
+    u8 *dst = tx_buf[slot].virt;
+    memcpy(dst, first + sizeof(hdr), head_bytes);
+    size_t got = head_bytes;
+    size_t pkt_bytes = n;
+    i++;
+    for (; got < hdr.frame_len && i < r->range_count; i++) {
+      size_t seg = r->ranges[i].length;
+      if (0 == seg || seg > hdr.frame_len - got ||
+          pkt_bytes + seg > r->count - done) {
+        break;
+      }
+      memcpy(dst + got, (const u8 *)r->buf + r->ranges[i].buffer_offset, seg);
+      got += seg;
+      pkt_bytes += seg;
+    }
+    if (got != hdr.frame_len) {
+      break;
+    }
+    rtl8139_tx_kick(slot, (u16)hdr.frame_len);
+    done += pkt_bytes;
   }
   if (0 == done) {
     return ERROR_GENERIC_TODO;
