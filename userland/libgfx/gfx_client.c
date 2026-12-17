@@ -371,7 +371,7 @@ static const struct wl_keyboard_listener keyboard_listener = {
 // Queues where the pointer is and what it holds. `moved` says only the
 // position changed, which may replace the position of a queued movement. The
 // oldest event goes when the queue is full.
-static void mouse_push(struct gfx_window *w, bool moved) {
+static void mouse_push(struct gfx_window *w, bool moved, i32 wheel) {
   if (!w->want_mouse) {
     return;
   }
@@ -380,6 +380,7 @@ static void mouse_push(struct gfx_window *w, bool moved) {
   ev.buttons = pointer_buttons;
   ev.x = pointer_x;
   ev.y = pointer_y;
+  ev.wheel = wheel;
   if (moved && w->mouse_count > 0 && w->mouse_tail_moved) {
     u32 tail = (w->mouse_head + w->mouse_count - 1) % GFX_MOUSE_QUEUE_MAX;
     w->mice[tail] = ev;
@@ -422,7 +423,7 @@ static void pointer_enter(void *data, struct wl_pointer *from, uint32_t serial,
   pointer_x = wl_fixed_to_int(x);
   pointer_y = wl_fixed_to_int(y);
   pointer_buttons = 0;
-  mouse_push(w, true);
+  mouse_push(w, true, 0);
 }
 
 static void pointer_leave(void *data, struct wl_pointer *from, uint32_t serial,
@@ -434,7 +435,7 @@ static void pointer_leave(void *data, struct wl_pointer *from, uint32_t serial,
   // Their release will not come to this window.
   if (pointer_focus && 0 != pointer_buttons) {
     pointer_buttons = 0;
-    mouse_push(pointer_focus, false);
+    mouse_push(pointer_focus, false, 0);
   }
   pointer_focus = NULL;
   pointer_buttons = 0;
@@ -451,7 +452,7 @@ static void pointer_motion(void *data, struct wl_pointer *from, uint32_t time,
   if (!pointer_focus) {
     return;
   }
-  mouse_push(pointer_focus, true);
+  mouse_push(pointer_focus, true, 0);
 }
 
 static void pointer_button(void *data, struct wl_pointer *from, uint32_t serial,
@@ -473,10 +474,10 @@ static void pointer_button(void *data, struct wl_pointer *from, uint32_t serial,
   if (!pointer_focus) {
     return;
   }
-  mouse_push(pointer_focus, false);
+  mouse_push(pointer_focus, false, 0);
 }
 
-// Never sent by the compositor: it has no wheel.
+// The wheel comes from axis_discrete.
 static void pointer_axis(void *data, struct wl_pointer *from, uint32_t time,
                          uint32_t axis, wl_fixed_t value) {
   (void)data;
@@ -511,8 +512,13 @@ static void pointer_axis_discrete(void *data, struct wl_pointer *from,
                                   uint32_t axis, int32_t discrete) {
   (void)data;
   (void)from;
-  (void)axis;
-  (void)discrete;
+  if (WL_POINTER_AXIS_VERTICAL_SCROLL != axis) {
+    return;
+  }
+  if (!pointer_focus) {
+    return;
+  }
+  mouse_push(pointer_focus, false, discrete);
 }
 
 static const struct wl_pointer_listener pointer_listener = {

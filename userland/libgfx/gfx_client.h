@@ -46,6 +46,7 @@ struct mouse_event {
   // The origin is the window's top-left.
   i32 x;
   i32 y;
+  i32 wheel; // notches, positive towards the user
 };
 
 #define GFX_KEY_QUEUE_MAX 64
@@ -197,13 +198,13 @@ bool gfx_take_resized(struct gfx_window *w);
 bool gfx_next_key(struct gfx_window *w, struct key_event *out);
 
 // Never waits: false means nothing is queued, or GFX_WANT_MOUSE was not asked
-// for. Each event is the pointer's position in the window and the buttons
-// held (left 1, right 2, middle 4) after one change. Movement while nothing
-// reads it comes out as one event at the latest position; a press or release
-// is never merged and keeps the position it happened at. On the window's
-// border x or y is one outside the buffer (-1, width or height). Nothing is
-// sent when the pointer leaves the window, except a release of whatever buttons
-// were still held.
+// for. Each event is the pointer's position in the window, the buttons held
+// (left 1, right 2, middle 4) and the wheel turned after one change. Movement
+// while nothing reads it comes out as one event at the latest position; a
+// press, release or wheel turn is never merged and keeps the position it
+// happened at. On the window's border x or y is one outside the buffer (-1,
+// width or height). Nothing is sent when the pointer leaves the window, except
+// a release of whatever buttons were still held.
 bool gfx_next_mouse(struct gfx_window *w, struct mouse_event *out);
 
 // Sends `title` with xdg_toplevel.set_title.
