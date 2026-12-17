@@ -369,6 +369,8 @@ static void inode_add_links(u32 inode_num, int delta) {
   inode_put(inode_num, &inode);
 }
 
+static u32 indirect_hint[2] = {BLOCK_NONE, BLOCK_NONE};
+
 // The absolute disk block holding block `logical` of `inode`, 0 for a hole,
 // fetching every indirect block on the way.
 static err_t inode_block_to_absolute_try(const inode_t *inode, u32 logical,
@@ -386,7 +388,7 @@ static err_t inode_block_to_absolute_try(const inode_t *inode, u32 logical,
     if (0 == single) {
       return ERROR_SUCCESS;
     }
-    TRY(block_fetch(&data_pool, single, &data));
+    TRY(block_fetch_hint(&data_pool, single, &indirect_hint[0], &data));
     memcpy(out, data + logical * sizeof(u32), sizeof(*out));
     return ERROR_SUCCESS;
   }
@@ -398,13 +400,13 @@ static err_t inode_block_to_absolute_try(const inode_t *inode, u32 logical,
   if (0 == dbl) {
     return ERROR_SUCCESS;
   }
-  TRY(block_fetch(&data_pool, dbl, &data));
+  TRY(block_fetch_hint(&data_pool, dbl, &indirect_hint[1], &data));
   u32 mid;
   memcpy(&mid, data + (logical / per) * sizeof(u32), sizeof(mid));
   if (0 == mid) {
     return ERROR_SUCCESS;
   }
-  TRY(block_fetch(&data_pool, mid, &data));
+  TRY(block_fetch_hint(&data_pool, mid, &indirect_hint[0], &data));
   memcpy(out, data + (logical % per) * sizeof(u32), sizeof(*out));
   return ERROR_SUCCESS;
 }

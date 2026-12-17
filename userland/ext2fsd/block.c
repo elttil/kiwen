@@ -492,15 +492,30 @@ err_block_pool_init_cache:
   return false;
 }
 
-err_t block_fetch(struct block_pool *p, u32 block_num, u8 **data) {
+err_t block_fetch_hint(struct block_pool *p, u32 block_num, u32 *hint,
+                       u8 **data) {
   if (0 == block_num) {
     // Nothing on an ext2 disk points at block 0; a pointer that does is
     // corrupt, or our reading of it is wrong.
     LOG("asked for block 0\n");
     abort();
   }
-  u32 i = slot_find(p, block_num);
+  u32 i = *hint;
+  if (i < p->slots) {
+    struct block_slot *s = &p->slot[i];
+    if (s->valid && !s->loading && s->block_num == block_num) {
+      if (i != p->lru_head) {
+        lru_unlink(p, i);
+        lru_push_front(p, i);
+      }
+      s->pinned_step = step_id;
+      *data = s->data;
+      return ERROR_SUCCESS;
+    }
+  }
+  i = slot_find(p, block_num);
   if (BLOCK_NONE != i) {
+    *hint = i;
     p->slot[i].pinned_step = step_id;
     *data = p->slot[i].data;
     return ERROR_SUCCESS;
@@ -516,6 +531,11 @@ err_t block_fetch(struct block_pool *p, u32 block_num, u8 **data) {
     return ERROR_GENERIC_TODO;
   }
   return ERROR_COMPLETES_LATER;
+}
+
+err_t block_fetch(struct block_pool *p, u32 block_num, u8 **data) {
+  u32 hint = BLOCK_NONE;
+  return block_fetch_hint(p, block_num, &hint, data);
 }
 
 u8 *block_replace(struct block_pool *p, u32 block_num) {

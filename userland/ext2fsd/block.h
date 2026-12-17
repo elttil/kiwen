@@ -99,6 +99,8 @@ void block_step(void);
 // more reads fit; either way a completion calls ext2fsd_pump(). Any other
 // error: no read could be sent.
 err_t block_fetch(struct block_pool *p, u32 block_num, u8 **data);
+err_t block_fetch_hint(struct block_pool *p, u32 block_num, u32 *hint,
+                       u8 **data);
 
 // A block whose every byte the caller is about to define, so nothing is
 // read: its cached copy, or a slot claimed for it. Dirty, and kept until
