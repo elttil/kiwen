@@ -695,7 +695,7 @@ static void service_load(enum service_type type, const struct unit_vars *vars,
 
 // The units needed to reach the disk, packed beside their binaries.
 static void services_load_blob(const struct unit_vars *vars) {
-  static const char *names[] = {"ahcid", "ext2fsd", "usbd"};
+  static const char *names[] = {"ahcid", "ext2fsd", "usbd", "virtio_blockd"};
   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
     char entry[SERVICE_NAME_MAX + 8];
     snprintf(entry, sizeof(entry), "%s.unit", names[i]);

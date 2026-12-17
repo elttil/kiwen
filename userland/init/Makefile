@@ -22,15 +22,21 @@ init: $(OBJ)
 ../usbd/usbd: FORCE
 	$(MAKE) -C ../usbd
 
+../virtio_blockd/virtio_blockd: FORCE
+	$(MAKE) -C ../virtio_blockd
+
 $(PACK_INITBLOB): $(PACK_INITBLOB).c
 	cc -o $@ $<
 
 services_blob.bin: ../ahcid/ahcid ../ext2fsd/ext2fsd ../usbd/usbd \
-	  ../ahcid/unit ../ext2fsd/unit ../usbd/unit $(PACK_INITBLOB)
+	  ../virtio_blockd/virtio_blockd \
+	  ../ahcid/unit ../ext2fsd/unit ../usbd/unit ../virtio_blockd/unit \
+	  $(PACK_INITBLOB)
 	$(PACK_INITBLOB) services_blob.bin ahcid ../ahcid/ahcid \
 	  ext2fsd ../ext2fsd/ext2fsd usbd ../usbd/usbd \
+	  virtio_blockd ../virtio_blockd/virtio_blockd \
 	  ahcid.unit ../ahcid/unit ext2fsd.unit ../ext2fsd/unit \
-	  usbd.unit ../usbd/unit
+	  usbd.unit ../usbd/unit virtio_blockd.unit ../virtio_blockd/unit
 
 services_blob.o: services_blob.bin
 	$(OBJCOPY) -I binary -O elf64-x86-64 -B i386:x86-64 services_blob.bin \

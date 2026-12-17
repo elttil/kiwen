@@ -1,0 +1,4 @@
+exec     = blob:virtio_blockd /pci /serve
+device   = pci vendor=1af4 device=1001 as /pci
+provides = virtio_block as /serve
+memory   = 3M reserved
