@@ -55,10 +55,12 @@ struct term_cell {
 };
 
 static struct theme theme;
-// Pixels between the window's edge and the grid, on every side.
+// Pixels between the window's edge and the grid on the left and top, and the
+// fewest there are on the right and bottom.
 static int pad;
-// Where column 0 and row 0 start: `pad` plus half of what is left over past
-// the last column or row, so the grid sits centred.
+// Where column 0 and row 0 start. Pinned to `pad`, with what is left over
+// past the last column or row going to the right and bottom edges, so the
+// text stays put while the window is resized.
 static int pad_x, pad_y;
 // Whether the last redraw showed the window as having the keyboard.
 static bool drawn_focused;
@@ -1283,8 +1285,8 @@ static void term_fit_grid(void) {
   if (rows < 1) {
     rows = 1;
   }
-  pad_x = pad + ((int)win.width - 2 * pad - cols * cell_w) / 2;
-  pad_y = pad + ((int)win.height - 2 * pad - rows * cell_h) / 2;
+  pad_x = pad;
+  pad_y = pad;
   // Only the column needs clamping: cursor_line is a buffer coordinate.
   if (cursor_col >= cols) {
     cursor_col = cols - 1;
