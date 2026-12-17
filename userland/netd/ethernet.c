@@ -52,6 +52,8 @@ static struct nic_tx nic_tx[NIC_TX_SLOTS];
 static size_t nic_tx_in_flight;
 static int nic_tx_cursor;
 
+#define NIC_TX_BATCH_FLUSH 64
+
 _Static_assert(NIC_TX_SLOTS <= FS_BUFV_MAX,
                "every queued frame fits one write");
 static struct fs_buf_range nic_tx_queue[NIC_TX_SLOTS];
@@ -161,6 +163,9 @@ void ethernet_send(const u8 dst_mac[6], u16 ethertype, const void *payload,
         (struct fs_buf_range){.buffer_offset = at, .length = total};
     nic_tx_queue_slot[nic_tx_queued] = i;
     nic_tx_queued++;
+    if (nic_tx_queued >= NIC_TX_BATCH_FLUSH) {
+      ethernet_flush();
+    }
     return;
   }
   struct fs_buffer_request request;
