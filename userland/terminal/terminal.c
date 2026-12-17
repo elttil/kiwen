@@ -111,6 +111,24 @@ static bool wrap_pending = false;
 static bool view_follow = true;
 static u64 view_top = 0;
 
+// CSI ?1049h moves the main screen in here and gives the program a blank
+// grid in `lines`; CSI ?1049l moves it back.
+static bool alt_active = false;
+static struct {
+  struct term_cell lines[TERM_SCROLLBACK][TERM_MAX_COLS];
+  bool wrapped[TERM_SCROLLBACK];
+  u64 line_first, line_next, screen_base;
+  u64 cursor_line;
+  int cursor_col;
+  bool wrap_pending;
+  struct term_cell pen;
+  u64 saved_line;
+  int saved_col;
+  struct term_cell saved_pen;
+  // The width its text is wrapped at.
+  int cols;
+} main_screen;
+
 static bool dirty = true;
 
 // Static because fs_server callbacks reach it through bare function pointers.
@@ -288,6 +306,10 @@ static void screen_fit(void) {
   if (screen_base < line_first) {
     screen_base = line_first;
   }
+  // The alternate screen keeps no lines above its top.
+  if (alt_active) {
+    line_first = screen_base;
+  }
 }
 
 static u64 term_view_top(void) {
@@ -297,7 +319,7 @@ static u64 term_view_top(void) {
 // Brings `line` into existence, blanking it and retiring the oldest
 // lines once the ring is full.
 static void line_reach(u64 line) {
-  while (line_next <= line) {
+  for (; line_next <= line;) {
     line_blank(line_next);
     line_next++;
     if (line_next - line_first > TERM_SCROLLBACK) {
@@ -370,6 +392,10 @@ static void term_putc(char c) {
 
 // Leaves following mode on the way up and rejoins it at the bottom.
 static void term_scroll(int rows_delta) {
+  // The alternate screen has no history to scroll back into.
+  if (alt_active) {
+    return;
+  }
   u64 top = term_view_top();
   if (rows_delta < 0) {
     u64 back = (u64)(-rows_delta);
@@ -496,12 +522,12 @@ static void term_redraw(u32 *px, u32 width, u32 height) {
     const struct term_cell *src = line_at(line);
 
     int col = 0;
-    while (col < cols) {
+    for (; col < cols;) {
       u32 fg, bg;
       cell_colors(&src[col], &fg, &bg);
       u8 bold = src[col].attr & TERM_ATTR_BOLD;
       int run = 1;
-      while (col + run < cols) {
+      for (; col + run < cols;) {
         u32 nfg, nbg;
         cell_colors(&src[col + run], &nfg, &nbg);
         if (nfg != fg || nbg != bg) {
@@ -760,6 +786,68 @@ static void cursor_restore(bool with_pen) {
   dirty = true;
 }
 
+static void term_fit_grid(void);
+
+// As xterm's mode 1049: the cursor stays where it is on the screen, and
+// the pen carries over.
+static void alt_screen_enter(void) {
+  if (alt_active) {
+    return;
+  }
+  int row = cursor_row();
+  memcpy(main_screen.lines, lines, sizeof(lines));
+  memcpy(main_screen.wrapped, line_wrapped, sizeof(line_wrapped));
+  main_screen.line_first = line_first;
+  main_screen.line_next = line_next;
+  main_screen.screen_base = screen_base;
+  main_screen.cursor_line = cursor_line;
+  main_screen.cursor_col = cursor_col;
+  main_screen.wrap_pending = wrap_pending;
+  main_screen.pen = pen;
+  main_screen.saved_line = saved_line;
+  main_screen.saved_col = saved_col;
+  main_screen.saved_pen = saved_pen;
+  main_screen.cols = cols;
+
+  alt_active = true;
+  line_first = 0;
+  line_next = 0;
+  screen_base = 0;
+  saved_line = 0;
+  saved_col = 0;
+  saved_pen = (struct term_cell){.ch = ' '};
+  // screen_top() blanks the rows into existence.
+  cursor_to(row, cursor_col);
+  dirty = true;
+}
+
+// The cursor, pen and saved cursor are back where they were on entering.
+static void alt_screen_leave(void) {
+  if (!alt_active) {
+    return;
+  }
+  memcpy(lines, main_screen.lines, sizeof(lines));
+  memcpy(line_wrapped, main_screen.wrapped, sizeof(line_wrapped));
+  line_first = main_screen.line_first;
+  line_next = main_screen.line_next;
+  screen_base = main_screen.screen_base;
+  cursor_line = main_screen.cursor_line;
+  cursor_col = main_screen.cursor_col;
+  wrap_pending = main_screen.wrap_pending;
+  pen = main_screen.pen;
+  saved_line = main_screen.saved_line;
+  saved_col = main_screen.saved_col;
+  saved_pen = main_screen.saved_pen;
+
+  alt_active = false;
+  // The window may have changed size while the alternate screen was up:
+  // from the width the text was wrapped at, term_fit_grid() reflows it.
+  cols = main_screen.cols;
+  term_fit_grid();
+  view_follow = true;
+  dirty = true;
+}
+
 static void term_reset(void) {
   pen = (struct term_cell){.ch = ' '};
   scroll_top = 0;
@@ -829,6 +917,12 @@ static void csi_dispatch(char final) {
     if (('h' == final || 'l' == final) && 25 == csi_arg(0, 0)) {
       cursor_visible = ('h' == final);
       dirty = true;
+    }
+    if ('h' == final && 1049 == csi_arg(0, 0)) {
+      alt_screen_enter();
+    }
+    if ('l' == final && 1049 == csi_arg(0, 0)) {
+      alt_screen_leave();
     }
     return;
   }
@@ -1429,7 +1523,19 @@ static void term_fit_grid(void) {
   pad_y = pad;
   // The first fit, from main(), has no text laid out yet.
   if (0 != cols_was && cols != cols_was) {
-    term_reflow(cols_was);
+    if (alt_active) {
+      // Not reflowed: the program on it redraws it on SIGWINCH. Cells past
+      // the new edge stay but are not drawn, and the cursors come in off
+      // them.
+      if (cursor_col >= cols) {
+        cursor_col = cols - 1;
+      }
+      if (saved_col >= cols) {
+        saved_col = cols - 1;
+      }
+    } else {
+      term_reflow(cols_was);
+    }
   }
   scroll_top = 0;
   scroll_bottom = rows - 1;
