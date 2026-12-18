@@ -32,7 +32,7 @@
 #define HTTPD_FILE_CHUNK 8192
 #define HTTPD_MAX_EVENTS 128
 #define HTTPD_BODY_BUFFER_BYTES ((size_t)8 << 20)
-// What one read of a file attached to the body buffer asks for.
+// The region a file's server relays the body through.
 #define HTTPD_REGION_BYTES 262144
 // A smaller file fits one zap_pread() reply and is not worth an attach.
 #define HTTPD_ATTACH_MIN 8192
@@ -66,11 +66,6 @@ struct http_request {
   // body_buffer as file_fd's server knows it, NULL if it is not attached.
   struct zap_buffer *file_buffer;
   size_t file_offset;
-  size_t next_read_offset;
-  bool read_in_flight;
-  bool write_in_flight;
-  void *queued_region;
-  size_t queued_length;
   int is_directory;
   int status_code;
 };
@@ -108,13 +103,6 @@ static void request_ref(struct http_request *r) {
 }
 
 static void request_close_file(struct http_request *r) {
-  if (r->queued_region) {
-    zap_buffer_free(body_buffer, r->queued_region);
-    r->queued_region = NULL;
-    r->queued_length = 0;
-  }
-  r->read_in_flight = false;
-  r->write_in_flight = false;
   if (r->file_buffer) {
     if (r->file_buffer != root_buffer) {
       zap_buffer_close(r->file_buffer);
@@ -508,113 +496,6 @@ static void on_body_written(err_t status, struct zap_request *request) {
   read_file_chunk(r);
 }
 
-static void pump_file_pipeline(struct http_request *r);
-
-static void on_pipeline_written(err_t status, struct zap_request *request) {
-  struct http_request *r = request->ctx;
-  if (!request_op_begin(r)) {
-    return;
-  }
-  r->write_in_flight = false;
-  if (ERROR_SUCCESS != status) {
-    request_close_file(r);
-    request_close(r);
-    return;
-  }
-  pump_file_pipeline(r);
-}
-
-// A read that went straight into a region of body_buffer.
-static void on_file_region(err_t status, struct zap_request *request) {
-  struct http_request *r = request->ctx;
-  void *region = request->req.submit.data;
-  size_t hdr_len = request->req.submit.region_offset;
-  size_t n = request->req.submit.length;
-  if (!request_op_begin(r)) {
-    zap_buffer_free(body_buffer, region);
-    return;
-  }
-  r->read_in_flight = false;
-  if (ERROR_SUCCESS != status || 0 == n) {
-    zap_buffer_free(body_buffer, region);
-    r->next_read_offset = (size_t)r->statbuf.st_size;
-    pump_file_pipeline(r);
-    return;
-  }
-  if (hdr_len > 0) {
-    r->outgoing_header_sent = true;
-  }
-  r->queued_region = region;
-  r->queued_length = hdr_len + n;
-  r->next_read_offset = request->req.submit.offset + n;
-  if (r->next_read_offset >= (size_t)r->statbuf.st_size) {
-    close(r->file_fd);
-    r->file_fd = -1;
-  }
-  pump_file_pipeline(r);
-}
-
-static void pump_file_pipeline(struct http_request *r) {
-  if (!r->write_in_flight && r->queued_region) {
-    void *region = r->queued_region;
-    size_t n = r->queued_length;
-    r->queued_region = NULL;
-    r->queued_length = 0;
-    request_ref(r);
-    if (ERROR_SUCCESS != zap_submit_write(r->zap, r->socket, body_buffer,
-                                          region, n, on_pipeline_written, r)) {
-      request_unref(r);
-      zap_buffer_free(body_buffer, region);
-      request_close_file(r);
-      request_close(r);
-      return;
-    }
-    r->write_in_flight = true;
-  }
-
-  size_t total = (size_t)r->statbuf.st_size;
-  if (!r->read_in_flight && !r->queued_region && r->next_read_offset < total) {
-    size_t hdr_len =
-        r->outgoing_header_sent ? 0 : (size_t)r->outgoing_header_length;
-    size_t want = total - r->next_read_offset;
-    if (want > HTTPD_REGION_BYTES - hdr_len) {
-      want = HTTPD_REGION_BYTES - hdr_len;
-    }
-    void *region = zap_buffer_alloc(body_buffer, hdr_len + want);
-    if (region) {
-      if (hdr_len > 0) {
-        memcpy(region, r->outgoing_header, hdr_len);
-      }
-      request_ref(r);
-      err_t e = zap_submit_pread_at(r->zap, r->file_fd, r->file_buffer, region,
-                                    hdr_len, want, r->next_read_offset,
-                                    on_file_region, r);
-      if (ERROR_SUCCESS != e) {
-        zap_buffer_free(body_buffer, region);
-        request_unref(r);
-        request_close_file(r);
-        request_close(r);
-        return;
-      }
-      r->read_in_flight = true;
-    } else if (!r->write_in_flight) {
-      r->file_offset = r->next_read_offset;
-      if (r->file_buffer != root_buffer) {
-        zap_buffer_close(r->file_buffer);
-      }
-      r->file_buffer = NULL;
-      read_file_chunk(r);
-      return;
-    }
-  }
-
-  if (!r->write_in_flight && !r->read_in_flight && !r->queued_region &&
-      r->next_read_offset >= total) {
-    request_close_file(r);
-    request_reinit(r);
-  }
-}
-
 static void read_file_chunk(struct http_request *r) {
   if (r->file_offset >= (size_t)r->statbuf.st_size) {
     request_close_file(r);
@@ -646,15 +527,141 @@ static void on_file_attached(err_t status, struct zap_request *request) {
   send_file_body(r);
 }
 
+static void relay_file(struct http_request *r);
+
+static void on_file_relayed(err_t status, struct zap_request *request) {
+  struct http_request *r = request->ctx;
+  size_t n = request->req.relay.length;
+  zap_buffer_free(body_buffer, request->req.relay.region);
+  if (!request_op_begin(r)) {
+    return;
+  }
+  // No byte has moved: the body goes through us instead.
+  if (ERROR_OPERATION_NOT_SUPPORTED == status) {
+    read_file_chunk(r);
+    return;
+  }
+  if (ERROR_SUCCESS != status) {
+    request_close_file(r);
+    request_close(r);
+    return;
+  }
+  // The end of the file.
+  if (0 == n) {
+    request_close_file(r);
+    request_reinit(r);
+    return;
+  }
+  r->file_offset += n;
+  relay_file(r);
+}
+
+// The header is out by now: the file's server writes only the file's bytes.
+static void relay_file(struct http_request *r) {
+  size_t total = (size_t)r->statbuf.st_size;
+  if (r->file_offset >= total) {
+    request_close_file(r);
+    request_reinit(r);
+    return;
+  }
+  size_t want = total - r->file_offset;
+  if (want > HTTPD_REGION_BYTES) {
+    want = HTTPD_REGION_BYTES;
+  }
+  void *region = zap_buffer_alloc(body_buffer, want);
+  if (!region) {
+    read_file_chunk(r);
+    return;
+  }
+  request_ref(r);
+  err_t e = zap_submit_relay(r->zap, r->file_fd, r->file_buffer, region,
+                             total - r->file_offset, r->file_offset, r->socket,
+                             body_buffer, on_file_relayed, r);
+  if (ERROR_SUCCESS != e) {
+    request_unref(r);
+    zap_buffer_free(body_buffer, region);
+    request_close_file(r);
+    request_close(r);
+  }
+}
+
+static void on_file_head_written(err_t status, struct zap_request *request) {
+  struct http_request *r = request->ctx;
+  if (!request_op_begin(r)) {
+    return;
+  }
+  if (ERROR_SUCCESS != status) {
+    request_close_file(r);
+    request_close(r);
+    return;
+  }
+  size_t hdr_len = 0;
+  if (!r->outgoing_header_sent) {
+    r->outgoing_header_sent = true;
+    hdr_len = (size_t)r->outgoing_header_length;
+  }
+  r->file_offset = request->req.submit.length - hdr_len;
+  relay_file(r);
+}
+
+static void on_file_head_read(err_t status, struct zap_request *request) {
+  struct http_request *r = request->ctx;
+  void *region = request->req.submit.data;
+  size_t hdr_len = request->req.submit.region_offset;
+  size_t n = request->req.submit.length;
+  if (!request_op_begin(r)) {
+    zap_buffer_free(body_buffer, region);
+    return;
+  }
+  if (ERROR_SUCCESS != status || 0 == n) {
+    zap_buffer_free(body_buffer, region);
+    request_close_file(r);
+    request_reinit(r);
+    return;
+  }
+  request_ref(r);
+  err_t e = zap_submit_write(r->zap, r->socket, body_buffer, region,
+                             hdr_len + n, on_file_head_written, r);
+  if (ERROR_SUCCESS != e) {
+    request_unref(r);
+    zap_buffer_free(body_buffer, region);
+    request_close_file(r);
+    request_close(r);
+  }
+}
+
+// The header and the file's start leave in one write. Only a file larger
+// than the region is worth a relay.
+static void send_file_head(struct http_request *r) {
+  size_t hdr_len =
+      r->outgoing_header_sent ? 0 : (size_t)r->outgoing_header_length;
+  size_t want = (size_t)r->statbuf.st_size;
+  if (want > HTTPD_REGION_BYTES - hdr_len) {
+    want = (HTTPD_REGION_BYTES - hdr_len) & ~(size_t)4095;
+  }
+  void *region = zap_buffer_alloc(body_buffer, hdr_len + want);
+  if (!region) {
+    read_file_chunk(r);
+    return;
+  }
+  if (hdr_len > 0) {
+    memcpy(region, r->outgoing_header, hdr_len);
+  }
+  request_ref(r);
+  err_t e = zap_submit_pread_at(r->zap, r->file_fd, r->file_buffer, region,
+                                hdr_len, want, 0, on_file_head_read, r);
+  if (ERROR_SUCCESS != e) {
+    request_unref(r);
+    zap_buffer_free(body_buffer, region);
+    request_close_file(r);
+    request_close(r);
+  }
+}
+
 static void send_file_body(struct http_request *r) {
   r->file_offset = 0;
   if (r->file_buffer) {
-    r->next_read_offset = 0;
-    r->read_in_flight = false;
-    r->write_in_flight = false;
-    r->queued_region = NULL;
-    r->queued_length = 0;
-    pump_file_pipeline(r);
+    send_file_head(r);
     return;
   }
   read_file_chunk(r);
