@@ -111,6 +111,9 @@ err_t fs_write_bufv_async(int connection, u64 buffer,
                           size_t offset, int *out_reply_od);
 // The reply to any of the four: the bytes moved.
 err_t fs_buf_result(int reply_od, size_t *out_n);
+// fs_buf_result() that leaves `reply_reader` open, for a reply channel that
+// gets more than one message.
+err_t fs_buf_result_on(int reply_reader, size_t *out_n);
 
 // One blocking round trip of the same, waiting without limit as
 // fs_read_once() does. `offset` may be FS_OFFSET_CURSOR.

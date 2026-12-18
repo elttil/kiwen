@@ -16,6 +16,8 @@
 #include <sys/kpoll.h>
 #include <sys/stat.h>
 #include <sys/tsc.h>
+#include <syscall.h>
+#include <syscalls.h>
 #include <unistd.h>
 
 #define LOG(fmt, ...) logmsg("ipc-perf", fmt, ##__VA_ARGS__)
@@ -580,6 +582,15 @@ err_t fs_write_bufv_async(int connection, u64 buffer,
                       offset, out_reply_od);
 }
 
+err_t fs_buf_result_on(int reply_reader, size_t *out_n) {
+  TRY(recv_reply_with_timeout(reply_reader, &g_reply, NULL));
+  if (ERROR_SUCCESS != g_reply.status) {
+    return g_reply.status;
+  }
+  *out_n = g_reply.length;
+  return ERROR_SUCCESS;
+}
+
 err_t fs_buf_result(int reply_od, size_t *out_n) {
   TRY(recv_reply(reply_od, &g_reply, NULL));
   *out_n = g_reply.length;
@@ -638,14 +649,56 @@ ssize_t write_result(int reply_od) {
   return (ssize_t)n;
 }
 
+static err_t reply_waits_for_room(int fd, u64 reply_len, bool *out_waits) {
+  *out_waits = false;
+  if (reply_len < FS_REPLY_HEADER_SIZE) {
+    return ERROR_SUCCESS;
+  }
+  if (ERROR_BACKEND_QUEUE_FULL != g_reply.status) {
+    return ERROR_SUCCESS;
+  }
+  int flags;
+  TRY((err_t)syscall(SYS_IPC_CONTROL, fd, IPC_CONTROL_GETFL, (u64)&flags, 0,
+                     0));
+  *out_waits = 0 == (flags & O_NONBLOCK);
+  return ERROR_SUCCESS;
+}
+
 // Sends g_req and receives into g_reply, waiting up to `timeout` for it.
 static err_t fs_call(int fd, u64 timeout, u64 *out_reply_len) {
   int reply_reader;
-  TRY(sa_ipc_call(fd, &g_req, fs_request_wire_size(&g_req), NULL, 0,
-                  &reply_reader, TIMEOUT_IPC_DEFAULT));
+  err_t err;
+  for (;;) {
+    TRY(sa_ipc_call(fd, &g_req, fs_request_wire_size(&g_req), NULL, 0,
+                    &reply_reader, TIMEOUT_IPC_DEFAULT));
 
-  err_t err = sa_ipc_recv(reply_reader, &g_reply, sizeof(g_reply),
-                          out_reply_len, NULL, 0, NULL, timeout);
+    err = sa_ipc_recv(reply_reader, &g_reply, sizeof(g_reply), out_reply_len,
+                      NULL, 0, NULL, timeout);
+    if (ERROR_SUCCESS != err) {
+      goto err_fs_call;
+    }
+    bool waits;
+    err = reply_waits_for_room(fd, *out_reply_len, &waits);
+    if (ERROR_SUCCESS != err) {
+      goto err_fs_call;
+    }
+    if (!waits) {
+      close(reply_reader);
+      return ERROR_SUCCESS;
+    }
+    // The next message, or the channel closing, says to send g_req again.
+    u64 length;
+    err = sa_ipc_recv(reply_reader, &g_reply, sizeof(g_reply), &length, NULL, 0,
+                      NULL, TIMEOUT_IPC_FOREVER);
+    if (ERROR_IPC_CHANNEL_CLOSED == err) {
+      err = ERROR_SUCCESS;
+    }
+    if (ERROR_SUCCESS != err) {
+      goto err_fs_call;
+    }
+    close(reply_reader);
+  }
+err_fs_call:
   close(reply_reader);
   return err;
 }
