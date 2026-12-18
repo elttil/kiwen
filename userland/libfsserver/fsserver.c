@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: 0BSD
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
+#include <async_fs.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <log.h>
@@ -26,8 +27,13 @@
 // CLIENT entries dispatch through try_handle_one(); WATCHED ones only
 // call on_ready. A POLL entry is a parked FS_OP_POLL: `od` is its reply
 // channel, registered for no events, so kpoll reports only the client
-// closing it.
-enum { FS_SERVER_ENTRY_CLIENT, FS_SERVER_ENTRY_WATCHED, FS_SERVER_ENTRY_POLL };
+// closing it. A RELAY entry is one of the ods an FS_OP_RELAY waits on.
+enum {
+  FS_SERVER_ENTRY_CLIENT,
+  FS_SERVER_ENTRY_WATCHED,
+  FS_SERVER_ENTRY_POLL,
+  FS_SERVER_ENTRY_RELAY,
+};
 
 #ifndef FS_SERVER_MAX_BUFFERS
 #define FS_SERVER_MAX_BUFFERS 512
@@ -76,6 +82,9 @@ struct fs_server_entry {
   // POLL only.
   int poll_connection;
   u32 poll_events;
+
+  // RELAY only.
+  struct fs_server_relay *relay;
 
   int slot;
 };
@@ -613,7 +622,11 @@ static void cursor_end(struct fs_server_request *r, bool delivered,
     }
   }
   // r->offset, not the position sent: an O_APPEND write lands at the end.
-  if (delivered && ERROR_SUCCESS == status) {
+  if (!delivered) {
+    return;
+  }
+  // A relay that failed part way moved `length` bytes all the same.
+  if (ERROR_SUCCESS == status || ERROR_PARTIAL_PROGRESS == status) {
     conn->position = r->offset + length;
   }
 }
@@ -791,7 +804,14 @@ static size_t reply_data(const struct fs_server_request *r,
   return n;
 }
 
+static void relay_read_done(struct fs_server_request *inner, err_t status);
+
 bool fs_server_complete(struct fs_server_request *r, err_t status) {
+  // A read a relay made: there is no client to answer.
+  if (-1 == r->reply_od) {
+    relay_read_done(r, status);
+    return true;
+  }
   size_t length = r->length;
   struct fs_reply *reply = r->output_in_reply ? &g_reply : &g_answer;
   size_t data_len = 0;
@@ -1046,6 +1066,7 @@ static bool op_takes_od(i32 op) {
   case FS_OP_OPEN:
   case FS_OP_ATTACH:
   case FS_OP_GET_BUF:
+  case FS_OP_RELAY:
     return true;
   default:
     return false;
@@ -1298,6 +1319,308 @@ static void handle_write_bufv(struct fs_server_request *r,
   r->flags = r->conn->oflags;
   cursor_begin(r);
   op_returned(r, g_ops->write_bufv(r));
+}
+
+// Bounds one read, so the first bytes reach the sink before a large region
+// is full.
+#define FS_SERVER_RELAY_CHUNK 262144
+
+// One FS_OP_RELAY: ops->read into the region, FS_OP_WRITE_BUFs of that to the
+// sink until it has all of it, then the next read.
+struct fs_server_relay {
+  // Its `length` counts the bytes the sink has taken.
+  struct fs_server_request *request;
+  struct fs_server_buffer *buffer;
+  u64 generation;
+  // The three ods are ours until the relay ends.
+  int sink;
+  int sink_reply_reader;
+  int sink_reply_writer;
+  u64 sink_handle;
+  u64 sink_offset;
+  size_t region_offset;
+  size_t region_length;
+  u64 offset;
+  u64 remaining;
+  // The bytes read and not yet taken by the sink.
+  size_t chunk_offset;
+  size_t chunk_length;
+  bool reading;
+  bool writing;
+  // The sink answered ERROR_BACKEND_QUEUE_FULL: its next message on
+  // sink_reply_reader says to send the write again.
+  bool sink_full;
+  // The client closed the reply channel while `reading`.
+  bool cancelled;
+};
+
+static void relay_end(struct fs_server_relay *relay, err_t status) {
+  struct fs_server_request *r = relay->request;
+  remove_entry(r->reply_od);
+  remove_entry(relay->sink_reply_reader);
+  remove_entry(relay->sink);
+  sa_close(relay->sink_reply_reader);
+  sa_close(relay->sink_reply_writer);
+  sa_close(relay->sink);
+  free(relay);
+  if (ERROR_SUCCESS != status) {
+    if (r->length > 0) {
+      status = ERROR_PARTIAL_PROGRESS;
+    }
+  }
+  fs_server_complete(r, status);
+}
+
+static void relay_read(struct fs_server_relay *relay) {
+  struct fs_server_request *outer = relay->request;
+  struct fs_server_entry *conn = outer->conn;
+  // Closed meanwhile, its slot possibly taken by another connection.
+  if (!conn->in_use || conn->generation != relay->generation) {
+    relay_end(relay, ERROR_RELAY_SOURCE_FAILED);
+    return;
+  }
+  struct fs_server_request *inner = request_new();
+  if (!inner) {
+    relay_end(relay, ERROR_RELAY_INIT_FAILED);
+    return;
+  }
+  size_t count = FS_SERVER_RELAY_CHUNK;
+  if (count > g_transfer_max) {
+    count = g_transfer_max;
+  }
+  if (count > relay->region_length) {
+    count = relay->region_length;
+  }
+  if (count > relay->remaining) {
+    count = (size_t)relay->remaining;
+  }
+  *inner = (struct fs_server_request){
+      .connection = outer->connection,
+      .offered = -1,
+      .listener = -1,
+      .handoff = -1,
+      .server = -1,
+      .op = FS_OP_READ_BUF,
+      .reply_od = -1,
+      .relay = relay,
+      .conn = conn,
+      .flags = conn->oflags,
+      .offset = relay->offset,
+      .buf = relay->buffer->base + relay->region_offset,
+      .count = count,
+      .buffer_ctx = relay->buffer->ctx,
+      .buffer_offset = relay->region_offset,
+  };
+  relay->reading = true;
+  // ops->read may ask for the connection's context, which
+  // fs_server_dispatch() sets only around a request it received.
+  g_current_ctx = conn->ctx;
+  g_current_ctx_type = conn->ctx_type;
+  g_current_oflags = conn->oflags;
+  err_t status = g_ops->read(inner);
+  g_current_ctx = NULL;
+  g_current_ctx_type = 0;
+  g_current_oflags = 0;
+  op_returned(inner, status);
+}
+
+static void relay_write(struct fs_server_relay *relay) {
+  err_t e = fs_write_buf_send(relay->sink, relay->sink_reply_writer,
+                              relay->sink_handle, relay->chunk_offset,
+                              relay->chunk_length, relay->sink_offset);
+  if (ERROR_WRITE_WOULD_BLOCK == e) {
+    // Waiting for room in the sink's queue here would stall every client.
+    struct fs_server_entry *room =
+        add_entry(relay->sink, FS_SERVER_ENTRY_RELAY, NULL, KEVENT_CAN_WRITE,
+                  NULL, O_RDWR, NULL, 0);
+    if (!room) {
+      relay_end(relay, ERROR_RELAY_INIT_FAILED);
+      return;
+    }
+    room->relay = relay;
+    return;
+  }
+  if (ERROR_SUCCESS != e) {
+    relay_end(relay, ERROR_RELAY_SINK_FAILED);
+    return;
+  }
+  relay->writing = true;
+}
+
+static void relay_read_done(struct fs_server_request *inner, err_t status) {
+  struct fs_server_relay *relay = inner->relay;
+  size_t n = inner->length < inner->count ? inner->length : inner->count;
+  request_free(inner);
+  relay->reading = false;
+  if (relay->cancelled) {
+    relay_end(relay, ERROR_SUCCESS);
+    return;
+  }
+  if (ERROR_SUCCESS != status) {
+    relay_end(relay, ERROR_RELAY_SOURCE_FAILED);
+    return;
+  }
+  // The end of the resource.
+  if (0 == n) {
+    relay_end(relay, ERROR_SUCCESS);
+    return;
+  }
+  relay->chunk_offset = relay->region_offset;
+  relay->chunk_length = n;
+  relay->offset += n;
+  relay->remaining -= n;
+  relay_write(relay);
+}
+
+static void relay_write_done(struct fs_server_relay *relay) {
+  size_t n = 0;
+  relay->writing = false;
+  err_t e = fs_buf_result_on(relay->sink_reply_reader, &n);
+  if (ERROR_BACKEND_QUEUE_FULL == e) {
+    relay->sink_full = true;
+    return;
+  }
+  if (ERROR_SUCCESS != e) {
+    relay_end(relay, ERROR_RELAY_SINK_FAILED);
+    return;
+  }
+  // More than it was sent: nothing this sink says can be relied on.
+  if (n > relay->chunk_length) {
+    relay_end(relay, ERROR_RELAY_SINK_FAILED);
+    return;
+  }
+  // It takes no more.
+  if (0 == n) {
+    relay_end(relay, ERROR_SUCCESS);
+    return;
+  }
+  relay->request->length += n;
+  relay->chunk_offset += n;
+  relay->chunk_length -= n;
+  if (FS_OFFSET_CURSOR != relay->sink_offset) {
+    relay->sink_offset += n;
+  }
+  if (relay->chunk_length > 0) {
+    relay_write(relay);
+    return;
+  }
+  if (0 == relay->remaining) {
+    relay_end(relay, ERROR_SUCCESS);
+    return;
+  }
+  relay_read(relay);
+}
+
+// The message a sink sends after ERROR_BACKEND_QUEUE_FULL. Only its arrival
+// counts.
+static void relay_sink_has_room(struct fs_server_relay *relay) {
+  size_t unused = 0;
+  relay->sink_full = false;
+  err_t e = fs_buf_result_on(relay->sink_reply_reader, &unused);
+  if (ERROR_SUCCESS != e) {
+    relay_end(relay, ERROR_RELAY_SINK_FAILED);
+    return;
+  }
+  relay_write(relay);
+}
+
+static void relay_cancel(struct fs_server_relay *relay) {
+  // ops->read holds the read's request; the relay ends when it is answered.
+  if (relay->reading) {
+    // Closed stays reported, so the entry cannot wait for relay_end().
+    remove_entry(relay->request->reply_od);
+    relay->cancelled = true;
+    return;
+  }
+  relay_end(relay, ERROR_SUCCESS);
+}
+
+// Takes `sink` and both ends of the channel the sink answers on.
+static void handle_relay(struct fs_server_request *r, struct fs_request *req,
+                         size_t body_len, int sink, int sink_reply_reader,
+                         int sink_reply_writer) {
+  err_t e = ERROR_RELAY_INIT_FAILED;
+  struct fs_server_buffer *buffer;
+  struct fs_server_relay *relay;
+  struct fs_server_entry *watch;
+  struct fs_server_entry *answers;
+  if (-1 == sink || -1 == sink_reply_reader || -1 == sink_reply_writer) {
+    goto err_handle_relay;
+  }
+  // The bytes of a write that fails must not be lost, so the read has to be
+  // one that can be made again.
+  if (!g_ops->read || FS_SERVER_OFFSETS_SEEKABLE != g_offsets) {
+    e = ERROR_OPERATION_NOT_SUPPORTED;
+    goto err_handle_relay;
+  }
+  if (body_len < sizeof(req->relay)) {
+    goto err_handle_relay;
+  }
+  buffer = buffer_find(r->conn, req->handle);
+  if (!buffer) {
+    goto err_handle_relay;
+  }
+  if (0 == req->relay.buffer_length ||
+      req->relay.buffer_offset > buffer->length ||
+      req->relay.buffer_length > buffer->length - req->relay.buffer_offset) {
+    goto err_handle_relay;
+  }
+  if (!fs_conn_readable(r->conn)) {
+    goto err_handle_relay;
+  }
+  if (!request_offset(r->conn, req->offset, &r->at_cursor, &r->offset)) {
+    goto err_handle_relay;
+  }
+  relay = malloc(sizeof(*relay));
+  if (!relay) {
+    goto err_handle_relay;
+  }
+  // Registered for no events, so kpoll reports only the client closing it.
+  watch = add_entry(r->reply_od, FS_SERVER_ENTRY_RELAY, NULL, 0, NULL, O_RDWR,
+                    NULL, 0);
+  if (!watch) {
+    goto err_handle_relay_relay;
+  }
+  watch->relay = relay;
+  answers = add_entry(sink_reply_reader, FS_SERVER_ENTRY_RELAY, NULL,
+                      KEVENT_CAN_READ, NULL, O_RDWR, NULL, 0);
+  if (!answers) {
+    goto err_handle_relay_watch;
+  }
+  answers->relay = relay;
+  *relay = (struct fs_server_relay){
+      .request = r,
+      .buffer = buffer,
+      .generation = r->conn->generation,
+      .sink = sink,
+      .sink_reply_reader = sink_reply_reader,
+      .sink_reply_writer = sink_reply_writer,
+      .sink_handle = req->relay.sink_handle,
+      .sink_offset = req->relay.sink_offset,
+      .region_offset = req->relay.buffer_offset,
+      .region_length = req->relay.buffer_length,
+      .offset = r->offset,
+      .remaining = req->arg,
+  };
+  buffer->in_flight++;
+  r->transfer = buffer;
+  r->relay = relay;
+  cursor_begin(r);
+  if (0 == relay->remaining) {
+    relay_end(relay, ERROR_SUCCESS);
+    return;
+  }
+  relay_read(relay);
+  return;
+err_handle_relay_watch:
+  remove_entry(r->reply_od);
+err_handle_relay_relay:
+  free(relay);
+err_handle_relay:
+  sa_close(sink);
+  sa_close(sink_reply_reader);
+  sa_close(sink_reply_writer);
+  fs_server_complete(r, e);
 }
 
 static void handle_attach(struct fs_server_request *r, struct fs_request *req,
@@ -1614,8 +1937,10 @@ static void handle_close(struct fs_server_request *r) {
   fs_server_complete(r, ERROR_SUCCESS);
 }
 
+// The two sink reply ods are -1 unless the op is FS_OP_RELAY.
 static void handle(struct fs_server_request *r, struct fs_request *req,
-                   size_t body_len, int supplied) {
+                   size_t body_len, int supplied, int sink_reply_reader,
+                   int sink_reply_writer) {
   switch (req->op) {
   case FS_OP_OPEN:
     handle_open(r, req, body_len, supplied);
@@ -1637,6 +1962,10 @@ static void handle(struct fs_server_request *r, struct fs_request *req,
     return;
   case FS_OP_WRITE_BUFV:
     handle_write_bufv(r, req, body_len);
+    return;
+  case FS_OP_RELAY:
+    handle_relay(r, req, body_len, supplied, sink_reply_reader,
+                 sink_reply_writer);
     return;
   case FS_OP_ATTACH:
     handle_attach(r, req, supplied);
@@ -1703,14 +2032,14 @@ static bool try_handle_one(struct fs_server_entry *conn, u64 timeout) {
   int conn_od = conn->od;
   u64 n;
   u64 incoming_count = 0;
-  int incoming[2];
+  int incoming[4];
   g_receive = receive_free();
   if (!g_receive) {
     LOG("no memory to receive a request on od=%d into\n", conn_od);
     return false;
   }
   struct fs_request *req = &g_receive->req;
-  err_t e = sa_ipc_recv(conn_od, req, sizeof(*req), &n, incoming, 2,
+  err_t e = sa_ipc_recv(conn_od, req, sizeof(*req), &n, incoming, 4,
                         &incoming_count, timeout);
   if (ERROR_IPC_CHANNEL_CLOSED == e) {
     // Closed and drained. Without remove_entry() the slot is never reused
@@ -1727,23 +2056,38 @@ static bool try_handle_one(struct fs_server_entry *conn, u64 timeout) {
   // Replies never go over conn_od, which is shared.
   int reply_od = (0 < incoming_count) ? incoming[0] : -1;
   int supplied = (1 < incoming_count) ? incoming[1] : -1;
+  // FS_OP_RELAY only: the channel its writes to the sink are answered on.
+  int sink_reply_reader = (2 < incoming_count) ? incoming[2] : -1;
+  int sink_reply_writer = (3 < incoming_count) ? incoming[3] : -1;
   if (n < FS_REQUEST_HEADER_SIZE) {
     sa_close(reply_od);
     sa_close(supplied);
+    sa_close(sink_reply_reader);
+    sa_close(sink_reply_writer);
     return false;
   }
   if (!op_takes_od(req->op)) {
     sa_close(supplied);
     supplied = -1;
   }
+  if (FS_OP_RELAY != req->op) {
+    sa_close(sink_reply_reader);
+    sa_close(sink_reply_writer);
+    sink_reply_reader = -1;
+    sink_reply_writer = -1;
+  }
   if (-1 == reply_od) {
     // There is nowhere to answer; the sender's timeout reports it.
     sa_close(supplied);
+    sa_close(sink_reply_reader);
+    sa_close(sink_reply_writer);
     return true;
   }
   struct fs_server_request *r = request_new();
   if (!r) {
     sa_close(supplied);
+    sa_close(sink_reply_reader);
+    sa_close(sink_reply_writer);
     reply_status(reply_od, ERROR_NO_MEMORY, 0);
     return true;
   }
@@ -1758,7 +2102,8 @@ static bool try_handle_one(struct fs_server_entry *conn, u64 timeout) {
       .conn = conn,
   };
   // Bytes past `n` are a previous request's, not this one's.
-  handle(r, req, (size_t)n - FS_REQUEST_HEADER_SIZE, supplied);
+  handle(r, req, (size_t)n - FS_REQUEST_HEADER_SIZE, supplied,
+         sink_reply_reader, sink_reply_writer);
   return true;
 }
 
@@ -1832,6 +2177,31 @@ void fs_server_dispatch(void) {
       // The client stopped waiting and closed its end.
       remove_entry(od);
       sa_close(od);
+      continue;
+    }
+    if (FS_SERVER_ENTRY_RELAY == e->kind) {
+      struct fs_server_relay *relay = e->relay;
+      if (od == relay->sink) {
+        // The sink's queue has room for the write that found none.
+        remove_entry(od);
+        relay_write(relay);
+        continue;
+      }
+      if (od != relay->sink_reply_reader) {
+        // Its reply channel: the client stopped waiting.
+        relay_cancel(relay);
+        continue;
+      }
+      if (relay->sink_full) {
+        relay_sink_has_room(relay);
+        continue;
+      }
+      // An answer to no write: this sink is not one we understand.
+      if (!relay->writing) {
+        relay_end(relay, ERROR_RELAY_SINK_FAILED);
+        continue;
+      }
+      relay_write_done(relay);
       continue;
     }
     if (FS_SERVER_ENTRY_WATCHED == e->kind) {

@@ -610,6 +610,13 @@ err_t fs_relay_async(int connection, u64 buffer, size_t buffer_offset,
   return e;
 }
 
+err_t fs_write_buf_send(int connection, int reply_writer, u64 buffer,
+                        size_t buffer_offset, size_t count, size_t offset) {
+  buffer_request_fill(FS_OP_WRITE_BUF, buffer, buffer_offset, count, offset);
+  return sa_ipc_send(connection, &g_req, fs_request_wire_size(&g_req),
+                     &reply_writer, 1, NULL, 0);
+}
+
 err_t fs_buf_result_on(int reply_reader, size_t *out_n) {
   TRY(recv_reply_with_timeout(reply_reader, &g_reply, NULL));
   if (ERROR_SUCCESS != g_reply.status) {

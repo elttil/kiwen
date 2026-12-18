@@ -23,6 +23,7 @@ bool fs_dirents_put(struct fs_dirents *out, u64 d_off, u32 ino,
 struct fs_server_buffer;
 struct fs_server_entry;
 struct fs_server_receive;
+struct fs_server_relay;
 
 // One client request, from the op being called until it is answered.
 // libfsserver fills the inputs the op has; the op fills the outputs its op
@@ -92,8 +93,11 @@ struct fs_server_request {
 
   // libfsserver's own from here on.
   i32 op;
-  // -1 for a request libfsserver makes itself and answers itself.
+  // -1 for a request libfsserver makes itself and answers itself: a read of
+  // `relay`.
   int reply_od;
+  // FS_OP_RELAY, and each read made for it: the relay.
+  struct fs_server_relay *relay;
   struct fs_server_entry *conn;
   bool at_cursor;
   // READ_BUF, WRITE_BUF: the client's buffer `buf` lies in.
@@ -233,7 +237,8 @@ enum fs_server_offsets {
   FS_SERVER_OFFSETS_UNSPECIFIED,
   // The ops honour it, so every connection has a position FS_OP_SEEK can
   // move. A request at FS_OFFSET_CURSOR that is answered later stalls its
-  // connection until fs_server_complete().
+  // connection until fs_server_complete(). Only such a server takes
+  // FS_OP_RELAY.
   FS_SERVER_OFFSETS_SEEKABLE,
   // A pipe, socket or terminal: anything but FS_OFFSET_CURSOR is
   // ERROR_OD_HAS_NO_LSEEK, and the ops see offset 0.

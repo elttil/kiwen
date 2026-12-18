@@ -122,6 +122,11 @@ err_t fs_buf_result(int reply_od, size_t *out_n);
 // gets more than one message.
 err_t fs_buf_result_on(int reply_reader, size_t *out_n);
 
+// fs_write_buf_async() answered on `reply_writer`, which stays the caller's.
+// Never waits: ERROR_WRITE_WOULD_BLOCK when connection's queue is full.
+err_t fs_write_buf_send(int connection, int reply_writer, u64 buffer,
+                        size_t buffer_offset, size_t count, size_t offset);
+
 // One blocking round trip of the same, waiting without limit as
 // fs_read_once() does. `offset` may be FS_OFFSET_CURSOR.
 err_t fs_read_buf_once(int connection, u64 buffer, size_t buffer_offset,

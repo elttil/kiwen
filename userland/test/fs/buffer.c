@@ -287,6 +287,65 @@ TEST_CASE(read_buf_survives_truncation, 120000, 0) {
   scratch_done(dir);
 }
 
+// A relay has the file's server write the file's bytes to another od, here a
+// second file, through a region smaller than the file.
+TEST(relay_writes_file_to_another_od) {
+  char dir[FS_PATH], from[FS_PATH], to[FS_PATH];
+  scratch_make(dir, sizeof(dir), "relay");
+  path_join(from, sizeof(from), dir, "from");
+  path_join(to, sizeof(to), dir, "to");
+  uint8_t *want = malloc(FILE_BYTES);
+  REQUIRE(want);
+  pattern_fill(want, FILE_BYTES, 11, 0);
+  REQUIRE(make_file(from, want, FILE_BYTES));
+
+  int shm;
+  (void)buffer_new(&shm);
+  int source = open(from, O_RDONLY);
+  REQUIRE_POSIX(source);
+  int sink = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  REQUIRE_POSIX(sink);
+  u64 source_buffer;
+  u64 sink_buffer;
+  REQUIRE_OK(fs_attach_once(source, shm, BUFFER_BYTES, &source_buffer));
+  REQUIRE_OK(fs_attach_once(sink, shm, BUFFER_BYTES, &sink_buffer));
+
+  int reply_od;
+  size_t total = 0;
+  for (; total < FILE_BYTES;) {
+    size_t n = 0;
+    REQUIRE_OK(fs_relay_async(source, source_buffer, 4096, 65536,
+                              FILE_BYTES - total, total, sink, sink_buffer,
+                              total, &reply_od));
+    REQUIRE_OK(fs_buf_result(reply_od, &n));
+    if (0 == n) {
+      break;
+    }
+    total += n;
+  }
+  CHECK_EQ(total, FILE_BYTES);
+
+  // Past the end of the file there is nothing to move.
+  size_t n = 1;
+  REQUIRE_OK(fs_relay_async(source, source_buffer, 4096, 65536, 100, FILE_BYTES,
+                            sink, sink_buffer, FILE_BYTES, &reply_od));
+  CHECK_OK(fs_buf_result(reply_od, &n));
+  CHECK_EQ(n, 0);
+
+  // A region that leaves the buffer.
+  REQUIRE_OK(fs_relay_async(source, source_buffer, BUFFER_BYTES - 100, 200, 10,
+                            0, sink, sink_buffer, 0, &reply_od));
+  CHECK_ERR(fs_buf_result(reply_od, &n), ERROR_RELAY_INIT_FAILED);
+
+  CHECK_OK(fs_detach_once(source, source_buffer));
+  CHECK_OK(fs_detach_once(sink, sink_buffer));
+  close(source);
+  close(sink);
+  check_file(to, want, FILE_BYTES);
+  free(want);
+  scratch_done(dir);
+}
+
 // A server with no read into several ranges says so rather than reading
 // into one of them.
 TEST(buffer_read_into_ranges_is_refused_where_unsupported) {
