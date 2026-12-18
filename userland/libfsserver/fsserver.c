@@ -476,13 +476,13 @@ static u32 client_ready(const struct fs_server_entry *conn) {
 static struct fs_reply g_reply;
 static struct fs_reply g_answer;
 
-// -1 attaches nothing.
+// -1 attaches nothing. Never waits: the client can leave its reply channel
+// full, and the server must not stall on that.
 static bool reply_send(int reply_od, const void *reply, size_t length,
                        int attached_od) {
   int attached = attached_od;
   return ERROR_SUCCESS == sa_ipc_send(reply_od, reply, length, &attached,
-                                      (-1 == attached_od) ? 0 : 1, NULL,
-                                      TIMEOUT_IPC_DEFAULT);
+                                      (-1 == attached_od) ? 0 : 1, NULL, 0);
 }
 
 // A reply without data or an od, for a request no op sees. Closes reply_od.
