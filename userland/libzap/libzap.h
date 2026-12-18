@@ -43,6 +43,8 @@ struct zap_request_write {
   int fd;
   size_t offset; // PWRITE only.
   size_t amount_written;
+  const void *buf;
+  size_t count;
 };
 
 struct zap_request_accept {
@@ -116,6 +118,8 @@ err_t zap_fstat(struct zap_ctx *ctx, int fd,
 err_t zap_read(struct zap_ctx *ctx, int fd, size_t count,
                void (*callback)(err_t status, struct zap_request *request),
                void *user_ctx);
+// `buf` must stay as it is until `callback` runs: a refused write is sent
+// again from it. One write at a time per fd, zap_pwrite() included.
 err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
                 void (*callback)(err_t status, struct zap_request *request),
                 void *user_ctx);

@@ -25,6 +25,9 @@ static u64 zap_diag_completed = 0;
 
 #define ZAP_OBJECT_TYPE 0x00
 #define ZAP_WATCH_OBJECT_TYPE 0x01
+// A struct zap_request waiting on its reply_od for the message that says a
+// refused write can go again.
+#define ZAP_ROOM_OBJECT_TYPE 0x02
 
 #define ZAP_MAX_WATCHES 64
 #define ZAP_PENDING_MAX 128
@@ -116,17 +119,17 @@ static void zap_flush_pending(struct zap_ctx *ctx) {
   ctx->in_dispatch = was_in_dispatch;
 }
 
-static err_t zap_submit(struct zap_ctx *ctx, int reply,
-                        struct zap_request *request) {
+static err_t zap_submit_as(struct zap_ctx *ctx, int reply, u8 object_type,
+                           struct zap_request *request) {
   err_t e;
   struct kevent ev;
   memset(&ev, 0, sizeof(ev));
   ev.od = reply;
-  // reply gets exactly one reply, so a one-shot listener needs no DEL_OD.
+  // One message per registration, so a one-shot listener needs no DEL_OD.
   ev.mod = KEVENT_ADD_ONESHOT_OD;
   ev.flags = KEVENT_CAN_READ;
   ev.object = request;
-  ev.object_type = ZAP_OBJECT_TYPE;
+  ev.object_type = object_type;
   ev.identifier = (u64)request;
   if (ctx->in_dispatch) {
     ctx->pending[ctx->pending_count++] = ev;
@@ -141,6 +144,11 @@ static err_t zap_submit(struct zap_ctx *ctx, int reply,
   }
   zap_diag_submitted++;
   return ERROR_SUCCESS;
+}
+
+static err_t zap_submit(struct zap_ctx *ctx, int reply,
+                        struct zap_request *request) {
+  return zap_submit_as(ctx, reply, ZAP_OBJECT_TYPE, request);
 }
 
 static err_t zap_open_submit(struct zap_ctx *ctx, int reply, int connection,
@@ -283,11 +291,14 @@ err_zap_pread:
   return e;
 }
 
-err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
-                void (*callback)(err_t status, struct zap_request *request),
-                void *user_ctx) {
+static err_t write_send(struct zap_ctx *ctx, const struct zap_request *proto) {
+  const struct zap_request_write *w = &proto->req.write;
+  size_t offset = FS_OFFSET_CURSOR;
+  if (ZAP_REQUEST_PWRITE == proto->type) {
+    offset = w->offset;
+  }
   int reply;
-  if (-1 == write_async(fd, buf, count, &reply)) {
+  if (-1 == pwrite_async(w->fd, w->buf, w->count, offset, &reply)) {
     return ERROR_GENERIC_TODO;
   }
 
@@ -295,56 +306,49 @@ err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
   struct zap_request *request = malloc(sizeof(struct zap_request));
   if (!request) {
     e = ERROR_NO_MEMORY;
-    goto err_zap_write;
+    goto err_write_send;
   }
-  memset(request, 0, sizeof(*request));
-  request->ctx = user_ctx;
+  *request = *proto;
   request->reply_od = reply;
-  request->type = ZAP_REQUEST_WRITE;
-  request->req.write.fd = fd;
-  request->callback = callback;
 
   if (ERROR_SUCCESS != (e = zap_submit(ctx, reply, request))) {
-    goto err_zap_write;
+    goto err_write_send;
   }
   return ERROR_SUCCESS;
-err_zap_write:
+err_write_send:
   free(request);
   sa_close(reply);
   return e;
+}
+
+err_t zap_write(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
+                void (*callback)(err_t status, struct zap_request *request),
+                void *user_ctx) {
+  struct zap_request proto;
+  memset(&proto, 0, sizeof(proto));
+  proto.ctx = user_ctx;
+  proto.type = ZAP_REQUEST_WRITE;
+  proto.callback = callback;
+  proto.req.write.fd = fd;
+  proto.req.write.buf = buf;
+  proto.req.write.count = count;
+  return write_send(ctx, &proto);
 }
 
 err_t zap_pwrite(struct zap_ctx *ctx, int fd, const void *buf, size_t count,
                  size_t offset,
                  void (*callback)(err_t status, struct zap_request *request),
                  void *user_ctx) {
-  int reply;
-  if (-1 == pwrite_async(fd, buf, count, offset, &reply)) {
-    return ERROR_GENERIC_TODO;
-  }
-
-  err_t e;
-  struct zap_request *request = malloc(sizeof(struct zap_request));
-  if (!request) {
-    e = ERROR_NO_MEMORY;
-    goto err_zap_pwrite;
-  }
-  memset(request, 0, sizeof(*request));
-  request->ctx = user_ctx;
-  request->reply_od = reply;
-  request->type = ZAP_REQUEST_PWRITE;
-  request->req.write.fd = fd;
-  request->req.write.offset = offset;
-  request->callback = callback;
-
-  if (ERROR_SUCCESS != (e = zap_submit(ctx, reply, request))) {
-    goto err_zap_pwrite;
-  }
-  return ERROR_SUCCESS;
-err_zap_pwrite:
-  free(request);
-  sa_close(reply);
-  return e;
+  struct zap_request proto;
+  memset(&proto, 0, sizeof(proto));
+  proto.ctx = user_ctx;
+  proto.type = ZAP_REQUEST_PWRITE;
+  proto.callback = callback;
+  proto.req.write.fd = fd;
+  proto.req.write.offset = offset;
+  proto.req.write.buf = buf;
+  proto.req.write.count = count;
+  return write_send(ctx, &proto);
 }
 
 #define ZAP_BUFFER_UNIT 4096
@@ -828,6 +832,49 @@ err_t zap_accept(struct zap_ctx *ctx, int listen_fd,
   return err;
 }
 
+static err_t await_room(struct zap_ctx *ctx, const struct zap_request *proto) {
+  struct zap_request *request = malloc(sizeof(struct zap_request));
+  if (!request) {
+    return ERROR_NO_MEMORY;
+  }
+  *request = *proto;
+  err_t e =
+      zap_submit_as(ctx, request->reply_od, ZAP_ROOM_OBJECT_TYPE, request);
+  if (ERROR_SUCCESS != e) {
+    free(request);
+    return e;
+  }
+  return ERROR_SUCCESS;
+}
+
+static void handle_room(struct zap_ctx *ctx, struct zap_request request) {
+  zap_diag_completed++;
+  // Not read: a message and a closed reply_od both mean send again.
+  sa_close(request.reply_od);
+  err_t status;
+  switch (request.type) {
+  case ZAP_REQUEST_WRITE:
+  case ZAP_REQUEST_PWRITE:
+    status = write_send(ctx, &request);
+    break;
+  case ZAP_REQUEST_SUBMIT_WRITE:
+    status = submit_send(ctx, &request);
+    break;
+  default:
+    sa_assert_check(0);
+  }
+  if (ERROR_SUCCESS == status) {
+    return;
+  }
+  if (ZAP_REQUEST_SUBMIT_WRITE == request.type) {
+    zap_buffer_free(request.req.submit.buffer, request.req.submit.data);
+    request.req.submit.data = NULL;
+  }
+  if (request.callback) {
+    request.callback(status, &request);
+  }
+}
+
 // zap_request_read.buffer points here until the next read completion.
 static u8 zap_read_scratch[FS_DATA_MAX];
 
@@ -836,7 +883,8 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
   zap_diag_completed++;
 
   // No DEL_OD or close(): the *_result() call closes the reply od, which
-  // drops its listener, and the od number may be reused right after.
+  // drops its listener, and the od number may be reused right after. The
+  // writes close theirs themselves, unless they wait on it for room.
 
   err_t status = ERROR_GENERIC_TODO;
   size_t n;
@@ -865,13 +913,16 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
     request.req.read.buffer_length = n;
     break;
   case ZAP_REQUEST_WRITE:
-    n = 0;
-    status = write_result_status(request.reply_od, &n);
-    request.req.write.amount_written = n;
-    break;
   case ZAP_REQUEST_PWRITE:
     n = 0;
-    status = pwrite_result_status(request.reply_od, &n);
+    status = fs_buf_result_on(request.reply_od, &n);
+    if (ERROR_BACKEND_QUEUE_FULL == status) {
+      status = await_room(ctx, &request);
+      if (ERROR_SUCCESS == status) {
+        return;
+      }
+    }
+    sa_close(request.reply_od);
     request.req.write.amount_written = n;
     break;
   case ZAP_REQUEST_SUBMIT_READ:
@@ -882,7 +933,14 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
   case ZAP_REQUEST_SUBMIT_WRITE: {
     struct zap_request_submit *s = &request.req.submit;
     n = 0;
-    status = fs_buf_result(request.reply_od, &n);
+    status = fs_buf_result_on(request.reply_od, &n);
+    if (ERROR_BACKEND_QUEUE_FULL == status) {
+      status = await_room(ctx, &request);
+      if (ERROR_SUCCESS == status) {
+        return;
+      }
+    }
+    sa_close(request.reply_od);
     s->length += n;
     if (ERROR_SUCCESS == status && n > 0 && s->length < s->count) {
       status = submit_send(ctx, &request);
@@ -987,6 +1045,11 @@ err_t zap_run(struct zap_ctx *ctx, i32 timeout) {
         struct zap_request copy = *request;
         free(request);
         handle_request(ctx, ev, copy);
+      } else if (ZAP_ROOM_OBJECT_TYPE == ev->object_type) {
+        struct zap_request *request = (struct zap_request *)ev->object;
+        struct zap_request copy = *request;
+        free(request);
+        handle_room(ctx, copy);
       } else if (ZAP_WATCH_OBJECT_TYPE == ev->object_type) {
         struct zap_watch *watch = (struct zap_watch *)ev->object;
         // May have been unwatched earlier in this batch; its free is deferred.
