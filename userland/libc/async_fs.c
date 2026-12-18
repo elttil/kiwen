@@ -139,6 +139,8 @@ static size_t fs_request_wire_size(const struct fs_request *req) {
   case FS_OP_READ_BUFV:
   case FS_OP_WRITE_BUFV:
     return FS_REQUEST_HEADER_SIZE + (size_t)req->arg * sizeof(req->ranges[0]);
+  case FS_OP_RELAY:
+    return FS_REQUEST_HEADER_SIZE + sizeof(req->relay);
   default:
     return FS_REQUEST_HEADER_SIZE;
   }
@@ -582,6 +584,32 @@ err_t fs_write_bufv_async(int connection, u64 buffer,
                       offset, out_reply_od);
 }
 
+err_t fs_relay_async(int connection, u64 buffer, size_t buffer_offset,
+                     size_t buffer_length, size_t count, size_t offset,
+                     int sink, u64 sink_buffer, size_t sink_offset,
+                     int *out_reply_od) {
+  memset(&g_req, 0, FS_REQUEST_HEADER_SIZE);
+  g_req.op = FS_OP_RELAY;
+  g_req.handle = buffer;
+  g_req.arg = count;
+  g_req.offset = offset;
+  g_req.relay.buffer_offset = buffer_offset;
+  g_req.relay.buffer_length = buffer_length;
+  g_req.relay.sink_handle = sink_buffer;
+  g_req.relay.sink_offset = sink_offset;
+  // The channel the sink answers on is ours, so it is charged to us.
+  int reader;
+  int writer;
+  TRY(sa_channel(&reader, &writer));
+  int ods[3] = {sink, reader, writer};
+  err_t e = sa_ipc_call(connection, &g_req, fs_request_wire_size(&g_req), ods,
+                        3, out_reply_od, TIMEOUT_IPC_DEFAULT);
+  // The server holds its own copies, or the request never left.
+  sa_close(reader);
+  sa_close(writer);
+  return e;
+}
+
 err_t fs_buf_result_on(int reply_reader, size_t *out_n) {
   TRY(recv_reply_with_timeout(reply_reader, &g_reply, NULL));
   if (ERROR_SUCCESS != g_reply.status) {
@@ -592,7 +620,14 @@ err_t fs_buf_result_on(int reply_reader, size_t *out_n) {
 }
 
 err_t fs_buf_result(int reply_od, size_t *out_n) {
-  TRY(recv_reply(reply_od, &g_reply, NULL));
+  err_t e = recv_reply(reply_od, &g_reply, NULL);
+  if (ERROR_PARTIAL_PROGRESS == e) {
+    *out_n = g_reply.length;
+    return e;
+  }
+  if (ERROR_SUCCESS != e) {
+    return e;
+  }
   *out_n = g_reply.length;
   return ERROR_SUCCESS;
 }

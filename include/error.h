@@ -66,6 +66,14 @@ enum {
   // The server has no room for this write. It keeps the reply channel and
   // sends one more reply on it once the write is worth sending again.
   ERROR_BACKEND_QUEUE_FULL,
+  // Something went wrong after part of what was asked for had been done. The
+  // reply says how much.
+  ERROR_PARTIAL_PROGRESS,
+  // An FS_OP_RELAY that moved nothing, by what stopped it: the od it writes
+  // to, the connection it reads from, or the request itself.
+  ERROR_RELAY_SINK_FAILED,
+  ERROR_RELAY_SOURCE_FAILED,
+  ERROR_RELAY_INIT_FAILED,
   // A libfsserver op keeps its request and completes it itself. Never sent.
   ERROR_COMPLETES_LATER,
 };

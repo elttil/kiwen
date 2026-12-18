@@ -109,7 +109,14 @@ err_t fs_read_bufv_async(int connection, u64 buffer,
 err_t fs_write_bufv_async(int connection, u64 buffer,
                           const struct fs_buf_range *ranges, size_t count,
                           size_t offset, int *out_reply_od);
-// The reply to any of the four: the bytes moved.
+// FS_OP_RELAY. `sink` stays the caller's and must not be written to until the
+// reply is in. `sink_buffer` is `buffer`'s memory as sink's server knows it.
+err_t fs_relay_async(int connection, u64 buffer, size_t buffer_offset,
+                     size_t buffer_length, size_t count, size_t offset,
+                     int sink, u64 sink_buffer, size_t sink_offset,
+                     int *out_reply_od);
+// The reply to any of the five: the bytes moved. For a relay, the bytes
+// `sink` took, which *out_n is under ERROR_PARTIAL_PROGRESS as well.
 err_t fs_buf_result(int reply_od, size_t *out_n);
 // fs_buf_result() that leaves `reply_reader` open, for a reply channel that
 // gets more than one message.

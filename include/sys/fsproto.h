@@ -102,6 +102,9 @@ enum {
   // FS_OP_WRITE_BUF of ranges[0], then ranges[1], and so on, one write per
   // range; `arg` ranges. Optional (ERROR_OPERATION_NOT_SUPPORTED).
   FS_OP_WRITE_BUFV = 26,
+  // A read the server writes to another od, the sink. After the reply channel
+  // come the sink, then the reader and writer its writes are answered on.
+  FS_OP_RELAY = 27,
 };
 
 // One range of a buffer, for FS_OP_READ_BUFV and FS_OP_WRITE_BUFV.
@@ -110,6 +113,13 @@ struct fs_buf_range {
   u64 length;
 };
 #define FS_BUFV_MAX 256
+
+struct fs_relay {
+  u64 buffer_offset;
+  u64 buffer_length;
+  u64 sink_handle;
+  u64 sink_offset; // or FS_OFFSET_CURSOR
+};
 
 // One GETDENT record: a struct dirent cut after its name's NUL, padded so the
 // next record's d_off is aligned.
@@ -142,6 +152,7 @@ struct fs_request {
     u8 data[FS_DATA_MAX];   // WRITE, RENAME, CTL
     u64 buffer_offset;      // READ_BUF, WRITE_BUF
     struct fs_buf_range ranges[FS_BUFV_MAX]; // READ_BUFV, WRITE_BUFV
+    struct fs_relay relay;                   // RELAY
   };
 };
 _Static_assert(32 == offsetof(struct fs_request, path), "fs_request is ABI");
