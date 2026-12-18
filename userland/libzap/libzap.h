@@ -22,6 +22,7 @@ enum {
   ZAP_REQUEST_SUBMIT_WRITE,
   ZAP_REQUEST_ATTACH,
   ZAP_REQUEST_FSTAT,
+  ZAP_REQUEST_RELAY,
 };
 
 struct zap_request_open {
@@ -65,6 +66,16 @@ struct zap_request_submit {
   size_t length; // bytes read into the region, or written from it
 };
 
+struct zap_request_relay {
+  int fd;
+  int sink;
+  // The region the server worked in. The caller's, as it was.
+  void *region;
+  size_t count;
+  size_t offset;
+  size_t length; // bytes `sink` took
+};
+
 struct zap_request_attach {
   int fd;
   struct zap_buffer *buffer; // the attached buffer, NULL on failure
@@ -85,6 +96,7 @@ struct zap_request {
     struct zap_request_write write;
     struct zap_request_accept accept;
     struct zap_request_submit submit;
+    struct zap_request_relay relay;
     struct zap_request_attach attach;
     struct zap_request_fstat fstat;
   } req;
@@ -178,6 +190,14 @@ err_t zap_submit_pread_at(struct zap_ctx *ctx, int fd,
 // runs. One at a time per fd: a second would overtake the first's remainder.
 err_t zap_submit_write(struct zap_ctx *ctx, int fd, struct zap_buffer *buffer,
                        void *region, size_t count,
+                       void (*callback)(err_t status,
+                                        struct zap_request *request),
+                       void *user_ctx);
+// fd's server writes the bytes to `sink` itself. `region` stays the caller's;
+// nothing else may be written to `sink` until `callback` runs.
+err_t zap_submit_relay(struct zap_ctx *ctx, int fd, struct zap_buffer *buffer,
+                       void *region, size_t count, size_t offset, int sink,
+                       struct zap_buffer *sink_buffer,
                        void (*callback)(err_t status,
                                         struct zap_request *request),
                        void *user_ctx);

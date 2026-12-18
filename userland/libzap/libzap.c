@@ -105,6 +105,8 @@ static void zap_flush_pending(struct zap_ctx *ctx) {
     struct zap_request *req = ctx->pending[i].object;
     struct zap_request copy = *req;
     free(req);
+    // Closing a relay's reply od leaves its region in use.
+    sa_assert_check(ZAP_REQUEST_RELAY != copy.type);
     sa_close(copy.reply_od);
     if (ZAP_REQUEST_OPEN == copy.type) {
       sa_close(copy.req.open.connection);
@@ -662,6 +664,49 @@ err_t zap_submit_write(struct zap_ctx *ctx, int fd, struct zap_buffer *buffer,
                       count, FS_OFFSET_CURSOR, callback, user_ctx);
 }
 
+err_t zap_submit_relay(struct zap_ctx *ctx, int fd, struct zap_buffer *buffer,
+                       void *region, size_t count, size_t offset, int sink,
+                       struct zap_buffer *sink_buffer,
+                       void (*callback)(err_t status,
+                                        struct zap_request *request),
+                       void *user_ctx) {
+  size_t first;
+  size_t span = pool_span(buffer->pool, region, &first);
+  if (0 == span || 0 == count || buffer->pool != sink_buffer->pool) {
+    return ERROR_INVALID_ARGUMENT;
+  }
+  err_t e;
+  int reply;
+  struct zap_request *request = malloc(sizeof(struct zap_request));
+  if (!request) {
+    return ERROR_NO_MEMORY;
+  }
+  if (ERROR_SUCCESS !=
+      (e = fs_relay_async(fd, buffer->handle, first * ZAP_BUFFER_UNIT,
+                          span * ZAP_BUFFER_UNIT, count, offset, sink,
+                          sink_buffer->handle, FS_OFFSET_CURSOR, &reply))) {
+    goto err_zap_submit_relay;
+  }
+  memset(request, 0, sizeof(*request));
+  request->ctx = user_ctx;
+  request->reply_od = reply;
+  request->type = ZAP_REQUEST_RELAY;
+  request->req.relay.fd = fd;
+  request->req.relay.sink = sink;
+  request->req.relay.region = region;
+  request->req.relay.count = count;
+  request->req.relay.offset = offset;
+  request->callback = callback;
+  e = zap_submit(ctx, reply, request);
+  // The server is working in `region`: closing `reply` now would not say
+  // when it and the sink have stopped.
+  sa_assert_check(ERROR_SUCCESS == e);
+  return ERROR_SUCCESS;
+err_zap_submit_relay:
+  free(request);
+  return e;
+}
+
 err_t zap_watch_fd(struct zap_ctx *ctx, int fd, u8 flags,
                    void (*callback)(int fd, u8 flags, void *user_ctx),
                    void *user_ctx) {
@@ -952,6 +997,11 @@ static void handle_request(struct zap_ctx *ctx, struct kevent *ev,
     s->data = NULL;
     break;
   }
+  case ZAP_REQUEST_RELAY:
+    n = 0;
+    status = fs_buf_result(request.reply_od, &n);
+    request.req.relay.length = n;
+    break;
   case ZAP_REQUEST_ATTACH: {
     struct zap_buffer *attached = request.req.attach.buffer;
     status = fs_attach_result(request.reply_od, &attached->handle);
@@ -1018,6 +1068,8 @@ err_t zap_run(struct zap_ctx *ctx, i32 timeout) {
           struct zap_request *req = ctx->events[i].object;
           struct zap_request copy = *req;
           free(req);
+          // Closing a relay's reply od leaves its region in use.
+          sa_assert_check(ZAP_REQUEST_RELAY != copy.type);
           sa_close(copy.reply_od);
           if (ZAP_REQUEST_OPEN == copy.type) {
             sa_close(copy.req.open.connection);
