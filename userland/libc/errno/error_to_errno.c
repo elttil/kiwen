@@ -47,6 +47,7 @@ int error_to_errno(err_t error) {
   case ERROR_READ_WOULD_BLOCK:
   case ERROR_WRITE_WOULD_BLOCK:
   case ERROR_OPEN_WOULD_BLOCK:
+  case ERROR_BACKEND_QUEUE_FULL:
     return EWOULDBLOCK;
   case ERROR_TASK_NOT_FOUND:
   case ERROR_NOT_A_PROCESS:

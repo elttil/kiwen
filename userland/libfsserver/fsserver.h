@@ -133,6 +133,8 @@ struct fs_server_ops {
   // client is told ERROR_OPERATION_NOT_SUPPORTED and reads range by range.
   err_t (*read_bufv)(struct fs_server_request *r);
   // Same O_NONBLOCK rule, with ERROR_WRITE_WOULD_BLOCK.
+  // ERROR_BACKEND_QUEUE_FULL needs the connection's FS_POLL_OUT off by the
+  // time the op returns: the client is told to send again when it turns on.
   err_t (*write)(struct fs_server_request *r);
   // FS_OP_WRITE_BUFV: one write per range of r->ranges. Optional.
   err_t (*write_bufv)(struct fs_server_request *r);

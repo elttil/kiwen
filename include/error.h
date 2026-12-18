@@ -63,6 +63,9 @@ enum {
   ERROR_NOT_A_GROUP,
   ERROR_NO_GROUP,
   ERROR_OD_HAS_NO_ADJTIME,
+  // The server has no room for this write. It keeps the reply channel and
+  // sends one more reply on it once the write is worth sending again.
+  ERROR_BACKEND_QUEUE_FULL,
   // A libfsserver op keeps its request and completes it itself. Never sent.
   ERROR_COMPLETES_LATER,
 };

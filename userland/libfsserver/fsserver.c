@@ -866,6 +866,19 @@ bool fs_server_complete(struct fs_server_request *r, err_t status) {
   if (FS_OP_WATCH == r->op) {
     reply_kept = ERROR_SUCCESS == status;
   }
+  // polls_answer() tells the client to send again on this channel.
+  if (ERROR_BACKEND_QUEUE_FULL == status) {
+    sa_assert_check(r->conn->in_use && r->conn->od == r->connection);
+    if (delivered) {
+      reply_kept = poll_park(r->connection, r->reply_od, FS_POLL_OUT);
+      if (!reply_kept) {
+        // A client that answers several writes on one channel holds its
+        // writer, so closing our end would not tell it to send again.
+        memset(&g_answer, 0, FS_REPLY_HEADER_SIZE);
+        reply_send(r->reply_od, &g_answer, FS_REPLY_HEADER_SIZE, -1);
+      }
+    }
+  }
   if (!reply_kept) {
     sa_close(r->reply_od);
   }
