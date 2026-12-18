@@ -143,10 +143,6 @@ struct tcp_connection {
   // The parked read, NULL for none.
   struct fs_server_request *pending_read;
 
-  // A write that found send_queue full, completed by tcp_flush_connection()
-  // once there is room. Its bytes stay in its r->buf until then.
-  struct fs_server_request *pending_write;
-
   u64 last_activity_ms; // of the last segment received
 };
 static struct tcp_connection *connections;
@@ -840,15 +836,6 @@ static bool tcp_send_scatter(struct tcp_connection *con, u32 wnd) {
 }
 
 static void tcp_flush_connection(struct tcp_connection *con) {
-  struct fs_server_request *w = con->pending_write;
-  if (w) {
-    u32 written = tcp_queue_data(con, w->buf, (u32)w->count);
-    if (written > 0) {
-      con->pending_write = NULL;
-      w->length = written;
-      fs_server_complete(w, ERROR_SUCCESS);
-    }
-  }
   while (con->send_head) {
     if (nic_buffer.base) {
       if (0 == ethernet_tx_available()) {
@@ -976,6 +963,14 @@ accept_queue_first_ready(const struct tcp_listen *q) {
   return NULL;
 }
 
+// CLOSE_WAIT stays writable: the peer has stopped sending, not receiving.
+static bool tcp_takes_writes(const struct tcp_connection *con) {
+  return TCP_STATE_ESTABLISHED == con->state ||
+         TCP_STATE_SYN_SENT == con->state ||
+         TCP_STATE_SYN_RECEIVED == con->state ||
+         TCP_STATE_CLOSE_WAIT == con->state;
+}
+
 static void tcp_socket_settle(struct tcp_socket *sock) {
   u32 ready = 0;
   const struct tcp_connection *con = sock->con;
@@ -991,7 +986,11 @@ static void tcp_socket_settle(struct tcp_socket *sock) {
     }
     if ((TCP_STATE_ESTABLISHED == con->state ||
          TCP_STATE_CLOSE_WAIT == con->state) &&
-        !con->pending_write && con->send_queued < TCP_SEND_QUEUE_MAX) {
+        con->send_queued < TCP_SEND_QUEUE_MAX) {
+      ready |= FS_POLL_OUT;
+    }
+    // A writer waiting for room is woken: its write now fails at once.
+    if (!tcp_takes_writes(con)) {
       ready |= FS_POLL_OUT;
     }
     break;
@@ -1142,14 +1141,6 @@ static void tcp_destroy_connection(struct tcp_connection *con, err_t reason) {
     con->pending_read = NULL;
     // EOF unless this is the caller to be told.
     err_t status = told ? ERROR_SUCCESS : reason;
-    if (fs_server_complete(r, status)) {
-      told = true;
-    }
-  }
-  if (con->pending_write) {
-    struct fs_server_request *r = con->pending_write;
-    con->pending_write = NULL;
-    err_t status = told ? ERROR_IPC_CHANNEL_CLOSED : reason;
     if (fs_server_complete(r, status)) {
       told = true;
     }
@@ -1624,10 +1615,6 @@ void tcp_close(struct tcp_socket *sock) {
   struct tcp_connection *con = sock->con;
   if (con) {
     tcp_rx_eof(con);
-    if (con->pending_write) {
-      fs_server_complete(con->pending_write, ERROR_IPC_CHANNEL_CLOSED);
-      con->pending_write = NULL;
-    }
     con->sock = NULL;
     tcp_graceful_close(con);
   }
@@ -1701,10 +1688,7 @@ err_t tcp_write(struct tcp_socket *sock, struct fs_server_request *r) {
     err_t e = tcp_take_error(sock);
     return (ERROR_SUCCESS == e) ? ERROR_IPC_CHANNEL_CLOSED : e;
   }
-  // CLOSE_WAIT stays writable: the peer has stopped sending, not receiving.
-  if (TCP_STATE_ESTABLISHED != con->state && TCP_STATE_SYN_SENT != con->state &&
-      TCP_STATE_SYN_RECEIVED != con->state &&
-      TCP_STATE_CLOSE_WAIT != con->state) {
+  if (!tcp_takes_writes(con)) {
     // Our FIN is queued or sent.
     return ERROR_IPC_CHANNEL_CLOSED;
   }
@@ -1715,15 +1699,13 @@ err_t tcp_write(struct tcp_socket *sock, struct fs_server_request *r) {
     r->length = n;
     return ERROR_SUCCESS;
   }
-  if (fs_server_current_oflags() & O_NONBLOCK) {
-    return ERROR_WRITE_WOULD_BLOCK;
+  if (con->send_queued < TCP_SEND_QUEUE_MAX) {
+    // Room, and still nothing queued: no memory for a segment.
+    return ERROR_NO_MEMORY;
   }
-  if (con->pending_write) {
-    // One writer at a time, as for reads.
-    return ERROR_GENERIC_TODO;
-  }
-  con->pending_write = r;
-  return ERROR_COMPLETES_LATER;
+  // The client waits for FS_POLL_OUT, so it has to be off by now.
+  tcp_socket_settle(sock);
+  return ERROR_BACKEND_QUEUE_FULL;
 }
 
 // --- FS_OP_CTL ---
@@ -1887,10 +1869,6 @@ static err_t tcp_shutdown(struct tcp_socket *sock, u32 how) {
   }
   if (con->fin_queued) {
     return ERROR_SUCCESS;
-  }
-  if (con->pending_write) {
-    fs_server_complete(con->pending_write, ERROR_IPC_CHANNEL_CLOSED);
-    con->pending_write = NULL;
   }
   return tcp_queue_fin(con);
 }
