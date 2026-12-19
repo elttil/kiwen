@@ -18,8 +18,6 @@
 #include <sv.h>
 #include <sys/mman.h>
 
-#include <kprintf.h>
-
 void flush_tlb(void);
 
 // Passed by pointer: a copy would still read live after the release.

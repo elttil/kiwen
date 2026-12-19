@@ -23,7 +23,6 @@
 #include <ubuf.h>
 #include <usage.h>
 
-#include <kprintf.h>
 #include <limits.h>
 
 // An od register is an int sign-extended to 64 bits. Anything else becomes

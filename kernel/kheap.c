@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Anton Kling <anton@kling.gg>
 #include <error.h>
 #include <kheap.h>
-#include <kprintf.h>
 #include <lock.h>
 #include <mmu.h>
 #include <string.h>
