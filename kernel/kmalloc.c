@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
-#include <atomic.h>
 #include <error.h>
 #include <kheap.h>
 #include <kmalloc.h>
-#include <kprintf.h>
 #include <mmu.h>
 #include <stdint.h>
 #include <string.h>
@@ -25,37 +23,8 @@ void kmalloc_init(void) {
   ksbrk(0x1000, &kernel_allocator);
 }
 
-// Ordinal of the first int_kmalloc() call to refuse, 0 for none. A variable
-// so a sweep can set it from gdb without a rebuild.
-u64 kmalloc_fault_at = 0;
-// How many consecutive allocations to refuse from kmalloc_fault_at.
-u64 kmalloc_fault_count = 1;
-static u64 kmalloc_ordinal = 0;
-
-u64 kmalloc_ordinal_get(void) {
-  return atomic_load_u64(&kmalloc_ordinal);
-}
-
-void dump_backtrace(u32 max_frames);
 static void *int_kmalloc(struct object *alloc, size_t s) {
   sa_assert_check(alloc);
-
-  if (0 != kmalloc_fault_at) {
-    u64 ordinal = atomic_fetch_add_u64(&kmalloc_ordinal, 1) + 1;
-    if (1 == ordinal) {
-      kprintf("[kmalloc fault] armed at %lu for %lu allocation(s)\n",
-              (unsigned long)kmalloc_fault_at,
-              (unsigned long)kmalloc_fault_count);
-    }
-    if (ordinal >= kmalloc_fault_at &&
-        ordinal < kmalloc_fault_at + kmalloc_fault_count) {
-      // A backtrace: the caller is several wrapper frames up.
-      kprintf("[kmalloc fault] refused allocation %lu of %lu bytes\n",
-              (unsigned long)ordinal, (unsigned long)s);
-      dump_backtrace(12);
-      return NULL;
-    }
-  }
 
   // A refusal is the answer, never a cue to try the other tier: kheap
   // refuses when `alloc` is out of budget.

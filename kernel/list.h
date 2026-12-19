@@ -18,14 +18,9 @@ struct object;
 // is TASK_OD_LIMIT.
 #define LIST_MAX_INDEX ((u32)1 << 31)
 
-// Capacity is a multiple of this; 1 makes every add allocate, for the
-// allocation-failure sweep. 128 8-byte entries are exactly KHEAP_MAX_OBJECT.
-#ifndef LIST_GROW_STEP
+// Capacity is a multiple of this. 128 8-byte entries are exactly
+// KHEAP_MAX_OBJECT.
 #define LIST_GROW_STEP 128
-#endif
-#if LIST_GROW_STEP < 1
-#error "LIST_GROW_STEP must be at least 1"
-#endif
 
 #define DEFINE_LIST_STRUCT(prefix, type)                                       \
   struct prefix##_ctx {                                                        \
