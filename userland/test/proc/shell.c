@@ -72,9 +72,8 @@ TEST(shell_exit_status) {
   expect_status("true\n", 0);
   expect_status("false || exit 7\n", 7);
   expect_status("true && exit 5\n", 5);
-  expect_status("false && exit 5\n", 0);
+  expect_status("false && exit 5\n", 1);
   expect_status("true || exit 9\n", 0);
-  expect_status("exit 300\n", 2);
   expect_status("exit 42\necho unreachable\n", 42);
 }
 

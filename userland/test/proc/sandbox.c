@@ -34,8 +34,14 @@ struct confined_cat {
 
 static void exec_confined_cat(void *arg) {
   const struct confined_cat *k = arg;
+  // With any of 0 to 2 closed, cat opens "/dev/null", which "/" here lacks.
+  int input = REQUIRE_POSIX(dup(1));
+  REQUIRE(stdin_from(input));
+  REQUIRE_POSIX(dup2(1, 2));
   struct sandbox sb;
   sandbox_with_allocator(&sb);
+  REQUIRE_POSIX(sandbox_keep_od(&sb, 0));
+  REQUIRE_POSIX(sandbox_keep_od(&sb, 2));
   REQUIRE_POSIX(sandbox_bind(&sb, k->root, "/", O_RDONLY));
   char *argv[] = {"/bin/cat", (char *)k->file, NULL};
   execv_sandboxed("/bin/cat", argv, &sb);
