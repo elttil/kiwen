@@ -214,6 +214,15 @@ static size_t shell_in_push(const void *data, size_t len) {
   return len;
 }
 
+static void shell_in_push_arrow(char final) {
+  char seq[3] = {0x1B, '[', final};
+  // Half a sequence would be read as typed characters.
+  if (SHELL_IN_MAX - shell_in_len < sizeof(seq)) {
+    return;
+  }
+  shell_in_push(seq, sizeof(seq));
+}
+
 // font8x8: bitmap[r] is row r, and bit c (LSB first) is column c.
 static void draw_char(u32 *px, u32 fb_w, int col, int row, char c, u32 fg,
                       u32 bg) {
@@ -1714,6 +1723,16 @@ static void term_poll(void) {
     }
     if ((ev.mode & 1) && KEY_PAGE_DOWN == ev.key) {
       term_scroll(rows / 2);
+      continue;
+    }
+    if (KEY_UP == ev.key) {
+      shell_in_push_arrow('A');
+      term_view_home();
+      continue;
+    }
+    if (KEY_DOWN == ev.key) {
+      shell_in_push_arrow('B');
+      term_view_home();
       continue;
     }
     char c = ev.c;
