@@ -423,6 +423,20 @@ static void term_scroll(int rows_delta) {
   dirty = true;
 }
 
+static void term_wheel(int notches) {
+  int count = notches * TERM_WHEEL_ROWS;
+  if (!alt_active) {
+    term_scroll(count);
+    return;
+  }
+  for (; count < 0; count++) {
+    shell_in_push_arrow('A');
+  }
+  for (; count > 0; count--) {
+    shell_in_push_arrow('B');
+  }
+}
+
 static void term_view_home(void) {
   if (!view_follow) {
     view_follow = true;
@@ -1704,7 +1718,7 @@ static void term_poll(void) {
       break;
     }
     if (0 != ev.wheel) {
-      term_scroll(ev.wheel * TERM_WHEEL_ROWS);
+      term_wheel(ev.wheel);
     }
   }
 
