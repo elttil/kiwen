@@ -18,6 +18,8 @@
 #define IA32_APIC_BASE_MSR_ENABLE 0x800
 #define IA32_APIC_BASE_MSR_ADDRESS 0xfffff000
 
+#define APIC_VECTOR_TIMER 0x20
+
 paddr_t apic_physical_base;
 volatile void *apic_virtual_base;
 
@@ -80,7 +82,7 @@ static u32 apic_calibrate_ticks_per_10ms(void) {
     // Divide by 16, as APIC_REGISTER_TIMER_DIV 0x3 sets.
     return apic_bus_khz * 10 / 16;
   }
-  apic_register_write(APIC_REGISTER_LVT_TIMER, 32 | APIC_LVT_MASKED);
+  apic_register_write(APIC_REGISTER_LVT_TIMER, APIC_VECTOR_TIMER | APIC_LVT_MASKED);
   apic_register_write(APIC_REGISTER_TIMER_DIV, 0x3);
   apic_register_write(APIC_REGISTER_TIMER_INITCNT, 0xFFFFFFFF);
 
@@ -114,7 +116,7 @@ static void apic_start_timer(void) {
   sa_assert_check(0 != calibrated_ticks_per_10ms);
 
   apic_register_write(APIC_REGISTER_LVT_TIMER,
-                      32 | APIC_LVT_TIMER_MODE_PERIODIC);
+                      APIC_VECTOR_TIMER | APIC_LVT_TIMER_MODE_PERIODIC);
   apic_register_write(APIC_REGISTER_TIMER_DIV, 0x3);
   apic_register_write(APIC_REGISTER_TIMER_INITCNT, apic_period_count());
 }
@@ -231,7 +233,7 @@ void apic_broadcast_reschedule_ipi(void) {
 }
 
 void apic_timer_install(void) {
-  handler_install(0x20, int_apic_clock, 0);
+  handler_install(APIC_VECTOR_TIMER, int_apic_clock, 0);
   handler_install(APIC_VECTOR_RESCHEDULE, int_apic_reschedule, 0);
   handler_install(APIC_VECTOR_TLB_SHOOTDOWN, int_tlb_shootdown, 0);
   apic_start_timer();
