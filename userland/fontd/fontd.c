@@ -407,32 +407,6 @@ static void face_prefetch_ascii(struct face *f) {
   }
 }
 
-static void face_preload_all(void) {
-  int dir = open(FONT_DIR, O_RDONLY);
-  if (-1 == dir) {
-    return;
-  }
-  u64 cookie = 0;
-  struct dirent e;
-  while (ERROR_SUCCESS == fs_getdent_once(dir, cookie, &e)) {
-    cookie = e.d_off;
-    char name[FONT_NAME_MAX];
-    if ('.' == e.d_name[0] || e.d_namelength >= sizeof(name)) {
-      continue;
-    }
-    memcpy(name, e.d_name, e.d_namelength);
-    name[e.d_namelength] = '\0';
-    int slot;
-    if (face_load(name, &slot)) {
-      face_prefetch_ascii(&faces[slot]);
-    }
-    // A client waiting for one face is not kept waiting for the rest.
-    fs_server_wait(1);
-    fs_server_dispatch();
-  }
-  close(dir);
-}
-
 // --- atlases ---
 
 // Generous: a region other processes have mapped cannot grow, and it
@@ -751,7 +725,6 @@ int main(int argc, char **argv) {
   if (!fs_server_init(channels, 1, &fontd_ops)) {
     return 1;
   }
-  face_preload_all();
   for (;;) {
     fs_server_wait(-1);
     fs_server_dispatch();
