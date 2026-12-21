@@ -47,6 +47,7 @@ static void	vi_reset(char *, size_t);
 static int	nextstate(int);
 static int	vi_insert(int);
 static int	vi_cmd(int, const char *);
+static int	vi_history_key(int);
 static int	domove(int, const char *, int);
 static int	redo_insert(int);
 static void	yank_range(int, int);
@@ -154,6 +155,7 @@ const unsigned char	classify[128] = {
 #define VREDO		7		/* . */
 #define VLIT		8		/* ^V */
 #define VSEARCH		9		/* /, ? */
+#define VARROW		10		/* the letter ending ESC [ */
 
 static char		undocbuf[LINE];
 
@@ -186,6 +188,8 @@ static int	ohnum;			/* history line copied (after mod) */
 static int	hlast;			/* 1 past last position in history */
 static int	modified;		/* buffer has been "modified" */
 static int	state;
+static int	lastch;			/* previous input character */
+static int	escmode;		/* value of insert at the last ESC */
 
 /* Information for keeping track of macros that are being expanded.
  * The format of buf is the alias contents followed by a null byte followed
@@ -268,11 +272,20 @@ vi_hook(int ch)
 {
 	static char	curcmd[MAXVICMD], locpat[SRCHLEN];
 	static int	cmdlen, argc1, argc2;
+	int		prevch = lastch;
+
+	lastch = ch;
+	if (ch == CTRL('['))
+		escmode = insert;
 
 	switch (state) {
 
 	case VNORMAL:
 		if (insert != 0) {
+			/* An edited history line becomes the current line. */
+			if (ch != CTRL('[')) {
+				modified = 1; hnum = hlast;
+			}
 			if (ch == CTRL('v')) {
 				state = VLIT;
 				ch = '^';
@@ -295,6 +308,10 @@ vi_hook(int ch)
 		} else {
 			if (ch == '\r' || ch == '\n')
 				return 1;
+			if (prevch == CTRL('[') && ch == '[') {
+				state = VARROW;
+				break;
+			}
 			cmdlen = 0;
 			argc1 = 0;
 			if (ch >= '1' && ch <= '9') {
@@ -326,6 +343,13 @@ vi_hook(int ch)
 			es->cbuf[es->cursor++] = ch;
 		refresh_line(1);
 		state = VNORMAL;
+		break;
+
+	case VARROW:
+		state = VNORMAL;
+		if (vi_history_key(ch) != 0)
+			vi_error();
+		refresh_line(insert != 0);
 		break;
 
 	case VARG1:
@@ -526,6 +550,31 @@ vi_hook(int ch)
 		break;
 	}
 	return 0;
+}
+
+/* The key's ESC has already left insert mode. */
+static int
+vi_history_key(int ch)
+{
+	int	ret, m, h;
+
+	if (ch == 'A')
+		ret = vi_cmd(1, "k");
+	else if (ch == 'B')
+		ret = vi_cmd(1, "j");
+	else
+		return -1;
+	if (escmode == 0)
+		return ret;
+
+	/* 'A' moves hnum to the end, and the next up would start over. */
+	m = modified;
+	h = hnum;
+	vi_cmd(1, "A\0");
+	modified = m;
+	hnum = h;
+	inslen = 0;
+	return ret;
 }
 
 static void
