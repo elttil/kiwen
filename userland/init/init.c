@@ -14,7 +14,6 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/pci.h>
-#include <sys/uptime.h>
 #include <sys/usage.h>
 #include <sys/wait.h>
 #include <syscalls.h>
@@ -341,30 +340,22 @@ static bool source_open(struct sv name, int door, struct sv path, int flags,
         SV_FMT_ARG(path), error_name(e), e);
     return false;
   }
-  u64 deadline = uptime_ms() + SOURCE_OPEN_TIMEOUT_MS;
-  for (;;) {
-    int od;
-    int done = open_result_poll(reply_od, connection, &od);
-    if (0 == done) {
-      if (uptime_ms() >= deadline) {
-        UNUSED(sa_close(reply_od));
-        UNUSED(sa_close(connection));
-        LOG("'" SV_FMT ":" SV_FMT "': no answer in %d ms\n", SV_FMT_ARG(name),
-            SV_FMT_ARG(path), SOURCE_OPEN_TIMEOUT_MS);
-        return false;
-      }
-      msleep(1);
-      continue;
+  int od;
+  if (ERROR_SUCCESS !=
+      (e = open_result_status(reply_od, connection, &od,
+                              SOURCE_OPEN_TIMEOUT_MS))) {
+    if (ERROR_TIMEOUT == e) {
+      LOG("'" SV_FMT ":" SV_FMT "': no answer in %d ms\n", SV_FMT_ARG(name),
+          SV_FMT_ARG(path), SOURCE_OPEN_TIMEOUT_MS);
+    } else {
+      LOG("'" SV_FMT ":" SV_FMT "': open failed: %s (%d)\n", SV_FMT_ARG(name),
+          SV_FMT_ARG(path), error_name(e), e);
     }
-    if (-1 == od) {
-      LOG("'" SV_FMT ":" SV_FMT "': open failed: %s (errno %d)\n",
-          SV_FMT_ARG(name), SV_FMT_ARG(path), strerror(errno), errno);
-      return false;
-    }
-    out->od = od;
-    out->opened = true;
-    return true;
+    return false;
   }
+  out->od = od;
+  out->opened = true;
+  return true;
 }
 
 static void service_close_sources(const struct service_source *sources,
