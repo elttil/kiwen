@@ -12,6 +12,8 @@ extern "C" {
 #include <sys/types.h>
 #include <typedefs.h>
 
+#define FS_REPLY_TIMEOUT_MS 5000
+
 // Each *_async() sends a request and returns its reply od: the reader of a
 // channel made for that one request, which the caller may wait on. Its
 // *_result() blocks for the reply, unpacks it and closes the reply od.
@@ -26,7 +28,8 @@ extern "C" {
 int open_async(const char *path, int flags, int *out_reply_od,
                int *out_connection);
 int open_result(int reply_od, int connection);
-err_t open_result_status(int reply_od, int connection, int *out_fd);
+err_t open_result_status(int reply_od, int connection, int *out_fd,
+                         u64 timeout);
 // Like open_result_status(), also copying any struct stat the server attached
 // to the open reply into `out_stat` (zeroed when the server sent none).
 err_t open_result_stat_status(int reply_od, int connection, int *out_fd,

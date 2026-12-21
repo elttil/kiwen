@@ -53,8 +53,6 @@ static void perf_record(struct perf_counter *c, u64 elapsed_cycles) {
 static struct perf_counter fs_read_once_perf = {.label = "fs_read_once"};
 static struct perf_counter fs_write_once_perf = {.label = "fs_write_once"};
 
-#define FS_REPLY_TIMEOUT_MS 5000
-
 // One pair per thread (~32KB each). Each live range is one call, and no
 // function using them calls another that does.
 struct fs_buffers {
@@ -315,11 +313,12 @@ int open_async(const char *path, int flags, int *out_reply_od,
   return open_async_on(conn_fd, remainder, flags, out_reply_od, out_connection);
 }
 
-err_t open_result_stat_status(int reply_od, int connection, int *out_fd,
-                              struct stat *out_stat) {
+static err_t open_result_within(int reply_od, int connection, u64 timeout_ms,
+                                int *out_fd, struct stat *out_stat) {
   int kept = connection;
   int attached_fd = -1;
-  err_t status = recv_reply_with_timeout(reply_od, &g_reply, &attached_fd);
+  err_t status =
+      recv_reply_within(reply_od, &g_reply, &attached_fd, timeout_ms);
   close(reply_od);
   if (ERROR_SUCCESS == status) {
     status = g_reply.status;
@@ -339,13 +338,21 @@ err_t open_result_stat_status(int reply_od, int connection, int *out_fd,
   return status;
 }
 
-err_t open_result_status(int reply_od, int connection, int *out_fd) {
-  return open_result_stat_status(reply_od, connection, out_fd, NULL);
+err_t open_result_stat_status(int reply_od, int connection, int *out_fd,
+                              struct stat *out_stat) {
+  return open_result_within(reply_od, connection, FS_REPLY_TIMEOUT_MS, out_fd,
+                            out_stat);
+}
+
+err_t open_result_status(int reply_od, int connection, int *out_fd,
+                         u64 timeout) {
+  return open_result_within(reply_od, connection, timeout, out_fd, NULL);
 }
 
 int open_result(int reply_od, int connection) {
   int fd;
-  err_t status = open_result_status(reply_od, connection, &fd);
+  err_t status =
+      open_result_status(reply_od, connection, &fd, FS_REPLY_TIMEOUT_MS);
   if (ERROR_SUCCESS != status) {
     errno = error_to_errno(status);
     return -1;

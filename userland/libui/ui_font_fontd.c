@@ -23,7 +23,8 @@ err_t ui_font_open_fontd(struct ui_font *f, const char *face, int px) {
       (e = open_async_status(path, O_RDWR, &req, &connection))) {
     return e;
   }
-  if (ERROR_SUCCESS != (e = open_result_status(req, connection, &ctl))) {
+  if (ERROR_SUCCESS !=
+      (e = open_result_status(req, connection, &ctl, FS_REPLY_TIMEOUT_MS))) {
     return e;
   }
 
@@ -31,7 +32,8 @@ err_t ui_font_open_fontd(struct ui_font *f, const char *face, int px) {
       (e = open_async_on_status(ctl, "atlas", O_RDONLY, &req, &connection))) {
     goto err_ctl;
   }
-  if (ERROR_SUCCESS != (e = open_result_status(req, connection, &atlas_od))) {
+  if (ERROR_SUCCESS != (e = open_result_status(req, connection, &atlas_od,
+                                               FS_REPLY_TIMEOUT_MS))) {
     goto err_ctl;
   }
 
