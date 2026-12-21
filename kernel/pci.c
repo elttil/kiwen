@@ -89,6 +89,7 @@ struct pci_function {
   struct config_range denied[MAX_DENIED];
   u8 num_denied;
   bool is_express;
+  bool probed;
   // The live OBJECT_TYPE_PCI_FUNCTION, or NULL.
   struct object *holder;
   // The holder's, while its DMA is translated.
@@ -166,6 +167,10 @@ static int size_bar(struct pci_function *f, int i) {
   struct pci_bar_info *bar = &f->description.bars[i];
   u16 offset = (u16)(CONFIG_BAR0 + i * 4);
   u32 lo = config_read(f, offset, 4);
+  f->boot_bars[i] = lo;
+  if (0 == lo) {
+    return 1;
+  }
 
   if (lo & 1) {
     config_write(f, offset, 4, 0xFFFFFFFF);
@@ -195,6 +200,9 @@ static int size_bar(struct pci_function *f, int i) {
     panic("PCI: %d:%d.%d BAR5 is a 64-bit BAR", f->bus, f->slot, f->func);
   }
   u32 hi = is_64 ? config_read(f, offset + 4, 4) : 0;
+  if (is_64) {
+    f->boot_bars[i + 1] = hi;
+  }
   config_write(f, offset, 4, 0xFFFFFFFF);
   u32 probe_lo = config_read(f, offset, 4);
   u32 probe_hi = 0;
@@ -229,9 +237,6 @@ static void size_bars(struct pci_function *f) {
   config_write(f, CONFIG_COMMAND, 2, (u32)command & ~(u32)DECODE);
   for (int i = 0; i < 6;) {
     i += size_bar(f, i);
-  }
-  for (int i = 0; i < 6; i++) {
-    f->boot_bars[i] = config_read(f, (u16)(CONFIG_BAR0 + i * 4), 4);
   }
   config_write(f, CONFIG_COMMAND, 2, command);
 }
@@ -316,26 +321,60 @@ static u64 page_up(u64 a) {
   return (a + PAGE_SIZE - 1) & ~(u64)(PAGE_SIZE - 1);
 }
 
-static void mark_shared_pages(void) {
-  for (u64 a = 0; a < num_functions; a++) {
-    for (int i = 0; i < 6; i++) {
-      if (PCI_BAR_MEMORY != functions[a].description.bars[i].type) {
+// Called with pci_lock held.
+static void mark_shared_pages_for(struct pci_function *f) {
+  for (int i = 0; i < 6; i++) {
+    if (PCI_BAR_MEMORY != f->description.bars[i].type) {
+      continue;
+    }
+    u64 x = f->bar_address[i];
+    u64 x0 = page_down(x);
+    u64 x1 = page_up(x + f->description.bars[i].size);
+    bool subpage = f->description.bars[i].size < PAGE_SIZE;
+    for (u64 b = 0; b < num_functions; b++) {
+      struct pci_function *other = &functions[b];
+      if (other == f || 0 != other->description.header_type) {
         continue;
       }
-      u64 x = functions[a].bar_address[i];
-      u64 x0 = page_down(x);
-      u64 x1 = page_up(x + functions[a].description.bars[i].size);
-      for (u64 b = 0; b < num_functions; b++) {
-        for (int j = 0; a != b && j < 6; j++) {
-          u64 y = functions[b].bar_address[j];
-          if (PCI_BAR_MEMORY == functions[b].description.bars[j].type &&
-              y < x1 && y + functions[b].description.bars[j].size > x0) {
-            functions[a].bar_shares_page[i] = true;
+      if (other->probed) {
+        for (int j = 0; j < 6; j++) {
+          u64 y = other->bar_address[j];
+          if (PCI_BAR_MEMORY == other->description.bars[j].type && y < x1 &&
+              y + other->description.bars[j].size > x0) {
+            f->bar_shares_page[i] = true;
+            other->bar_shares_page[j] = true;
           }
+        }
+      } else if (subpage) {
+        for (int j = 0; j < 6;) {
+          u16 off = (u16)(CONFIG_BAR0 + j * 4);
+          u32 lo = config_read(other, off, 4);
+          if (0 == lo || (lo & 1)) {
+            j++;
+            continue;
+          }
+          bool is_64 = 2 == ((lo >> 1) & 3) && j < 5;
+          u32 hi = is_64 ? config_read(other, (u16)(off + 4), 4) : 0;
+          u64 y = ((u64)hi << 32) | (lo & ~0xFu);
+          if (0 != y && y >= x0 && y < x1) {
+            f->bar_shares_page[i] = true;
+          }
+          j += is_64 ? 2 : 1;
         }
       }
     }
   }
+}
+
+// Called with pci_lock held.
+static void ensure_probed(struct pci_function *f) {
+  if (f->probed) {
+    return;
+  }
+  size_bars(f);
+  find_denied(f);
+  f->probed = true;
+  mark_shared_pages_for(f);
 }
 
 static void find_buses(u8 bus, bool *present) {
@@ -391,10 +430,6 @@ static void add_function(struct pci_function probe, u32 id) {
   d->irq_line =
       (0 != pin && line < 16 && 0 != line && 2 != line) ? line : PCI_IRQ_NONE;
   f->boot_command = (u16)config_read(f, CONFIG_COMMAND, 2);
-  if (0 == d->header_type) {
-    size_bars(f);
-    find_denied(f);
-  }
 }
 
 void pci_scan(void) {
@@ -423,7 +458,6 @@ void pci_scan(void) {
       }
     }
   }
-  mark_shared_pages();
   klog(LOG_NOTE, "PCI: %d functions", (int)num_functions);
 }
 
@@ -460,7 +494,7 @@ static void restore_bars(const struct pci_function *f) {
 
 static void command_write(const struct pci_function *f, u16 value) {
   u16 current = (u16)config_read(f, CONFIG_COMMAND, 2);
-  if (value & ~current & DECODE) {
+  if (f->probed && (value & ~current & DECODE)) {
     restore_bars(f);
   }
   config_write(f, CONFIG_COMMAND, 2, value);
@@ -587,8 +621,14 @@ WARN_UNUSED err_t pci_sys_open(int bus_od, u64 bus, u64 slot, u64 func,
   // Behind a conventional PCI bridge, requests carry the bridge's ID, so the
   // function cannot have a domain of its own.
   bool translated = iommu_translates(f->bus, devfn(f));
-  if (translated && 0 != f->bus && !f->is_express) {
-    return ERROR_PERMISSION_DENIED;
+  if (translated && 0 != f->bus) {
+    lock_acquire(&pci_lock);
+    ensure_probed(f);
+    bool is_express = f->is_express;
+    lock_release(&pci_lock);
+    if (!is_express) {
+      return ERROR_PERMISSION_DENIED;
+    }
   }
 
   struct object *obj = object_allocate(alloc, OBJECT_TYPE_PCI_FUNCTION);
@@ -620,7 +660,12 @@ WARN_UNUSED err_t pci_sys_open(int bus_od, u64 bus, u64 slot, u64 func,
 WARN_UNUSED err_t pci_sys_describe(int od, struct ubuf out) {
   struct object *obj;
   TRY(get_typed_od(od, OBJECT_TYPE_PCI_FUNCTION, &obj));
-  return UBUF_PUT(out, obj->as.pci.function->description);
+  struct pci_function *f = obj->as.pci.function;
+  lock_acquire(&pci_lock);
+  ensure_probed(f);
+  struct pci_description desc = f->description;
+  lock_release(&pci_lock);
+  return UBUF_PUT(out, desc);
 }
 
 static WARN_UNUSED err_t check_access(u64 offset, u64 width) {
@@ -678,6 +723,7 @@ WARN_UNUSED err_t pci_sys_config_write(int od, u64 offset, u64 width,
     return ERROR_INVALID_ARGUMENT;
   }
   lock_acquire(&pci_lock);
+  ensure_probed(obj->as.pci.function);
   err_t err = config_write_checked(obj, (u16)offset, (u8)width, (u32)value);
   lock_release(&pci_lock);
   return err;
@@ -710,17 +756,21 @@ WARN_UNUSED err_t pci_sys_open_bar(int od, u64 bar, u64 offset, u64 length,
   if (bar >= 6 || PCI_CACHE_UNCACHED != cache || 0 == length) {
     return ERROR_INVALID_ARGUMENT;
   }
-  const struct pci_function *f = device->as.pci.function;
-  const struct pci_bar_info *info = &f->description.bars[bar];
+  struct pci_function *f = device->as.pci.function;
+  lock_acquire(&pci_lock);
+  ensure_probed(f);
+  const struct pci_bar_info info = f->description.bars[bar];
   u64 address = f->bar_address[bar];
+  bool shares_page = f->bar_shares_page[bar];
+  lock_release(&pci_lock);
 
-  if (PCI_BAR_MEMORY == info->type) {
+  if (PCI_BAR_MEMORY == info.type) {
     // Mapping from the page start would place the registers at an offset
     // the driver has no way to know.
-    if (f->bar_shares_page[bar] || 0 != address % PAGE_SIZE) {
+    if (shares_page || 0 != address % PAGE_SIZE) {
       return ERROR_PERMISSION_DENIED;
     }
-    u64 limit = page_up(info->size);
+    u64 limit = page_up(info.size);
     if (0 != offset % PAGE_SIZE || offset >= limit || length > limit - offset) {
       return ERROR_INVALID_ARGUMENT;
     }
@@ -731,8 +781,8 @@ WARN_UNUSED err_t pci_sys_open_bar(int od, u64 bar, u64 offset, u64 length,
     return task_od_publish(alloc, obj, out_od);
   }
 
-  if (PCI_BAR_IO == info->type) {
-    if (offset >= info->size || length > info->size - offset) {
+  if (PCI_BAR_IO == info.type) {
+    if (offset >= info.size || length > info.size - offset) {
       return ERROR_INVALID_ARGUMENT;
     }
     struct object *obj = io_port_range_object_create((u16)(address + offset),
@@ -852,16 +902,18 @@ WARN_UNUSED err_t pci_sys_open_msi(int od, u64 index, struct ubuf out_od,
   TRY(task_alloc_resolve(alloc_od, &alloc));
 
   struct pci_function *f = device->as.pci.function;
+  struct pci_msi_message message = {0};
+  lock_acquire(&pci_lock);
+  ensure_probed(f);
   u64 limit = f->msix ? f->msix_entries : (f->msi ? 1 : 0);
   if (0 == limit) {
+    lock_release(&pci_lock);
     return ERROR_OPERATION_NOT_SUPPORTED;
   }
   if (index >= limit || index >= MAX_MSI_VECTORS) {
+    lock_release(&pci_lock);
     return ERROR_INVALID_ARGUMENT;
   }
-
-  struct pci_msi_message message = {0};
-  lock_acquire(&pci_lock);
   u8 vector = f->msi_vectors[index];
   if (0 == vector) {
     err_t err = irq_msi_allocate(&vector);
