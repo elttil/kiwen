@@ -27,6 +27,7 @@
 
 #include <acpi/acpi_routing.h>
 #include <arch/amd64/apic.h>
+#include <arch/amd64/cpu.h>
 #include <arch/amd64/gdt.h>
 #include <arch/amd64/hpet.h>
 #include <arch/amd64/idt.h>
@@ -311,6 +312,8 @@ void kmain(u32 magic, paddr_t arg, bool has_sse) {
     kprintf("CPU does not support SSE\n");
     panic_halt_forever();
   }
+
+  cpu_init_values();
 
   // TODO: without a HWRNG the CSPRNG is seeded from a zero key only
   if (!hwrng_init()) {

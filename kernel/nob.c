@@ -30,6 +30,7 @@ char *c_files[] = {
     "sb.c",
     "fonts.c",
     "error_name.c",
+    "arch/amd64/cpu.c",
     "arch/amd64/smap.c",
     "arch/amd64/smep.c",
     "arch/amd64/hwrng.c",

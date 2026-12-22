@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025-2026 Anton Kling <anton@kling.gg>
 #include <alloc.h>
+#include <arch/amd64/cpu.h>
 #include <arch/amd64/idt.h>
 #include <arch/amd64/smp.h>
 #include <arch/amd64/tlb.h>
@@ -2274,7 +2275,37 @@ void mmu_set_user_writable(void *start, u64 length, bool writable) {
   }
   if (changed) {
     flush_tlb();
-    if (!writable) {
+    // We don't have to do this shootdown for AMD if we change from
+    // readable to writeable. It is stated explicitly in the manual:
+    //
+    // "On current AMD64 processors, when any type of page fault
+    // exception is encountered by the MMU, any cached upper-level
+    // entries that lead to the faulting entry are flushed (along with
+    // the TLB entry, if already cached) and the table walk is repeated
+    // to confirm the page fault using the table entries in memory.
+    // This is done because a table entry is allowed to be upgraded (by
+    // marking it as present, or by removing its write, execute or
+    // supervisor restrictions) without explicitly maintaining TLB
+    // coherency. Such an upgrade will be found when the table is
+    // re-walked, which resolves the fault. If the fault is confirmed on
+    // the re-walk however, a page fault exception is reported, and
+    // upper level entries that may have been cached on the re-walk are
+    // flushed."
+    // - AMD64 Architecture Programmer’s Manual Volume 2: System
+    // Programming
+    // 5.5.2 TLB Management
+    //
+    // Meanwhile in the Intel manual:
+    //
+    // If a paging-structure entry is modified to change the R/W flag
+    // from 0 to 1, failure to perform an invalidation may result in a
+    // “spurious” page-fault exception (e.g., in response to an
+    // attempted write access) but no other adverse behavior. Such an
+    // exception will occur at most once for each affected linear
+    // address
+    // - Intel® 64 and IA-32 Architectures Software Developer’s Manual
+    // 5.10.4.3 Optional Invalidation
+    if (!writable || !cpu_is_amd()) {
       tlb_shootdown(mmu_get_active_directory());
     }
   }
