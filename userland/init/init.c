@@ -846,8 +846,7 @@ __attribute__((noreturn)) static void services_reap_forever(void) {
   for (;;) {
     uint8_t code;
     pid_t pid;
-    // nohang: a blocking waitod(-1) yields in a loop instead of parking.
-    if (ERROR_SUCCESS != waitod_nohang(-1, &code, &pid)) {
+    if (ERROR_SUCCESS != waitod(-1, &code, &pid)) {
       msleep(1000);
       continue;
     }
