@@ -21,16 +21,15 @@ enum node {
   NODE_ZERO,
   NODE_RANDOM,
   NODE_URANDOM,
+  NODE_SERIAL,
 };
 
 static const struct {
   const char *name;
   enum node node;
 } devices[] = {
-    {"null", NODE_NULL},
-    {"zero", NODE_ZERO},
-    {"random", NODE_RANDOM},
-    {"urandom", NODE_URANDOM},
+    {"null", NODE_NULL},       {"zero", NODE_ZERO},     {"random", NODE_RANDOM},
+    {"urandom", NODE_URANDOM}, {"serial", NODE_SERIAL},
 };
 
 #define DEVICE_COUNT (sizeof(devices) / sizeof(devices[0]))
@@ -86,6 +85,8 @@ static err_t devfsd_read(struct fs_server_request *r) {
     return ERROR_IS_A_DIRECTORY;
   case NODE_NULL:
     return ERROR_SUCCESS;
+  case NODE_SERIAL:
+    return ERROR_SUCCESS;
   case NODE_ZERO:
     memset(r->buf, 0, r->count);
     r->length = r->count;
@@ -102,6 +103,9 @@ static err_t devfsd_read(struct fs_server_request *r) {
 static err_t devfsd_write(struct fs_server_request *r) {
   if (NODE_DIR == current_node()) {
     return ERROR_IS_A_DIRECTORY;
+  }
+  if (NODE_SERIAL == current_node()) {
+    write(1, r->buf, r->count);
   }
   r->length = r->count;
   return ERROR_SUCCESS;
