@@ -235,17 +235,14 @@ static void cmos_handle(int fd, u8 flags, void *ctx) {
   (void)flags;
   (void)ctx;
 
-  ssize_t rc;
-
+  // The largest message a channel carries: one left queued is read forever.
+  static u8 buf[IPC_MAX_MSG_SIZE];
   size_t ods_count;
-  int od;
-  struct timespec incoming;
-  if (-1 ==
-      (rc = ipc_recv(fd, &incoming, sizeof(incoming), &od, 1, &ods_count, 0))) {
-    close(fd);
+  int od = -1;
+  ssize_t rc = ipc_recv(fd, buf, sizeof(buf), &od, 1, &ods_count, 0);
+  if (-1 == rc) {
     return;
   }
-  close(fd);
   if (1 == ods_count) {
     i64 time1;
     i64 time2;
@@ -268,9 +265,11 @@ static void cmos_handle(int fd, u8 flags, void *ctx) {
     close(od);
     return;
   }
+  UNUSED(sa_close(od));
+  struct timespec incoming;
   if (sizeof(incoming) == rc) {
+    memcpy(&incoming, buf, sizeof(incoming));
     cmos_set_time(incoming.tv_sec);
-    return;
   }
 }
 
