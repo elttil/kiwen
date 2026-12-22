@@ -44,6 +44,9 @@
 #define CMOS_CENTURY 0x32
 #define CMOS_REG_B 0x0B
 
+// The start of year 10000: the century register holds two digits.
+#define CMOS_TIME_END 253402300800
+
 #define NMI_disable_bit 1
 
 static int cmos_key = -1;
@@ -149,7 +152,11 @@ static i64 cmos_get_time(void) {
 }
 
 static void cmos_set_time(i64 time) {
-  sa_assert_check(time >= 0); // TODO: Add support for time travelers
+  // TODO: Add support for time travelers
+  if (time < 0 || time >= CMOS_TIME_END) {
+    LOG("refusing to set the time to %ld\n", (long)time);
+    return;
+  }
   u8 reg_b = cmos_get_register(0x0B);
 
   u8 seconds = 0;
